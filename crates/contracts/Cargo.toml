@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+jsonschema.workspace = true # checks events against the schemas of asyncapi.yaml
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true # reads the openapi documents and asyncapi.yaml
