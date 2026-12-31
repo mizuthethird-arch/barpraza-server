@@ -60,8 +60,8 @@ pub struct EventEnvelope {
 /// The schema of asyncapi.yaml covers the envelope, the producer and the data.
 pub fn parse(event_type: &str, json: &Value) -> Result<EventEnvelope, EventError> {
     check_schema(event_type, json)?;
-    let event =
-        EventEnvelope::deserialize(json).map_err(|error| refused(event_type, error.to_string()))?;
+    let event = EventEnvelope::deserialize(json)
+        .map_err(|_| refused(event_type, "it does not fit the envelope"))?;
     check_struct(event_type, &event.data)?;
     Ok(event)
 }
@@ -92,10 +92,11 @@ fn check_schema(event_type: &str, json: &Value) -> Result<(), EventError> {
         .should_validate_formats(true)
         .build(schema)
         .map_err(|error| EventError::Document(error.to_string()))?;
-    // The reason can reach a log, so it must not show the values: they can be personal data.
+    // An error can reach a log. Values and field names of the body can be personal data,
+    // so the reason names only the rule of the contract, such as .../properties/id/format.
     validator.validate(json).map_err(|error| {
-        let reason = format!("at '{}': {}", error.instance_path(), error.masked());
-        refused(event_type, reason)
+        let reason = format!("it breaks the rule {} of the contract", error.schema_path());
+        refused(event_type, &reason)
     })
 }
 
@@ -116,16 +117,17 @@ fn check_struct(event_type: &str, data: &Value) -> Result<(), EventError> {
         "ticket.settled" => fits::<ordering::TicketSettled>(data),
         _ => return Err(EventError::NoStruct(event_type.to_string())),
     };
-    result.map_err(|error| refused(event_type, error.to_string()))
+    // The text of serde can quote the body, so it is left out.
+    result.map_err(|_| refused(event_type, "the data does not fit its struct"))
 }
 
 fn fits<T: DeserializeOwned>(data: &Value) -> Result<(), serde_json::Error> {
     T::deserialize(data).map(|_| ())
 }
 
-fn refused(event_type: &str, reason: String) -> EventError {
+fn refused(event_type: &str, reason: &str) -> EventError {
     EventError::Refused {
         event_type: event_type.to_string(),
-        reason,
+        reason: reason.to_string(),
     }
 }
