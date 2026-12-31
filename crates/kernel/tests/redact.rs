@@ -6,7 +6,14 @@ use serde_json::{Value, json};
 // redact > replaces the value of %s
 #[test]
 fn redact_replaces_the_value_of() {
-    let keys = ["password", "pin", "token", "code", "cookie", "authorization"];
+    let keys = [
+        "password",
+        "pin",
+        "token",
+        "code",
+        "cookie",
+        "authorization",
+    ];
     for key in keys {
         assert_eq!(
             redact(&json!({ key: "secret-value" })),
