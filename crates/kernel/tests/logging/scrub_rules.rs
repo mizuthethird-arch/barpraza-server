@@ -1,6 +1,8 @@
 //! Secrets in texts: what scrub() hides, what it keeps, and that a log line does the same.
 //! In a row, § stands for the secret.
 
+use std::time::{Duration, Instant};
+
 use axum::extract::Request;
 use axum::http::HeaderMap;
 use kernel::scrub::scrub;
@@ -280,13 +282,12 @@ fn the_word_after_a_scheme_is_hidden_after_any_name() {
     }
 }
 
-// a tab or a line end between the name and its value
+// a tab, and a line end when the value stands in quotes
 #[test]
 fn any_white_space_after_a_name_is_skipped() {
     let rows = [
         "password:\t§",
         "password=\t §",
-        "password:\n§",
         "api_key:\r\n  '§'",
         "\"password\":\n\"§\"",
         "\"password\"\t:\t\"§\", \"name\": \"Ana\"",
@@ -294,6 +295,59 @@ fn any_white_space_after_a_name_is_skipped() {
     for row in rows {
         assert_scrubbed(row);
     }
+}
+
+// without quotes the value ends with its line, also when it is empty
+#[test]
+fn a_name_without_a_value_does_not_hide_the_next_line() {
+    let rows = [
+        "password:\ntoken: §",
+        "db_password: \napi_token: §",
+        "password:\r\ntoken=§",
+    ];
+    for row in rows {
+        assert_scrubbed(row);
+        assert_no_secret(row);
+    }
+
+    let row = "password:\nAuthorization:Bearer §";
+    assert_no_secret(row);
+    let clean = scrub(&secret_in(row));
+    assert!(clean.starts_with("password:\nAuthorization:"), "{clean}");
+
+    let rows = [
+        "password: \n\nGET /orders failed",
+        "password=\t\r\nGET /orders failed",
+        "cookie:\nGET /orders failed",
+        "x-forwarded-for: \nGET /orders failed",
+    ];
+    for row in rows {
+        assert_scrubbed(row);
+    }
+}
+
+// each quote has one backslash more than the one before, so none closes a value
+#[test]
+fn the_time_of_a_long_text_grows_with_its_length() {
+    let text = |quotes: usize| -> String {
+        (0..quotes)
+            .map(|escapes| format!("code:{}\"", "\\".repeat(escapes)))
+            .collect()
+    };
+    let (short, long) = (text(100), text(850));
+    let growth = long.len() / short.len();
+    assert_eq!(scrub(&short), short);
+
+    // The best of several runs, so another program on the machine does not count.
+    let short_time = best_time(20, &short);
+    let long_time = best_time(3, &long);
+
+    let factor = long_time.as_secs_f64() / short_time.as_secs_f64();
+    let limit = 3 * growth;
+    assert!(
+        long_time < short_time * u32::try_from(limit).expect("the limit is small"),
+        "{growth} times the length took {factor:.0} times as long"
+    );
 }
 
 // several addresses, groups of digits or cookies are one value
@@ -501,6 +555,16 @@ fn ordinary_text_with_colons_stays() {
     for row in rows {
         assert_scrubbed(row);
     }
+}
+
+/// The shortest time that scrub() takes for the text.
+fn best_time(runs: usize, text: &str) -> Duration {
+    let run = || {
+        let start = Instant::now();
+        assert!(!scrub(text).is_empty());
+        start.elapsed()
+    };
+    (0..runs).map(|_| run()).min().expect("there is a run")
 }
 
 fn secret_in(row: &str) -> String {
