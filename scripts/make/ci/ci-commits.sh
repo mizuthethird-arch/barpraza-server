@@ -5,7 +5,7 @@
 set -euo pipefail
 
 # All 40 digits: a tag with a short number as its name wins over the commit.
-start=${CI_START:-7654a4573bf40da4e12bd8cd632fcdfa4127064e}
+start=${CI_START:-2816bffbd4e647dd03814b34fe8185fb633f15a5}
 end=${CI_END:-HEAD}
 
 # These files switch a tool off, or take its place, without being seen.
