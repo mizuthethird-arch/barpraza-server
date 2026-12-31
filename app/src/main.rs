@@ -1,3 +1,3 @@
-mod modules;
-
-fn main() {}
+fn main() {
+    app::start();
+}
