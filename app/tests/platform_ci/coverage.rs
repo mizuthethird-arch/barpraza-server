@@ -194,3 +194,19 @@ fn run_that_measures_nothing_is_red() -> Checked {
     assert!(run.is_green(), "one crate is measured: {}", run.text);
     Ok(())
 }
+
+/// A crate that does not build has no table, and the others are measured all the same.
+#[test]
+fn crate_without_a_table_is_red_and_the_others_are_measured() -> Checked {
+    let planted = workspace("coverage-no-table", &["app", "crates/kernel"])?;
+    planted.answer("app", "error: could not compile\n", 2)?;
+    let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
+    assert!(run.is_red(), "app does not build: {}", run.text);
+    let result = rows(&summary)
+        .into_iter()
+        .find(|row| row.first().is_some_and(|name| name == "app"))
+        .and_then(|row| row.last().cloned());
+    assert_eq!(result.as_deref(), Some("FAIL"), "the row of app: {summary}");
+    assert_row(&run, &summary, ["kernel", "98.76", "80", "ok"]);
+    Ok(())
+}
