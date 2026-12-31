@@ -105,6 +105,7 @@ fn names_of_keys_cards_and_codes_are_hidden() {
     let keys = [
         "api_key",
         "apiKey",
+        "apikey",
         "stripe-api-key",
         "passwd",
         "pwd",

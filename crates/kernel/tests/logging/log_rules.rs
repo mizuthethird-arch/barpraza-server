@@ -2,16 +2,19 @@
 
 use std::collections::HashSet;
 use std::future::pending;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::extract::{Path, Request};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Router, middleware};
 use kernel::logging::request_log;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tower::ServiceExt;
@@ -62,15 +65,67 @@ fn lines_below_the_level_are_not_written() {
 // UTC with milliseconds, like the lines of the Node services
 #[test]
 fn a_line_has_its_time_in_utc() {
+    // The line has no part of a millisecond, so the time before it has none either.
+    let before = whole_milliseconds(OffsetDateTime::now_utc());
     let output = log_of(|| tracing::info!("now"));
+    let after = OffsetDateTime::now_utc();
 
     let line = output.line("now");
     let text = line["time"].as_str().expect("the line has a time");
     assert_eq!(text.len(), "2026-12-31T23:59:59.000Z".len(), "{text}");
     assert!(text.ends_with('Z'), "{text}");
     let time = OffsetDateTime::parse(text, &Rfc3339).expect("the time is RFC 3339");
-    let age = (OffsetDateTime::now_utc() - time).whole_seconds();
-    assert!((0..60).contains(&age), "{text} is {age} s old");
+    assert!(before <= time && time <= after, "{before} {text} {after}");
+}
+
+// a field cannot forge the level or the time of its line
+#[test]
+fn a_field_does_not_replace_the_facts_of_a_line() {
+    let output = log_of(|| tracing::info!(level = 99, time = "never", "real"));
+
+    let line = output.line("real");
+    assert_eq!(line["level"], 30);
+    assert_ne!(line["time"], "never");
+}
+
+// numbers stay numbers; one that JSON does not know is null, and the line is still written
+#[test]
+fn a_number_is_written_as_a_number() {
+    let output = log_of(|| {
+        tracing::info!(
+            below = -5,
+            price = 2.5,
+            largest = u64::MAX,
+            unknown = f64::NAN,
+            "numbers"
+        );
+    });
+
+    let line = output.line("numbers");
+    assert_eq!(line["below"], -5);
+    assert_eq!(line["price"], 2.5);
+    assert_eq!(line["largest"], u64::MAX);
+    assert_eq!(line["unknown"], Value::Null);
+}
+
+// lines of several threads can only mix when a line is written in parts
+#[test]
+fn a_line_is_written_at_once_and_ends_with_its_only_line_break() {
+    let (sender, writes) = mpsc::channel();
+    log_to(
+        "info",
+        move || Parts(sender.clone()),
+        || {
+            tracing::info!("first\nline");
+            tracing::info!("second");
+        },
+    );
+
+    let writes: Vec<String> = writes.iter().collect();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    for write in writes {
+        assert_eq!(write.find('\n'), Some(write.len() - 1), "{write:?}");
+    }
 }
 
 // a UUID has 8-4-4-4-12 hexadecimal digits, in any case
@@ -89,6 +144,7 @@ fn an_incoming_id_is_kept_only_in_the_form_of_a_uuid() {
         format!("{UUID}0"),
         format!("{UUID}, {UUID}"),
         UUID.replace('f', "g"),
+        UUID.replacen('-', "0", 1),
         "2b2c0f566-f67-4d5b-9d3b-6b3b0a0f6b11".to_string(),
     ];
     for id in replaced {
@@ -122,6 +178,14 @@ fn every_answer_has_an_id_and_the_security_headers() {
     }
 }
 
+// the id of the line is the id of the answer, also when a route passes on a foreign answer
+#[test]
+fn a_route_does_not_replace_the_id_of_its_request() {
+    let answer = silent(with_id(get_request("/own-id")));
+
+    assert_eq!(id_of(&answer), UUID);
+}
+
 // helmet runs before the routes, so a route can set its own value
 #[test]
 fn a_security_header_of_the_route_wins() {
@@ -139,6 +203,7 @@ fn a_request_leaves_one_line_with_its_facts() {
         ("/healthz?lang=gl", 200, "request completed"),
         ("/unknown", 404, "request completed"),
         ("/broken", 500, "request errored"),
+        ("/busy", 503, "request errored"),
     ];
     for (url, status, msg) in rows {
         let output = log_of(|| {
@@ -151,6 +216,61 @@ fn a_request_leaves_one_line_with_its_facts() {
         assert_eq!(line["req"]["url"], url);
         assert_eq!(line["res"]["statusCode"], status, "url {url}");
         assert_eq!(line["level"], 30, "url {url}");
+    }
+}
+
+// over HTTP/2 the request holds the whole address
+#[test]
+fn the_url_of_the_line_has_no_host() {
+    let output = log_of(|| {
+        send(app(), get_request("https://bar.example/healthz?lang=gl"));
+    });
+
+    let line = output.line("request completed");
+    assert_eq!(line["req"]["url"], "/healthz?lang=gl");
+}
+
+// a header is any bytes, and it can come twice
+#[test]
+fn unusual_headers_do_not_lose_the_line() {
+    let mut request = get_request("/healthz");
+    let headers = request.headers_mut();
+    let latin = HeaderValue::from_bytes(b"caf\xe9").expect("the value is valid");
+    headers.insert("x-place", latin);
+    for value in ["leak-1", "leak-2"] {
+        headers.append("cookie", HeaderValue::from_static(value));
+    }
+    for value in ["gl", "es"] {
+        headers.append("accept-language", HeaderValue::from_static(value));
+    }
+
+    let output = log_of(|| {
+        send(app(), request);
+    });
+
+    let headers = &output.line("request completed")["req"]["headers"];
+    assert_eq!(headers["x-place"], "caf\u{fffd}");
+    assert_eq!(headers["cookie"], "[REDACTED]");
+    assert_eq!(headers["accept-language"], "gl, es");
+}
+
+// one thread works on both: the second starts while the first waits, and ends after it
+#[test]
+fn two_requests_at_the_same_time_keep_their_own_lines() {
+    let output = log_of(|| {
+        block_on(async {
+            let first = app().oneshot(get_request("/waits/10"));
+            let second = app().oneshot(get_request("/waits/40"));
+            let (first, second) = tokio::join!(first, second);
+            assert!(first.is_ok() && second.is_ok());
+        });
+    });
+
+    let lines = output.lines();
+    for url in ["/waits/10", "/waits/40"] {
+        let own = lines.iter().filter(|line| line["req"]["url"] == url);
+        let messages: Vec<&Value> = own.map(|line| &line["msg"]).collect();
+        assert_eq!(messages, ["after the wait", "request completed"], "{url}");
     }
 }
 
@@ -257,17 +377,23 @@ fn the_nearest_value_of_a_name_wins() {
 #[test]
 fn the_parsed_query_is_decoded_and_hidden() {
     let url = "/healthz?full%20name=Ana+P%C3%A9rez&%74oken=leak-1&mytoken=leak-2\
-        &next=%2Fb%3Ftoken%3Dleak-3&open";
+        &next=%2Fb%3Ftoken%3Dleak-3&twice=%252Fb%253Ftoken%253Dleak-4&open&&tag=a&tag=b";
     let output = log_of(|| {
         send(app(), get_request(url));
     });
 
     assert!(!output.text().contains("leak-"), "{}", output.text());
     let query = &output.line("request completed")["req"]["query"];
-    assert_eq!(query["full name"], "Ana Pérez");
-    assert_eq!(query["token"], "[REDACTED]");
-    assert_eq!(query["mytoken"], "[REDACTED]");
-    assert_eq!(query["open"], "");
+    let expected = json!({
+        "full name": "Ana Pérez",
+        "token": "[REDACTED]",
+        "mytoken": "[REDACTED]",
+        "next": "[REDACTED]",
+        "twice": "[REDACTED]",
+        "open": "",
+        "tag": "a, b",
+    });
+    assert_eq!(query, &expected);
 }
 
 // a line of the handler can be found with the id of the request
@@ -304,12 +430,37 @@ fn log_one_line_per_level() {
     tracing::error!("error");
 }
 
+fn whole_milliseconds(time: OffsetDateTime) -> OffsetDateTime {
+    time.replace_millisecond(time.millisecond())
+        .expect("the millisecond is valid")
+}
+
+/// Passes on every single write.
+struct Parts(Sender<String>);
+
+impl io::Write for Parts {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let part = String::from_utf8(bytes.to_vec()).expect("the part is UTF-8");
+        self.0.send(part).expect("the test listens");
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn app() -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route(
             "/broken",
             get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
+        .route("/busy", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+        .route(
+            "/own-id",
+            get(|| async { ([("x-request-id", "foreign")], "ok") }),
         )
         .route(
             "/own-header",
@@ -320,6 +471,7 @@ fn app() -> Router {
             get(|| async { tokio::time::sleep(Duration::from_millis(40)).await }),
         )
         .route("/hangs", get(pending::<()>))
+        .route("/waits/{milliseconds}", get(waits))
         .route("/panics", get(panics))
         .route(
             "/logs-an-error",
@@ -336,6 +488,11 @@ fn get_request(path: &str) -> Request {
     Request::get(path)
         .body(Body::empty())
         .expect("the request is valid")
+}
+
+async fn waits(Path(milliseconds): Path<u64>) {
+    tokio::time::sleep(Duration::from_millis(milliseconds)).await;
+    tracing::info!("after the wait");
 }
 
 async fn panics() {

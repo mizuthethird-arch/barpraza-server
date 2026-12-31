@@ -55,26 +55,55 @@ fn the_value_after_a_secret_name_is_hidden() {
         "PASSWORD=§ accessToken: §",
         "password: '§' pin: \"§\"",
         "á password: § é",
+        "api key: §, Card Number: §",
+        "api.key=§, payment.api.key: §",
+        "login (password=§) failed",
+        "login {password=§} failed",
+        "login [pin=§] failed",
+        "{\"password\" => \"§\", \"user\" => \"ana\"}",
+        "password: b\"§\", user: b\"ana\"",
+        "password: b\\\"§\\\", user: b\\\"ana\\\"",
     ];
     for row in rows {
         assert_scrubbed(row);
     }
 }
 
-// the scheme before the secret is not the secret
+// `Bearer` and `Basic` are not the secret, whatever name stands before them
 #[test]
-fn both_words_of_an_authorization_are_hidden() {
+fn the_word_after_a_scheme_is_hidden() {
     let rows = [
         "Authorization: Basic §",
         "authorization=Basic §",
         "Authorization: Bearer §",
         "Proxy-Authorization: Basic §",
-        "refused with Authorization: Basic § by the bank",
+        "token: Bearer §",
+        "token: Basic §",
+        "x-auth-token: Bearer §",
+        "access_token=Bearer §",
+        "identity: Bearer §",
+        "secret=bearer  §",
+        "refused token: Bearer § with 401",
+        "/a?token=Bearer §&b=1",
     ];
     for row in rows {
+        assert_scrubbed(row);
         assert_no_secret(row);
-        let clean = scrub(&secret_in(row));
-        assert!(clean.to_lowercase().contains("authorization"), "{clean}");
+    }
+
+    // An authorization can have many parts, so all the rest of its line is hidden.
+    let rows = [
+        (
+            "Authorization: Basic § by the bank",
+            "Authorization: Basic [REDACTED]",
+        ),
+        (
+            "Authorization: Digest user=§, response=§",
+            "Authorization: [REDACTED]",
+        ),
+    ];
+    for (row, expected) in rows {
+        assert_eq!(scrub(&secret_in(row)), expected);
     }
 }
 
@@ -142,6 +171,7 @@ fn other_forms_of_a_link_are_hidden() {
     let rows = [
         "/a?mytoken=§&XTOKEN=§&b=1",
         "/a?%74oken=§&c%6Fde=§&b=1",
+        "/a?next=/b?token=§&b=1",
         "/callback#token=§&b=1",
         "/callback#%74oken=§&mytoken=§",
         "/a?b=1#access_token=§",
@@ -265,23 +295,6 @@ fn a_text_that_only_starts_like_json_does_not_vanish() {
     }
 }
 
-// `Bearer` and `Basic` are not the secret, whatever name stands before them
-#[test]
-fn the_word_after_a_scheme_is_hidden_after_any_name() {
-    let rows = [
-        "token: Bearer §",
-        "x-auth-token: Bearer §",
-        "access_token=Bearer §",
-        "identity: Bearer §",
-        "token: Basic §",
-        "secret=bearer  §",
-        "refused token: Bearer § with 401",
-    ];
-    for row in rows {
-        assert_no_secret(row);
-    }
-}
-
 // a tab, and a line end when the value stands in quotes
 #[test]
 fn any_white_space_after_a_name_is_skipped() {
@@ -291,9 +304,23 @@ fn any_white_space_after_a_name_is_skipped() {
         "api_key:\r\n  '§'",
         "\"password\":\n\"§\"",
         "\"password\"\t:\t\"§\", \"name\": \"Ana\"",
+        "password:\t \"§\"",
     ];
     for row in rows {
         assert_scrubbed(row);
+    }
+
+    // The debug text of a field writes them as `\t`, `\r` and `\n`.
+    for row in ["password:\t \"§\"", "api_key:\r\n  '§'"] {
+        assert_no_secret(row);
+    }
+}
+
+// the same before the sign, where the debug text has `password\"\t:`
+#[test]
+fn white_space_before_a_sign_is_skipped_in_a_debug_text() {
+    for row in ["\"password\"\t: \"§\"", "password\t=\t§", "pin\r\n: '§'"] {
+        assert_no_secret(row);
     }
 }
 
@@ -350,6 +377,48 @@ fn the_time_of_a_long_text_grows_with_its_length() {
     );
 }
 
+// one part repeated many times. A linear scrub() needs milliseconds, a quadratic one minutes.
+#[test]
+fn a_long_text_of_any_shape_is_scrubbed_in_time() {
+    let parts = [
+        "a",
+        " ",
+        "\"",
+        "\\",
+        "/qr/",
+        "?",
+        "?a=%41",
+        "&a=+",
+        "://a:",
+        "Bearer ",
+        "password:",
+        "password=\"a\" ",
+        "(\"pin\",",
+        "code:\"",
+        "name:\"pin\",value:",
+        "cookie:\n",
+    ];
+    for part in parts {
+        let text = part.repeat(100_000 / part.len());
+        let time = best_time(1, &text);
+        assert!(time < Duration::from_secs(3), "{part:?} took {time:?}");
+    }
+}
+
+// a text that was scrubbed before it came into the line
+#[test]
+fn a_hidden_value_does_not_hide_what_follows() {
+    let rows = [
+        "password: [REDACTED], user: ana",
+        "password=[REDACTED]&page=2",
+        "refused Bearer [REDACTED] with 401",
+        "GET /qr/[REDACTED]/orders?token=[REDACTED]&page=2 failed",
+    ];
+    for row in rows {
+        assert_scrubbed(row);
+    }
+}
+
 // several addresses, groups of digits or cookies are one value
 #[test]
 fn a_value_of_many_parts_is_hidden_to_the_end_of_its_line() {
@@ -381,6 +450,7 @@ fn a_port_is_no_value() {
         "GET http://identity:3000/internal/users failed",
         "http://identity:3000",
         "http://token:8080/a?b=c",
+        "http://identity:30000/internal/users",
     ];
     for row in rows {
         assert_scrubbed(row);
@@ -388,6 +458,10 @@ fn a_port_is_no_value() {
     assert_eq!(scrub("pin:1234 is wrong"), "pin:[REDACTED] is wrong");
     assert_no_secret("mysql://identity:§@db:3306/bar");
     assert_no_secret("http://identity:§/internal/users");
+    assert_eq!(
+        scrub("http://identity:123456/menu"),
+        "http://identity:[REDACTED]"
+    );
 }
 
 // 4 to 10 digits in quotes are a one-time code
@@ -396,6 +470,7 @@ fn a_one_time_code_in_a_text_is_hidden() {
     for code in ["1234", "123456", "1234567890"] {
         let rows = [
             format!("code: \"{code}\""),
+            format!("CODE: \"{code}\""),
             format!("the bank sent {{\"code\":\"{code}\"}}"),
             format!("Login {{ user: \"ana\", code: \"{code}\" }}"),
         ];
@@ -435,6 +510,8 @@ fn a_pair_of_name_and_value_is_hidden() {
         r#"("password","§")"#,
         r#"[("x-api-key", "§"), ("bp_session", "§")]"#,
         r#"insert("jwt", "§") failed"#,
+        r#"Field { Name: "password", Value: "§" }"#,
+        r#"name="password", value="§""#,
     ];
     for row in rows {
         assert_no_secret(row);
@@ -442,6 +519,7 @@ fn a_pair_of_name_and_value_is_hidden() {
 
     let rows = [
         r#"{"name":"password","value":"§"}"#,
+        r#"{"Name":"password","Value":"§"}"#,
         r#"[{"name":"X-CSRF-Token","value":"§"},{"name":"Accept","value":"*/*"}]"#,
         r#"{"form":{"label":"Ana","name":"pin","value":"§"}}"#,
     ];
@@ -531,6 +609,7 @@ fn a_comma_in_a_sentence_announces_no_value() {
         "[\"x-api-key\",\"§\",\"Accept\" and so on",
         "token, \"Ana\" and password, Bea",
         "it has no \"token\", \"Ana\" said",
+        "f(token, name) and [pin, order]",
     ];
     for row in rows {
         assert_scrubbed(row);
@@ -586,6 +665,7 @@ fn assert_no_secret(row: &str) {
     let text = secret_in(row);
     let clean = scrub(&text);
     assert!(!clean.contains(SECRET), "scrub: {clean}");
+    assert!(clean.contains(HIDDEN), "nothing is hidden: {clean}");
     assert_eq!(log_message(&text), clean, "a line hides what scrub() hides");
 
     let output = log_of(|| tracing::info!(text, debug = ?text, "test"));

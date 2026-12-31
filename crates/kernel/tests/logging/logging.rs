@@ -51,6 +51,7 @@ fn createlogger_redaction_hides_request_headers_and_the_set_cookie_response_head
 
     assert!(!output.text().contains("leak-me"), "{}", output.text());
     let line = output.line("test");
+    assert_eq!(line["req"]["headers"]["authorization"], "[REDACTED]");
     assert_eq!(line["req"]["headers"]["cookie"], "[REDACTED]");
     assert_eq!(line["res"]["headers"]["set-cookie"], "[REDACTED]");
 }
