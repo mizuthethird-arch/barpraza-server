@@ -1,0 +1,6 @@
+[workspace]
+resolver = "3"
+members = ["crates/testkit"]
+
+[workspace.dependencies]
+toml = "1.2.3" # reads the Cargo.toml files in the workspace tests
