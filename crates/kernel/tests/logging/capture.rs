@@ -79,12 +79,15 @@ pub fn log_of(work: impl FnOnce()) -> Output {
 
 /// Sends a request to a router and gives the answer. It stays on this thread, where the logger is.
 pub fn send(app: Router, request: Request) -> Response {
+    block_on(app.oneshot(request)).expect("the router answers")
+}
+
+pub fn block_on<T>(work: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .expect("the runtime starts")
-        .block_on(app.oneshot(request))
-        .expect("the router answers")
+        .block_on(work)
 }
 
 /// The lock also after a test that failed while it held it.

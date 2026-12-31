@@ -4,3 +4,4 @@ mod capture;
 mod log_rules;
 mod logging;
 mod logging_trace;
+mod scrub_rules;

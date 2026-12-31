@@ -85,9 +85,11 @@ fn headers_of_a_request_hides_the_secret_headers_on_the_lines_of_a_500_and_keeps
     assert_request(&line, "/api/v1/broken");
     let cause = line["cause"].as_str().expect("the line has the cause");
     assert!(cause.contains("stock did not answer"), "{cause}");
+    assert_eq!(line["level"], 50);
     let errored = output.line("request errored");
     assert_request(&errored, "/api/v1/broken");
     assert_eq!(errored["res"]["statusCode"], 500);
+    assert_eq!(errored["level"], 30);
 }
 
 // headers of a request > hides a secret URL in the referer
@@ -498,7 +500,8 @@ fn scrub_keeps_all_other_text() {
         "/orders?postcode=15001&barcode=8410",
         "/orders?tokens=3&codes=4&signatures=5",
         "/orders?token=&page=2",
-        "token=3 code=4",
+        "code=4 code: 5",
+        "the token expired, wrong password",
         "a bearer: the card",
         "Bearer",
         "Bearer ",
@@ -527,6 +530,20 @@ fn every_secret_key_is_hidden_in_a_line() {
         "session-cookie",
         "user.password",
         "payment.card.token",
+        "password2",
+        "PINCode",
+        "api_key",
+        "apiKey",
+        "passwd",
+        "pwd",
+        "jwt",
+        "otp",
+        "cvv",
+        "cvc",
+        "card_number",
+        "cardNumber",
+        "card number",
+        "bp_session",
         "CODE",
         "x-api-key",
         "X-Forwarded-For",
@@ -552,6 +569,8 @@ fn ordinary_keys_stay_in_a_line() {
         "error_code": "not_found",
         "error.code": "not_found",
         "user.name": "Ana",
+        "card": "visa",
+        "session": "s1",
         "postcode": "15001",
         "x-forwarded-proto": "https",
     });

@@ -99,6 +99,53 @@ fn every_other_secret_word_is_hidden() {
     }
 }
 
+// names of secrets that the original list does not have
+#[test]
+fn names_of_keys_cards_and_codes_are_hidden() {
+    let keys = [
+        "api_key",
+        "apiKey",
+        "stripe-api-key",
+        "passwd",
+        "pwd",
+        "jwt",
+        "otp",
+        "cvv",
+        "cvc",
+        "card_number",
+        "cardNumber",
+        "card number",
+        "bp_session",
+    ];
+    for key in keys {
+        assert_hidden(key);
+    }
+
+    let data = json!({
+        "api": "v1",
+        "key": "k1",
+        "card": "visa",
+        "number": 7,
+        "session": "s1",
+        "footprint": 2,
+    });
+    assert_eq!(redact(&data), data);
+}
+
+// digits at the end belong to the word, and capitals can be a word
+#[test]
+fn digits_and_capitals_do_not_hide_a_secret_word() {
+    for key in [
+        "password2",
+        "pin1",
+        "newPassword2",
+        "PINHash",
+        "userPINHash",
+    ] {
+        assert_hidden(key);
+    }
+}
+
 // a new word starts after -, _, a dot, a space and at a change of case
 #[test]
 fn a_key_is_split_at_every_separator() {

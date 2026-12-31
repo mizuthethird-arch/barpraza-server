@@ -1,6 +1,8 @@
 //! Rules of the log lines and of the request layer that the original suites do not check.
 
 use std::collections::HashSet;
+use std::future::pending;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -12,8 +14,9 @@ use axum::{Router, middleware};
 use kernel::logging::request_log;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tower::ServiceExt;
 
-use crate::capture::{Output, log_of, log_to, send};
+use crate::capture::{Output, block_on, log_of, log_to, send};
 use crate::logging_trace::{SPAN_ID, TRACE_ID, in_active_span};
 
 const UUID: &str = "2b2c0f56-6f67-4d5b-9d3b-6b3b0a0f6b11";
@@ -147,6 +150,7 @@ fn a_request_leaves_one_line_with_its_facts() {
         assert_eq!(line["req"]["method"], "GET", "url {url}");
         assert_eq!(line["req"]["url"], url);
         assert_eq!(line["res"]["statusCode"], status, "url {url}");
+        assert_eq!(line["level"], 30, "url {url}");
     }
 }
 
@@ -163,14 +167,114 @@ fn the_line_has_the_duration_of_the_request() {
     assert!((40.0..5000.0).contains(&duration), "{duration} ms");
 }
 
+// the caller hangs up before the answer
+#[test]
+fn a_cancelled_request_leaves_the_line_request_aborted() {
+    let output = log_of(|| {
+        block_on(async {
+            let answer = app().oneshot(with_id(get_request("/hangs")));
+            let result = tokio::time::timeout(Duration::from_millis(20), answer).await;
+            assert!(result.is_err(), "the route never answers");
+        });
+    });
+
+    assert_eq!(output.lines().len(), 1, "{}", output.text());
+    let line = output.line("request aborted");
+    assert_eq!(line["level"], 30);
+    assert_eq!(line["req"]["id"], UUID);
+    assert_eq!(line["req"]["url"], "/hangs");
+    let duration = line["responseTime"].as_f64();
+    let duration = duration.expect("the line has a duration");
+    assert!((15.0..5000.0).contains(&duration), "{duration} ms");
+}
+
+// the layer notes the panic and lets it go on
+#[test]
+fn a_panic_of_the_handler_is_logged_and_goes_on() {
+    let output = log_of(|| {
+        let request = with_id(get_request("/panics"));
+        let result = catch_unwind(AssertUnwindSafe(|| send(app(), request)));
+        let panic = result.expect_err("the panic goes on");
+        assert_eq!(panic.downcast_ref(), Some(&"GET /qr/leak-me failed"));
+    });
+
+    assert_eq!(output.lines().len(), 1, "{}", output.text());
+    let line = output.line("request errored");
+    assert_eq!(line["level"], 30);
+    assert_eq!(line["req"]["id"], UUID);
+    assert!(line["responseTime"].is_number(), "{line}");
+    let message = line["err"]["message"].as_str();
+    assert!(message.is_some_and(|text| !text.is_empty()), "{line}");
+    assert!(!output.text().contains("leak-me"), "{line}");
+}
+
+// a server that writes only errors still says which request they belong to
+#[test]
+fn an_error_has_its_request_at_the_level_error() {
+    let output = Output::default();
+    log_to("error", output.clone(), || {
+        send(app(), with_id(get_request("/logs-an-error")))
+    });
+
+    assert_eq!(output.lines().len(), 1, "{}", output.text());
+    assert_eq!(output.line("inside the handler")["req"]["id"], UUID);
+}
+
+// a field that a span gets later
+#[test]
+fn a_field_recorded_later_is_in_the_line() {
+    let output = log_of(|| {
+        let span = tracing::info_span!("work", orderId = tracing::field::Empty, pin = 0);
+        span.record("orderId", "o-1");
+        span.record("pin", "leak-me");
+        span.in_scope(|| tracing::info!("inside"));
+    });
+
+    let line = output.line("inside");
+    assert_eq!(line["orderId"], "o-1");
+    assert_eq!(line["pin"], "[REDACTED]");
+}
+
+// the same name in a span, in the span inside it and in the line
+#[test]
+fn the_nearest_value_of_a_name_wins() {
+    let output = log_of(|| {
+        let outer = tracing::info_span!("outer", step = 1, orderId = "o-1");
+        outer.in_scope(|| {
+            tracing::info_span!("inner", step = 2).in_scope(|| {
+                tracing::info!("from the span");
+                tracing::info!(step = 3, "from the line");
+            });
+        });
+    });
+
+    assert_eq!(output.line("from the span")["step"], 2);
+    assert_eq!(output.line("from the span")["orderId"], "o-1");
+    assert_eq!(output.line("from the line")["step"], 3);
+}
+
+// names and values as the route reads them
+#[test]
+fn the_parsed_query_is_decoded_and_hidden() {
+    let url = "/healthz?full%20name=Ana+P%C3%A9rez&%74oken=leak-1&mytoken=leak-2\
+        &next=%2Fb%3Ftoken%3Dleak-3&open";
+    let output = log_of(|| {
+        send(app(), get_request(url));
+    });
+
+    assert!(!output.text().contains("leak-"), "{}", output.text());
+    let query = &output.line("request completed")["req"]["query"];
+    assert_eq!(query["full name"], "Ana Pérez");
+    assert_eq!(query["token"], "[REDACTED]");
+    assert_eq!(query["mytoken"], "[REDACTED]");
+    assert_eq!(query["open"], "");
+}
+
 // a line of the handler can be found with the id of the request
 #[test]
 fn a_line_of_the_handler_has_the_request() {
     let output = log_of(|| {
-        let mut request = get_request("/logs");
-        let id = UUID.parse().expect("the id is a header value");
-        request.headers_mut().insert("x-request-id", id);
-        send(app(), request);
+        send(app(), with_id(get_request("/logs")));
         tracing::info!("after the request");
     });
 
@@ -215,6 +319,12 @@ fn app() -> Router {
             "/slow",
             get(|| async { tokio::time::sleep(Duration::from_millis(40)).await }),
         )
+        .route("/hangs", get(pending::<()>))
+        .route("/panics", get(panics))
+        .route(
+            "/logs-an-error",
+            get(|| async { tracing::error!("inside the handler") }),
+        )
         .route(
             "/logs",
             get(|| async { tracing::info!("inside the handler") }),
@@ -226,6 +336,17 @@ fn get_request(path: &str) -> Request {
     Request::get(path)
         .body(Body::empty())
         .expect("the request is valid")
+}
+
+async fn panics() {
+    panic!("GET /qr/leak-me failed");
+}
+
+/// The request with the id UUID.
+fn with_id(mut request: Request) -> Request {
+    let id = UUID.parse().expect("the id is a header value");
+    request.headers_mut().insert("x-request-id", id);
+    request
 }
 
 fn silent(request: Request) -> Response {
