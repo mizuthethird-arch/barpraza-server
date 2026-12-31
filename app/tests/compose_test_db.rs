@@ -7,10 +7,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 const COMPOSE_FILE: &str = "compose.test.yaml";
 const PROJECT: &str = "barpraza-test";
+
+/// The network of the tests has one name in both compose files.
+const NETWORK: &str = "barpraza-test";
 const SERVICE: &str = "mysql-test";
 
 /// The image of the service mysql in the original stack.
@@ -32,9 +35,16 @@ const OPTIONS: [&str; 5] = [
 ];
 
 /// Writes one line for each call: folder, project and file of the environment, arguments.
+/// The first FAILED_STARTS calls of `up` fail, as when another worktree starts at the same moment.
 const DOCKER_STAND_IN: &str = r#"#!/bin/sh
 IFS='	'
 echo "$PWD	$COMPOSE_PROJECT_NAME	$COMPOSE_FILE	$*" >> "$CALLS_FILE"
+case "	$*	" in *"	up	"*) ;; *) exit 0 ;; esac
+start=$(grep -c '	up	' "$CALLS_FILE")
+if [ "$start" -le "$FAILED_STARTS" ]; then
+    echo "start $start: the container name is already in use" >&2
+    exit 1
+fi
 "#;
 
 /// Words of docker that end the container another worktree is using.
@@ -141,6 +151,110 @@ fn worktrees_share_one_test_database() {
     assert_no_problems("make test-db", &problems);
 }
 
+#[test]
+fn data_folder_has_no_volume() {
+    let mysql = &read_repo_yaml(COMPOSE_FILE)["services"][SERVICE];
+    assert!(mysql.is_mapping(), "{COMPOSE_FILE} has no {SERVICE}");
+    for volume in mysql["volumes"].as_sequence().into_iter().flatten() {
+        let folder = folder_of(volume);
+        assert!(
+            !Path::new(folder).starts_with(DATA_FOLDER),
+            "{folder} is on a disk: {volume:?}"
+        );
+    }
+}
+
+#[test]
+fn workspace_reaches_the_test_database() {
+    let compose = read_repo_yaml("compose.yaml");
+    let test_compose = read_repo_yaml(COMPOSE_FILE);
+    let workspace = &compose["services"]["workspace"];
+    let mysql = &test_compose["services"][SERVICE];
+
+    let password = mysql["environment"]["MYSQL_ROOT_PASSWORD"]
+        .as_str()
+        .expect("mysql-test has a root password");
+    let expected = format!("mysql://root:{password}@{SERVICE}:3306");
+    let url = workspace["environment"]["BP_TEST_MYSQL_URL"].as_str();
+    assert_eq!(url, Some(expected.as_str()), "BP_TEST_MYSQL_URL");
+
+    for (name, service) in [("workspace", workspace), (SERVICE, mysql)] {
+        assert!(
+            texts(&service["networks"]).contains(&"test"),
+            "{name} is not on the network test"
+        );
+    }
+    for (file, compose) in [("compose.yaml", &compose), (COMPOSE_FILE, &test_compose)] {
+        let network = compose["networks"]["test"]["name"].as_str();
+        assert_eq!(network, Some(NETWORK), "the network test of {file}");
+    }
+}
+
+#[test]
+fn start_waits_until_mysql_answers() {
+    let calls = Worktree::new("worktree-waits").make_test_db("make test-db");
+    let starts = starts_of(&calls);
+    assert!(!starts.is_empty(), "nothing is started: {calls:?}");
+    for start in starts {
+        assert!(start.has("--wait"), "it does not wait: {start:?}");
+    }
+
+    // The first start of MySQL has a temporary server, which answers on the socket only.
+    let compose = read_repo_yaml(COMPOSE_FILE);
+    let check = texts(&compose["services"][SERVICE]["healthcheck"]["test"]).join(" ");
+    assert!(
+        check.contains("127.0.0.1"),
+        "the health check does not ask 127.0.0.1: {check}"
+    );
+}
+
+#[test]
+fn start_keeps_the_running_container() {
+    let calls = Worktree::new("worktree-keeps").make_test_db("make test-db");
+    let starts = starts_of(&calls);
+    assert!(!starts.is_empty(), "nothing is started: {calls:?}");
+    for start in starts {
+        assert!(
+            start.has("--no-recreate"),
+            "another compose.test.yaml would empty the database: {start:?}"
+        );
+    }
+}
+
+#[test]
+fn start_ignores_the_project_name_of_the_shell() {
+    let worktree = Worktree::new("worktree-shell");
+    let (output, calls) = worktree.run(&[("COMPOSE_PROJECT_NAME", "other")]);
+    assert!(output.status.success(), "{}", text_of(&output));
+    let containers: Vec<String> = calls.iter().filter_map(started_container).collect();
+    assert_eq!(containers, [PROJECT]);
+}
+
+#[test]
+fn start_tries_again_when_another_worktree_was_faster() {
+    let worktree = Worktree::new("worktree-second");
+    let (output, calls) = worktree.run(&[("FAILED_STARTS", "1")]);
+    assert!(
+        output.status.success(),
+        "one failed start is the end: {}",
+        text_of(&output)
+    );
+    assert_eq!(starts_of(&calls).len(), 2, "{calls:?}");
+}
+
+#[test]
+fn start_gives_up_after_three_tries() {
+    let worktree = Worktree::new("worktree-gives-up");
+    let (output, calls) = worktree.run(&[("FAILED_STARTS", "100")]);
+    let text = text_of(&output);
+    assert_eq!(starts_of(&calls).len(), 3, "the number of tries: {text}");
+    assert!(!output.status.success(), "the failure is hidden: {text}");
+    assert!(
+        text.contains("start 3: the container name is already in use"),
+        "the error of the last try is missing: {text}"
+    );
+}
+
 // compose.test.yaml
 
 fn is_data_in_memory(entry: &str) -> bool {
@@ -148,6 +262,16 @@ fn is_data_in_memory(entry: &str) -> bool {
         return false;
     };
     folder == DATA_FOLDER && options.split(',').any(|option| SIZES.contains(&option))
+}
+
+/// The folder in the container, of `source:/folder`, `/folder` or `target: /folder`.
+fn folder_of(volume: &Value) -> &str {
+    let text = volume.as_str().or(volume["target"].as_str());
+    let text = text.unwrap_or_else(|| panic!("the volume {volume:?} has no folder"));
+    match text.split(':').collect::<Vec<_>>()[..] {
+        [_, folder, ..] => folder,
+        _ => text,
+    }
 }
 
 /// Compose takes one text or a list of texts.
@@ -182,6 +306,10 @@ impl Call {
         }
     }
 
+    fn has(&self, word: &str) -> bool {
+        self.arguments.iter().any(|argument| argument == word)
+    }
+
     /// The value of an option, written as `-p name`, `--project-name name` or `--project-name=name`.
     fn option(&self, short: &str, long: &str) -> Option<String> {
         let long_with_value = format!("{long}=");
@@ -200,11 +328,15 @@ impl Call {
 /// Compose keeps one container for each service of a project, so the project names the container.
 /// `docker run` and `docker compose run` make a new container at every call.
 fn started_container(call: &Call) -> Option<String> {
-    let has = |word: &str| call.arguments.iter().any(|argument| argument == word);
-    if has("run") || has("create") {
+    if call.has("run") || call.has("create") {
         return Some(format!("a new one of {:?}", call.arguments));
     }
-    (has("compose") && has("up")).then(|| project_of(call))
+    (call.has("compose") && call.has("up")).then(|| project_of(call))
+}
+
+fn starts_of(calls: &[Call]) -> Vec<&Call> {
+    let is_start = |call: &&Call| started_container(call).is_some();
+    calls.iter().filter(is_start).collect()
 }
 
 /// Compose takes the name from the option, the environment, the file or the folder, in this order.
@@ -252,6 +384,18 @@ impl Worktree {
 
     /// Runs make test-db, which must end well, and gives the calls of docker.
     fn make_test_db(&self, run: &str) -> Vec<Call> {
+        let (output, calls) = self.run(&[]);
+        assert!(
+            output.status.success(),
+            "{run} ends with {}:\n{}",
+            output.status,
+            text_of(&output)
+        );
+        calls
+    }
+
+    /// Runs make test-db with these variables of the shell.
+    fn run(&self, variables: &[(&str, &str)]) -> (Output, Vec<Call>) {
         let calls_file = self.root.join("calls.txt");
         fs::write(&calls_file, "").expect("the calls can be cleared");
         let old_path = std::env::var("PATH").expect("PATH is set");
@@ -262,25 +406,26 @@ impl Worktree {
             .current_dir(&self.root)
             .env("PATH", format!("{}:{old_path}", stand_ins.display()))
             .env("CALLS_FILE", &calls_file)
+            .env("FAILED_STARTS", "0")
             .env_remove("COMPOSE_PROJECT_NAME")
             .env_remove("COMPOSE_FILE")
             // The test itself can be started by make, and that make hands down its options.
             .env_remove("MAKEFLAGS")
             .env_remove("MAKELEVEL")
+            .envs(variables.iter().copied())
             .stdin(Stdio::null())
             .output()
             .unwrap_or_else(|error| panic!("make does not start: {error}"));
-        assert!(
-            output.status.success(),
-            "{run} ends with {}:\n{}{}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
 
         let calls = fs::read_to_string(&calls_file).expect("the calls can be read");
-        calls.lines().map(Call::from_line).collect()
+        (output, calls.lines().map(Call::from_line).collect())
     }
+}
+
+fn text_of(output: &Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    format!("{stdout}{stderr}")
 }
 
 // Files
@@ -301,6 +446,10 @@ fn copy(from: &Path, to: &Path) {
         fs::create_dir_all(folder).expect("the folder can be created");
         fs::copy(from, to).expect("the file can be copied");
     }
+}
+
+fn read_repo_yaml(name: &str) -> Value {
+    read_yaml(&repo_root().join(name))
 }
 
 fn read_yaml(path: &Path) -> Value {
