@@ -143,10 +143,53 @@ async fn notfoundhandler_answers_404_not_found() {
     );
 }
 
+// the table of all codes: none is missing, none is extra
+#[test]
+fn every_code_has_its_status() {
+    let expected = [
+        ("bad_request", 400),
+        ("csrf", 403),
+        ("device_not_remembered", 403),
+        ("device_revoked", 403),
+        ("forbidden", 403),
+        ("idempotency_key_reused", 422),
+        ("internal", 500),
+        ("invalid_code", 400),
+        ("invalid_credentials", 401),
+        ("invalid_link", 400),
+        ("link_expired", 410),
+        ("locked", 423),
+        ("no_panel_access", 403),
+        ("not_found", 404),
+        ("payload_too_large", 413),
+        ("pin_not_set", 404),
+        ("pin_session_not_allowed", 403),
+        ("rate_limited", 429),
+        ("refresh_reuse", 401),
+        ("session_expired", 401),
+        ("validation_error", 400),
+        ("weak_password", 422),
+        ("weak_pin", 422),
+        ("wrong_pin", 401),
+    ];
+
+    let mut actual: Vec<(&str, u16)> = ERROR_CODES
+        .iter()
+        .map(|code| (code.as_str(), status_of(*code)))
+        .collect();
+    actual.sort_unstable();
+
+    assert_eq!(actual, expected);
+}
+
 /// The list of codes. An empty list would let a loop pass without a check.
 fn all_codes() -> &'static [ErrorCode] {
     assert_ne!(ERROR_CODES.len(), 0, "the list has no code");
     ERROR_CODES
+}
+
+fn status_of(code: ErrorCode) -> u16 {
+    AppError::new(code, "x").into_response().status().as_u16()
 }
 
 /// Lowercase words with one underscore between them.
