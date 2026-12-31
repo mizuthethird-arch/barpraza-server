@@ -197,6 +197,17 @@ fn faults_of_a_run_are_red() -> Checked {
             "one of two files with the same path has no result",
             good_but(&ran("tests/smoke.rs"), &running("tests/smoke.rs")),
         ),
+        // The last result belongs to the documentation, not to the second file.
+        (
+            "one of two files with the same path before the documentation",
+            answer(&[
+                ran("tests/errors.rs"),
+                ran("tests/races/main.rs"),
+                ran("tests/tables.rs"),
+                ran("tests/smoke.rs"),
+                doc_tests(0),
+            ]),
+        ),
         ("no output at all", answer(&[])),
     ];
 
@@ -231,6 +242,7 @@ fn test_files_of_every_crate_are_looked_for() -> Checked {
     let planted = workspace("tests-every-crate")?;
     for file in [
         "app/tests/added.rs",
+        "app/tests/added/main.rs",
         "crates/added/tests/added.rs",
         "modules/added/tests/added.rs",
         "modules/venue/tests/added/main.rs",

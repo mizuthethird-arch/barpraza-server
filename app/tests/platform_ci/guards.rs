@@ -107,6 +107,8 @@ fn only_changed_guard_files_are_listed() -> Checked {
     // The commits before the last one are not looked at, whatever the range of the commits is.
     planted.write("Makefile", "After\n")?;
     planted.commit("Change one guard file")?;
+    // An open change of the checkout is not part of the pull request.
+    planted.write("Cargo.toml", "Open\n")?;
     let range = [("CI_START", "HEAD^2"), ("CI_END", "HEAD^1")];
     let (run, summary) = planted.run_with_summary(SCRIPT, &range)?;
     assert_eq!(run.code, Some(0), "{}", run.text);

@@ -144,6 +144,11 @@ fn wrong_addresses_are_refused() -> Checked {
             GOOD_ADDRESS,
             "author-address",
         ),
+        (
+            "dev@other-users.noreply.github.com",
+            GOOD_ADDRESS,
+            "author-address",
+        ),
         (GOOD_ADDRESS, wrong, "committer-address"),
         (
             GOOD_ADDRESS,
@@ -156,6 +161,11 @@ fn wrong_addresses_are_refused() -> Checked {
             "committer-address",
         ),
         (GOOD_ADDRESS, "noreply@github-com", "committer-address"),
+        (
+            GOOD_ADDRESS,
+            "dev@other-users.noreply.github.com",
+            "committer-address",
+        ),
         (
             GOOD_ADDRESS,
             "dev@users.noreply.github.com.example.com",
@@ -371,6 +381,29 @@ fn range_ends_at_ci_end() -> Checked {
 
     let run = range.check_with(&[("CI_END", "no-such-commit")])?;
     assert!(run.is_red(), "an unknown end is accepted: {}", run.text);
+    Ok(())
+}
+
+/// The merge of GitHub holds the start, because dev has it, but the branch itself does not.
+#[test]
+fn branch_from_before_the_start_has_to_merge_dev() -> Checked {
+    let planted = Planted::with_git("commits-old-branch")?;
+    planted.commit("Before the start")?;
+    planted.git(&["checkout", "--quiet", "-b", "pull-request"])?;
+    planted.commit("A commit of the branch")?;
+    planted.git(&["checkout", "--quiet", "dev"])?;
+    let start = planted.commit("Start")?;
+    planted.merge("pull-request", "Merge")?;
+    let range = [("CI_START", start.as_str()), ("CI_END", "HEAD^2")];
+    let run = planted.run_script(SCRIPT, &range)?;
+    assert_refused("a branch from before the start", &run, &["start-missing"]);
+
+    planted.git(&["checkout", "--quiet", "pull-request"])?;
+    planted.merge(&start, "Merge the newest dev")?;
+    planted.git(&["checkout", "--quiet", "dev"])?;
+    planted.merge("pull-request", "Merge")?;
+    let run = planted.run_script(SCRIPT, &range)?;
+    assert_eq!(run.code, Some(0), "after the merge of dev: {}", run.text);
     Ok(())
 }
 

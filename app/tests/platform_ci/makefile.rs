@@ -56,7 +56,7 @@ fn repository(name: &str) -> Checked<Planted> {
 /// The command behind `docker compose run ... workspace`, and the options before it.
 fn in_workspace(call: &str) -> Option<(&str, &str)> {
     call.strip_prefix("docker compose run ")?
-        .split_once("workspace ")
+        .split_once(" workspace ")
 }
 
 /// The calls of one word, without the options of docker and without spaces at the end.
