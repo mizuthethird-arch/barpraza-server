@@ -110,13 +110,29 @@ pub fn own_value(source: &HashMap<String, String>, name: &str) -> Result<String,
 /// Reads one setting of a module: `<MODULE>_<NAME>` first, then `<NAME>`, each also as `_FILE`.
 /// The database password comes only from `<MODULE>_DB_PASSWORD_FILE`.
 pub fn module_value(
-    _source: &HashMap<String, String>,
-    _module: &str,
-    _name: &str,
+    source: &HashMap<String, String>,
+    module: &str,
+    name: &str,
 ) -> Result<String, ConfigError> {
-    Err(ConfigError {
-        problems: Vec::new(),
-    })
+    let module_name = format!("{}_{name}", module.to_ascii_uppercase());
+    if name == "DB_PASSWORD" {
+        return module_password(source, &module_name).map_err(ConfigError::one);
+    }
+    match read(source, &module_name) {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => own_value(source, name),
+        Err(found) => Err(ConfigError::one(found)),
+    }
+}
+
+/// The password of a module, only from its own secret file.
+fn module_password(source: &HashMap<String, String>, name: &str) -> Result<String, String> {
+    let path = file_path(source, name).ok_or_else(|| problem(name, "missing"))?;
+    let password = read_secret_file(name, path)?;
+    if password.is_empty() {
+        return Err(problem(name, "empty"));
+    }
+    Ok(password)
 }
 
 /// The source of the settings and the problems found so far.
