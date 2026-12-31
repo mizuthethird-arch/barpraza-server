@@ -1,0 +1,12 @@
+services:
+  workspace:
+    build:
+      context: docker
+      dockerfile: workspace.Dockerfile
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - cargo-registry:/usr/local/cargo/registry
+
+volumes:
+  cargo-registry:
