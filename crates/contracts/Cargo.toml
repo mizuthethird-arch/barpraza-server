@@ -4,5 +4,9 @@ version = "0.85.0"
 edition = "2024"
 publish = false
 
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+
 [lints]
 workspace = true
