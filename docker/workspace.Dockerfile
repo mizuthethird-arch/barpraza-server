@@ -7,9 +7,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git make pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
+# The lock files of cargo go away again: they belong to root, and with them cargo audit cannot
+# load the list of packages that were taken back.
 RUN rustup component add rustfmt clippy llvm-tools-preview \
     && cargo install cargo-llvm-cov --version 0.9.4 --locked \
-    && rm -rf /usr/local/cargo/registry
+    && rm -rf /usr/local/cargo/registry /usr/local/cargo/.package-cache* /usr/local/cargo/.global-cache
 
 # The leak scan and the check of the packages: finished programs, by digest and checksum.
 COPY --from=ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
