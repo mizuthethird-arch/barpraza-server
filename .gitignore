@@ -1,0 +1,7 @@
+# Build output, local data, secrets and coverage reports.
+target/
+temp-data/
+secrets/
+.env
+*.pem
+coverage/
