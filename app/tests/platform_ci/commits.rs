@@ -8,7 +8,7 @@ use crate::planted::{Checked, GOOD_ADDRESS, Planted, Run, assert_no_orders, long
 const SCRIPT: &str = "ci-commits.sh";
 
 /// The first commit of dev that is not checked any more.
-const START: &str = "7654a4573bf40da4e12bd8cd632fcdfa4127064e";
+const START: &str = "2816bffbd4e647dd03814b34fe8185fb633f15a5";
 
 const RULES: [&str; 7] = [
     "author-address",
