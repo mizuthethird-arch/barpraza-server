@@ -8,10 +8,12 @@ use crate::error::AppError;
 pub struct Worker {}
 
 impl Worker {
-    /// Ends the worker after the round in progress. It does not start again.
+    /// Ends the worker after the round in progress, or at once while it waits. It does not start
+    /// again.
     pub async fn stop(&self) {}
 
-    /// Ends the task of the worker from outside, as a fault would. It starts again after 1 s.
+    /// Ends the task of the worker and its running round from outside, as a fault would.
+    /// It starts again after 1 s, and never before the old round has ended.
     pub fn abort(&self) {}
 
     /// The rounds that ended in a panic.
@@ -33,7 +35,7 @@ impl Workers {
 }
 
 /// Registers a worker in `Workers` and calls `round` again and again, each in its own task.
-/// A panic ends only its round. All waiting goes through `tokio::time`.
+/// A panic ends only its round, and the next one starts 1 s later. All waiting goes through `tokio::time`.
 pub fn supervise<F, R>(_name: &str, _round: F) -> Worker
 where
     F: Fn() -> R + Send + Sync + 'static,
@@ -43,7 +45,8 @@ where
 }
 
 /// Runs `work` in its own task. A panic becomes an internal `AppError` with the cause `panic` and
-/// one log line with the name of the worker and the place in the code, never the text of the panic.
+/// one log line with the name of the worker and the place in the code. The text of the panic goes
+/// neither to the log nor to stderr. All other panics are printed as before.
 pub async fn guarded<T>(
     _work: impl Future<Output = Result<T, AppError>> + Send + 'static,
 ) -> Result<T, AppError>

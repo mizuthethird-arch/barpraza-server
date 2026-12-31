@@ -2,18 +2,23 @@
 
 use std::collections::HashSet;
 use std::io;
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
+use axum::body::to_bytes;
+use axum::response::IntoResponse;
 use kernel::error::{AppError, ErrorCode};
 use kernel::workers::{Worker, Workers, guarded, lock, supervise};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tracing::Instrument;
 
 /// How long a round of the tests lasts. The clock is paused, so nobody waits for it.
 const ROUND: Duration = Duration::from_millis(100);
 const SECRET: &str = "leak-me";
+/// Set in the second process of a test.
+const SECOND_PROCESS: &str = "WORKERS_TEST_SECOND_PROCESS";
 
 /// Held while a test logs. Without it a test that listens to no log can make tracing switch off
 /// the log line for a test that listens at the same moment.
@@ -34,9 +39,14 @@ fn worker_goes_on_after_a_panic() {
                 assert_ne!(number, 2, "{SECRET}");
             }
         });
-        // Three rounds take 300 ms. A worker that starts again would need 1 s more.
-        sleep(ROUND * 3 + ROUND / 2).await;
+        // The second round ends after 200 ms, and the third one starts 1 s later.
+        sleep(Duration::from_millis(1190)).await;
+        assert_eq!(rounds.started(), 2, "no pause after the panic");
+        sleep(Duration::from_millis(20)).await;
+        assert_eq!(rounds.started(), 3, "it did not go on after 1 s");
 
+        // It goes on as before.
+        sleep(ROUND).await;
         assert_eq!(rounds.started(), 4);
         assert_eq!(worker.panics(), 1);
         assert!(!is_stopped("second-round-panics"));
@@ -105,7 +115,8 @@ fn lock_survives_a_panic() {
                 assert_ne!(number, 2, "the second round panics");
             }
         });
-        sleep(ROUND * 3 + ROUND / 2).await;
+        // Three rounds and the pause after the panic. stop() waits for the fourth round.
+        sleep(Duration::from_secs(1) + ROUND * 3 + ROUND / 2).await;
         worker.stop().await;
     });
 
@@ -162,7 +173,7 @@ fn stop_ends_the_worker_after_its_round() {
     });
 }
 
-// stop() while the worker waits to start again
+// stop() while the worker waits to start again: at once, and nothing follows
 #[test]
 fn stopped_worker_does_not_start_again() {
     run(async {
@@ -171,12 +182,105 @@ fn stopped_worker_does_not_start_again() {
         worker.abort();
         sleep(ROUND).await;
 
-        worker.stop().await;
+        stop_at_once(&worker).await;
 
         sleep(Duration::from_secs(5)).await;
         assert_eq!(rounds.started(), 1);
         assert!(!is_stopped("stopped-while-it-waits"));
     });
+}
+
+// the same in the pause after a panic
+#[test]
+fn worker_stops_at_once_in_the_pause_after_a_panic() {
+    let rounds = Rounds::default();
+    let counter = rounds.clone();
+
+    run(async move {
+        let worker = supervise("stopped-after-a-panic", move || {
+            let number = counter.next();
+            async move {
+                assert_ne!(number, 1, "{SECRET}");
+                sleep(ROUND).await;
+            }
+        });
+        sleep(ROUND).await;
+        assert_eq!(worker.panics(), 1);
+
+        stop_at_once(&worker).await;
+
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(rounds.started(), 1);
+    });
+}
+
+// abort() ends the round too, and it gives back what it owns
+#[test]
+fn aborted_round_ends() {
+    let (running, ended) = (Arc::new(()), Rounds::default());
+    let (owned, counter) = (running.clone(), ended.clone());
+
+    run(async move {
+        let worker = supervise("is-aborted", move || {
+            let (owned, ended) = (owned.clone(), counter.clone());
+            async move {
+                sleep(Duration::from_secs(3)).await;
+                ended.next();
+                drop(owned);
+            }
+        });
+        // The test and the worker hold one each, a running round one more.
+        sleep(ROUND).await;
+        assert_eq!(Arc::strong_count(&running), 3, "one round runs");
+
+        worker.abort();
+        sleep(ROUND).await;
+        assert_eq!(Arc::strong_count(&running), 2, "the round goes on");
+
+        sleep(Duration::from_secs(3)).await;
+        assert_eq!(Arc::strong_count(&running), 3, "one new round runs");
+        assert_eq!(ended.started(), 0, "the old round reached its end");
+        worker.stop().await;
+    });
+}
+
+// a round that cannot be interrupted holds the next one back, also longer than 1 s
+#[test]
+fn rounds_of_one_worker_never_overlap() {
+    let _lock = free(&LOG_LOCK);
+    let rounds = Rounds::default();
+    let counter = rounds.clone();
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_time()
+        .build()
+        .expect("the runtime starts");
+
+    // The real clock: the first round blocks its thread, so a paused clock would stand still.
+    let test = async move {
+        let worker = supervise("blocks-its-thread", move || {
+            let (number, wait) = (counter.next(), wait.clone());
+            async move {
+                if number == 1 {
+                    let _released = free(&wait).recv_timeout(Duration::from_secs(5));
+                }
+                sleep(ROUND).await;
+            }
+        });
+        wait_for(&rounds, 1).await;
+        worker.abort();
+        sleep(Duration::from_millis(1200)).await;
+        assert_eq!(rounds.started(), 1, "two rounds overlap");
+
+        release.send(()).expect("the first round waits");
+        wait_for(&rounds, 2).await;
+        worker.stop().await;
+    };
+    let result = runtime.block_on(async { timeout(Duration::from_secs(20), test).await });
+    runtime.shutdown_background();
+    result.expect("the test ends");
 }
 
 // a round owns what it uses, so a panic gives it back
@@ -226,10 +330,58 @@ fn guarded_turns_a_panic_into_an_error() {
 
         assert_eq!(error.code, ErrorCode::Internal);
         assert_eq!(error.message, "Internal server error");
-        let details = format!("{error:?}");
-        assert!(details.contains("\"panic\""), "{details}");
-        assert!(!details.contains(SECRET), "{details}");
+        assert_eq!(cause_of(&error), "panic");
+        assert!(!format!("{error:?}").contains(SECRET), "{error:?}");
     });
+}
+
+// the bus stores the cause, the client never reads it
+#[test]
+fn cause_of_an_error_never_reaches_an_answer() {
+    run(async {
+        let error = AppError::internal("panic".into());
+        assert_eq!(cause_of(&error), "panic");
+        let refused = AppError::new(ErrorCode::NotFound, "No such order");
+        assert!(refused.cause().is_none(), "it has no cause");
+
+        let response = error.into_response();
+        assert_eq!(response.status(), 500);
+        let headers = format!("{:?}", response.headers());
+        assert!(!headers.contains("panic"), "{headers}");
+        let body = to_bytes(response.into_body(), 1024).await;
+        assert_eq!(
+            body.expect("the body can be read"),
+            r#"{"error":{"code":"internal","message":"Internal server error"}}"#
+        );
+    });
+}
+
+// The panic hook belongs to the process, so this test runs itself in a second one.
+#[test]
+fn text_of_a_panic_does_not_reach_stderr() {
+    if std::env::var_os(SECOND_PROCESS).is_some() {
+        run(async {
+            let work = async { odd_message::<()>(&AtomicU32::new(0)) };
+            let error = guarded(work).await.expect_err("the work panics");
+            assert_eq!(cause_of(&error), "panic");
+        });
+        let outside = std::thread::spawn(|| panic!("outside of a worker"));
+        assert!(outside.join().is_err());
+        return;
+    }
+
+    let program = std::env::current_exe().expect("the test has a file");
+    let output = Command::new(program)
+        .args(["--exact", "text_of_a_panic_does_not_reach_stderr"])
+        .arg("--nocapture")
+        .env(SECOND_PROCESS, "yes")
+        .output()
+        .expect("the second process runs");
+
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains(SECRET), "{text}");
+    assert!(text.contains("outside of a worker"), "other panics: {text}");
 }
 
 // the name of the worker and the place in the code, never the text
@@ -332,6 +484,29 @@ fn start(name: &str) -> (Worker, Rounds) {
         sleep(ROUND)
     });
     (worker, rounds)
+}
+
+/// Waits at most 5 s until this number of rounds has started.
+async fn wait_for(rounds: &Rounds, number: usize) {
+    let started = async {
+        while rounds.started() < number {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let result = timeout(Duration::from_secs(5), started).await;
+    assert!(result.is_ok(), "round {number} did not start");
+}
+
+/// Stops a worker that waits and checks that no time passes.
+async fn stop_at_once(worker: &Worker) {
+    let start = Instant::now();
+    worker.stop().await;
+    assert!(start.elapsed() < Duration::from_millis(10), "stop() waits");
+}
+
+fn cause_of(error: &AppError) -> String {
+    let cause = error.cause().expect("the error has a cause");
+    cause.to_string()
 }
 
 /// Other tests run at the same time, so only this name counts.
