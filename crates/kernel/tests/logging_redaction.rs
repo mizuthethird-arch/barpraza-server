@@ -12,7 +12,7 @@ use axum::http::header::SET_COOKIE;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Router, middleware};
-use kernel::error::AppError;
+use kernel::error::{AppError, ErrorCode};
 use kernel::logging::request_log;
 use kernel::scrub::scrub;
 use serde_json::{Value, json};
@@ -525,6 +525,8 @@ fn every_secret_key_is_hidden_in_a_line() {
         "refreshToken",
         "Pin_Confirmation",
         "session-cookie",
+        "user.password",
+        "payment.card.token",
         "CODE",
         "x-api-key",
         "X-Forwarded-For",
@@ -548,11 +550,77 @@ fn ordinary_keys_stay_in_a_line() {
         "tokens": 3,
         "statusCode": 200,
         "error_code": "not_found",
+        "error.code": "not_found",
+        "user.name": "Ana",
         "postcode": "15001",
         "x-forwarded-proto": "https",
     });
 
     assert_eq!(logged(details.clone()), details);
+}
+
+// fields of tracing often have a dot in their name
+#[test]
+fn a_field_with_a_dot_is_split_into_its_words() {
+    let output = log_of(|| {
+        tracing::info!(
+            user.password = TOKEN,
+            payment.card.token = TOKEN,
+            user.name = "Ana",
+            "test"
+        );
+    });
+
+    assert_hidden(&output, &[TOKEN]);
+    let line = output.line("test");
+    assert_eq!(line["user.password"], "[REDACTED]");
+    assert_eq!(line["payment.card.token"], "[REDACTED]");
+    assert_eq!(line["user.name"], "Ana");
+}
+
+// the cause of an AppError can quote a link or the value of a row
+#[test]
+fn the_cause_of_an_app_error_is_scrubbed() {
+    let rows = [
+        format!("GET http://booking:3000/internal/qr/{TOKEN} failed"),
+        format!("GET http://booking:3000/orders?token={TOKEN}&page=2 failed"),
+        format!("payments refused Bearer {TOKEN} with 401"),
+        format!("Duplicate entry 'https://bar.example/share/{TOKEN}' for key 'links.url'"),
+    ];
+    for text in rows {
+        let error = LogError::new("query failed").caused_by(LogError::new(&text));
+        let output = log_of(|| {
+            let _answer = AppError::internal(Box::new(error)).into_response();
+        });
+
+        assert_hidden(&output, &[TOKEN]);
+        let line = output.line("unhandled request error");
+        let cause = line["cause"].as_str().expect("the line has the cause");
+        let expected = text.replace(TOKEN, "[REDACTED]");
+        assert!(cause.contains(&expected), "{cause}");
+    }
+}
+
+// the debug text of these two holds personal data under names that no list knows
+#[test]
+fn a_line_never_holds_the_debug_text_of_an_event_or_an_app_error() {
+    let event = EventEnvelope {
+        event_type: "order.created",
+        data: json!({ "customer_name": "leak-name" }),
+    };
+    let error = AppError::internal("leak-cause".into());
+    let refused: Result<(), _> = Err(AppError::new(ErrorCode::NotFound, "leak-message"));
+    let output = log_of(|| {
+        tracing::info!(?event, ?error, orderId = "o-1", "fields");
+        tracing::info!(nested = ?Some(&event), pretty = %format!("{event:#?}"), "nested");
+        tracing::info!("read {event:?}");
+        tracing::info!("answered {refused:?}");
+    });
+
+    assert_eq!(output.lines().len(), 4, "every line is written");
+    let secrets = ["leak-name", "customer_name", "leak-cause", "leak-message"];
+    assert_hidden(&output, &secrets);
+    assert_eq!(output.line("fields")["orderId"], "o-1");
 }
 
 // numbers, lists and objects are secrets too; null tells that there was none
@@ -564,6 +632,14 @@ fn a_secret_of_any_type_is_replaced_whole_in_a_line() {
         logged(details),
         json!({ "pin": "[REDACTED]", "token": "[REDACTED]", "cookie": "[REDACTED]", "secret": null })
     );
+}
+
+/// Has the same debug text as the event of the contracts, which the kernel does not know.
+#[derive(Debug)]
+#[expect(dead_code, reason = "only the debug text reads the fields")]
+struct EventEnvelope {
+    event_type: &'static str,
+    data: Value,
 }
 
 /// An error with a text and maybe a cause.

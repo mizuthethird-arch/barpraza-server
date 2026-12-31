@@ -99,15 +99,32 @@ fn every_other_secret_word_is_hidden() {
     }
 }
 
-// a new word starts after -, _, a space and at a change of case
+// a new word starts after -, _, a dot, a space and at a change of case
 #[test]
 fn a_key_is_split_at_every_separator() {
-    let keys = ["my pin", "my-pin", "my_pin", "myPin", "step2Pin", "MY_PIN"];
+    let keys = [
+        "my pin",
+        "my-pin",
+        "my_pin",
+        "my.pin",
+        "myPin",
+        "step2Pin",
+        "MY_PIN",
+        "user.password",
+        "payment.card.token",
+    ];
     for key in keys {
         assert_hidden(key);
     }
 
-    let data = json!({ "shipping": "a", "Tokens": "b", "PINNED": "c", "secretary": "d" });
+    let data = json!({
+        "shipping": "a",
+        "Tokens": "b",
+        "PINNED": "c",
+        "secretary": "d",
+        "user.name": "e",
+        "tokens.count": 2,
+    });
     assert_eq!(redact(&data), data);
 }
 
