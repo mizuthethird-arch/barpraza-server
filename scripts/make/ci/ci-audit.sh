@@ -6,6 +6,11 @@ code=0
 output=$(cargo audit --deny warnings 2>&1) || code=$?
 printf '%s\n' "$output"
 
+# cargo audit only warns here and can end with 0, but it then misses packages that were taken back.
+if grep -qF "couldn't update crates.io index" <<< "$output"; then
+    echo "Packages: cargo audit could not update the index of crates.io."
+    exit 1
+fi
 if [ "$code" -ne 0 ]; then
     echo "Packages: cargo audit ended with $code."
     exit 1
