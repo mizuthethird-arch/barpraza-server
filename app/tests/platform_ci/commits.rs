@@ -103,8 +103,9 @@ impl Range {
     ) -> Checked<Row> {
         let commit = self.planted.commit_as(author, committer, message)?;
         Ok(Row {
+            // Two commits can have the same message.
+            what: format!("{commit}, {message:?} by {author}, committed by {committer}"),
             commit,
-            what: format!("{message:?} by {author}, committed by {committer}"),
             rules: rules.to_vec(),
         })
     }
@@ -442,7 +443,7 @@ fn cargo_settings_are_refused_as_folder_and_as_link() -> Checked {
     let planted = &range.planted;
     for folder in ["", "crates/kernel/"] {
         range.reset()?;
-        planted.write(&format!("{folder}.cargo/config.toml"), "")?;
+        planted.write(&format!("{folder}.cargo/planted.toml"), "")?;
         planted.commit("A good message")?;
         assert_forbids("a folder .cargo", &range.check()?, &[".cargo"]);
 

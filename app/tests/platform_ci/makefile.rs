@@ -262,7 +262,7 @@ fn coverage_leaves_nothing_out() -> Checked {
         assert_eq!(
             sorted_words(call),
             sorted_words(&expected),
-            "make coverage m={name}, in any order"
+            "make coverage m={name} calls {calls:?}, not {expected}, in any order"
         );
     }
     Ok(())
