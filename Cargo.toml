@@ -6,7 +6,7 @@ members = ["app", "crates/*", "modules/*"]
 axum = "0.8.9" # routes and answers
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] } # trace ids of the log lines
 serde_json = "1.0.158"
-time = { version = "0.3.55", features = ["formatting", "parsing"] } # the time of a log line
+time = { version = "0.3.55", features = ["formatting", "macros", "parsing"] } # the time of a log line
 tokio = "1.55.1" # each crate names the features it uses
 toml = "1.2.3" # reads the Cargo.toml files in the workspace tests
 tower = "0.5.3" # sends a request to a router in the tests
