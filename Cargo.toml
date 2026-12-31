@@ -3,6 +3,7 @@ resolver = "3"
 members = ["app", "crates/*", "modules/*"]
 
 [workspace.dependencies]
+serde_yaml_ng = "0.10.0" # reads the compose files in the tests
 toml = "1.2.3" # reads the Cargo.toml files in the workspace tests
 
 kernel = { path = "crates/kernel" }
