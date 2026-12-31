@@ -1,5 +1,7 @@
 services:
   workspace:
+    # A tool for `docker compose run`: `docker compose up` does not start it.
+    profiles: [tools]
     build:
       context: docker
       dockerfile: workspace.Dockerfile
