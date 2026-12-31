@@ -122,8 +122,11 @@ fn is_secret_key(name: &str) -> bool {
 }
 
 fn scrub_object(entries: Map<String, Value>) -> Map<String, Value> {
+    let names_a_secret = holds_a_secret_name(&entries);
     let scrub_entry = |(key, value): (String, Value)| {
-        let value = if is_secret_key(&key) && !value.is_null() {
+        let is_secret =
+            is_secret_key(&key) || (names_a_secret && key.eq_ignore_ascii_case("value"));
+        let value = if is_secret && !value.is_null() {
             Value::from(REDACTED)
         } else {
             scrub_value(value)
@@ -131,6 +134,13 @@ fn scrub_object(entries: Map<String, Value>) -> Map<String, Value> {
         (scrub_text(&key), value)
     };
     entries.into_iter().map(scrub_entry).collect()
+}
+
+/// As in `{"name": "password", "value": "x"}`.
+fn holds_a_secret_name(entries: &Map<String, Value>) -> bool {
+    entries.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case("name") && value.as_str().is_some_and(is_exact_secret_name)
+    })
 }
 
 /// A list of headers can be name, value, name, value: the item after a secret name is hidden.
@@ -192,8 +202,9 @@ fn query_secret(text: &[u8]) -> Option<Range<usize>> {
     let start = equals + 1;
     let name = percent_decoded(&String::from_utf8_lossy(&text[1..equals]));
     if is_secret_query_name(&name) {
-        let length = length_until(&text[start..], ends_query_value);
-        return Some(start..start + length);
+        let value = start + scheme_length(&text[start..]);
+        let length = length_until(&text[value..], ends_query_value);
+        return Some(value..value + length);
     }
     hides_a_secret(&text[start..end]).then_some(start..end)
 }
@@ -216,16 +227,27 @@ fn hides_a_secret(encoded: &[u8]) -> bool {
 
 /// The token in `Bearer token` or `Basic token`.
 fn scheme_secret(text: &[u8]) -> Option<Range<usize>> {
-    let scheme = ["bearer", "basic"]
-        .iter()
-        .find(|scheme| starts_with_word(text, scheme))?;
-    let spaces = length_until(&text[scheme.len()..], |byte| !byte.is_ascii_whitespace());
-    if spaces == 0 {
+    let start = scheme_length(text);
+    if start == 0 {
         return None;
     }
-    let start = scheme.len() + spaces;
     let length = length_until(&text[start..], ends_bearer_token);
     Some(start..start + length)
+}
+
+/// The length of `Bearer ` or `Basic ` at the start of the text, or 0.
+fn scheme_length(text: &[u8]) -> usize {
+    let scheme = ["bearer", "basic"]
+        .iter()
+        .find(|scheme| starts_with_word(text, scheme));
+    let Some(scheme) = scheme else {
+        return 0;
+    };
+    let spaces = length_until(&text[scheme.len()..], |byte| !byte.is_ascii_whitespace());
+    if spaces == 0 {
+        return 0;
+    }
+    scheme.len() + spaces
 }
 
 /// The password in `scheme://user:password@host`.
@@ -243,22 +265,30 @@ fn url_password(text: &[u8]) -> Option<Range<usize>> {
 /// The value in `password: value`, `"pin":"value"`, `token=value` or `["x-api-key","value"`.
 fn named_value(text: &[u8], at: usize) -> Option<Range<usize>> {
     let name = secret_name_before(text, at)?;
+    if text[at] == b':' && is_port(text, at) {
+        return None;
+    }
     let mut start = at + 1;
     if text[at..].starts_with(b"=>") {
         start += 1;
     }
-    start += length_until(&text[start..], |byte| byte != b' ');
+    start += gap_length(&text[start..]);
+    start += scheme_length(&text[start..]);
     // The debug text of bytes puts a `b` before the quote.
     if matches!(text.get(start..start + 2), Some([b'b', b'"' | b'\\'])) {
         start += 1;
     }
     let escapes = length_until(&text[start..], |byte| byte != b'\\');
+    let is_code = name.eq_ignore_ascii_case("code");
     match text.get(start + escapes) {
         Some(&quote @ (b'"' | b'\'')) => {
-            Some(quoted_value(text, start + escapes + 1, quote, escapes))
+            let value = quoted_value(text, start + escapes + 1, quote, escapes);
+            (!is_code || is_one_time_code(&text[value.clone()])).then_some(value)
         }
+        // A code without quotes tells what went wrong.
+        _ if is_code => None,
         _ if text[start..].starts_with(REDACTED.as_bytes()) => None,
-        _ if is_header_of_many_words(name) => {
+        _ if is_value_of_many_parts(name) => {
             let length = length_until(&text[start..], |byte| byte == b'\n');
             Some(start..start + length)
         }
@@ -266,7 +296,8 @@ fn named_value(text: &[u8], at: usize) -> Option<Range<usize>> {
     }
 }
 
-/// The name before the sign at `at`, if it is secret. A `,` only counts after a name in a list.
+/// The name before the sign at `at`, if its value can be secret. A `,` only counts after a name
+/// that opens a list or a pair, as in `["pin",` and `("pin",`.
 fn secret_name_before(text: &[u8], at: usize) -> Option<&str> {
     let is_quote = |byte: &u8| matches!(byte, b'"' | b'\'' | b'\\');
     let spaced = text[..at].trim_ascii_end();
@@ -288,22 +319,81 @@ fn secret_name_before(text: &[u8], at: usize) -> Option<&str> {
             .rev()
             .take_while(|byte| is_quote(byte))
             .count();
-        let in_a_list = quotes > 0 && before[..before.len() - quotes].ends_with(b"[");
-        return (in_a_list && is_exact_secret_name(name)).then_some(name);
+        let opening = &before[..before.len() - quotes];
+        let opens = quotes > 0 && (opening.ends_with(b"[") || opening.ends_with(b"("));
+        return (opens && is_exact_secret_name(name)).then_some(name);
     }
-    (is_secret_name(name) || ends_a_name_of_two_words(text, start, name)).then_some(name)
+    if name.eq_ignore_ascii_case("value") {
+        return secret_name_of_the_pair(&text[..start]);
+    }
+    if is_secret_name(name) || name.eq_ignore_ascii_case("code") {
+        return Some(name);
+    }
+    name_of_two_words(text, start, end)
+}
+
+/// The secret name in `name: "password", ` before a `value`.
+fn secret_name_of_the_pair(before: &[u8]) -> Option<&str> {
+    let before = without_quotes_and_spaces(before).strip_suffix(b",")?;
+    let (before, given) = split_last_name(without_quotes_and_spaces(before));
+    let before = without_quotes_and_spaces(before);
+    let before = before
+        .strip_suffix(b":")
+        .or_else(|| before.strip_suffix(b"="))?;
+    let (_, label) = split_last_name(without_quotes_and_spaces(before));
+    let given = std::str::from_utf8(given).ok()?;
+    (label.eq_ignore_ascii_case(b"name") && is_exact_secret_name(given)).then_some(given)
+}
+
+fn without_quotes_and_spaces(text: &[u8]) -> &[u8] {
+    let is_filler = |byte: &&u8| byte.is_ascii_whitespace() || b"\"'\\".contains(byte);
+    &text[..text.len() - text.iter().rev().take_while(is_filler).count()]
+}
+
+fn split_last_name(text: &[u8]) -> (&[u8], &[u8]) {
+    text.split_at(name_start(text))
 }
 
 /// `card number` and `api key`, written with a space.
-fn ends_a_name_of_two_words(text: &[u8], start: usize, name: &str) -> bool {
-    if !(name.eq_ignore_ascii_case("number") || name.eq_ignore_ascii_case("key")) {
-        return false;
+fn name_of_two_words(text: &[u8], start: usize, end: usize) -> Option<&str> {
+    let second = &text[start..end];
+    if !(second.eq_ignore_ascii_case(b"number") || second.eq_ignore_ascii_case(b"key")) {
+        return None;
     }
-    let Some(before) = text[..start].strip_suffix(b" ") else {
-        return false;
-    };
-    let first = String::from_utf8_lossy(&before[name_start(before)..]);
-    is_secret_name(&format!("{first} {name}"))
+    let first = name_start(text[..start].strip_suffix(b" ")?);
+    let name = std::str::from_utf8(&text[first..end]).ok()?;
+    is_secret_name(name).then_some(name)
+}
+
+/// The `:3000` of `http://identity:3000` is a port, although the host has the name of a secret.
+fn is_port(text: &[u8], colon: usize) -> bool {
+    let digits = length_until(&text[colon + 1..], |byte| !byte.is_ascii_digit());
+    let goes_on = text
+        .get(colon + 1 + digits)
+        .is_some_and(|byte| byte.is_ascii_alphanumeric() || b"-_@".contains(byte));
+    let is_host = text[..name_start(&text[..colon])].ends_with(b"://");
+    is_host && (1..=5).contains(&digits) && !goes_on
+}
+
+/// The white space between a sign and its value, also as a debug text writes it: `\n`, `\t`.
+fn gap_length(text: &[u8]) -> usize {
+    let mut length = 0;
+    loop {
+        if text.get(length).is_some_and(u8::is_ascii_whitespace) {
+            length += 1;
+        } else if matches!(
+            text.get(length..length + 2),
+            Some([b'\\', b'n' | b'r' | b't'])
+        ) {
+            length += 2;
+        } else {
+            return length;
+        }
+    }
+}
+
+fn is_one_time_code(value: &[u8]) -> bool {
+    (4..=10).contains(&value.len()) && value.iter().all(u8::is_ascii_digit)
 }
 
 /// Where the name begins that ends the text.
@@ -335,10 +425,22 @@ fn plain_value(text: &[u8], start: usize) -> Range<usize> {
     start..end
 }
 
-/// `Cookie: a=1; b=2` and `Authorization: Basic x` go on to the end of the line.
-fn is_header_of_many_words(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.ends_with("cookie") || name.ends_with("authorization")
+/// Cookies, addresses and the groups of a card number go on to the end of the line.
+fn is_value_of_many_parts(name: &str) -> bool {
+    let letters: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|letter| letter.to_ascii_lowercase())
+        .collect();
+    [
+        "cookie",
+        "authorization",
+        "xforwardedfor",
+        "xrealip",
+        "cardnumber",
+    ]
+    .iter()
+    .any(|end| letters.ends_with(end))
 }
 
 fn starts_with_word(text: &[u8], word: &str) -> bool {
