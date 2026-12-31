@@ -34,6 +34,9 @@ staffing.workspace = true
 venue.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+jsonwebtoken.workspace = true
+serde_json.workspace = true
 serde_yaml_ng.workspace = true
 
 [lints]
