@@ -22,6 +22,9 @@ const SECRET_PATHS: [&str; 5] = [
 /// How often a part of a query is decoded before it is searched.
 const DECODE_ROUNDS: usize = 3;
 
+/// The length of the longest sign that announces a secret: `/rota/calendar/`.
+const LONGEST_SIGN: usize = 15;
+
 /// The debug text of these types holds personal data under names that no list knows.
 const HIDDEN_DEBUG_TEXTS: [&str; 2] = ["EventEnvelope {", "AppError {"];
 
@@ -65,14 +68,35 @@ fn scrub_text(text: &str) -> String {
         if let Some(secret) = secret_at(bytes, at) {
             clean.push_str(&text[copied..secret.start]);
             clean.push_str(REDACTED);
-            copied = secret.end;
-            at = secret.end;
+            copied = end_of_hidden(bytes, secret);
+            at = copied;
         } else {
             at += 1;
         }
     }
     clean.push_str(&text[copied..]);
     clean
+}
+
+/// Where the hidden part ends. A value can hold a sign of its own, as in `pin: xBearer y`, and what
+/// that sign announces is hidden too. Only the ends of a value are searched, so long texts stay
+/// fast.
+fn end_of_hidden(text: &[u8], secret: Range<usize>) -> usize {
+    let mut part = secret;
+    // A loop, not a function that calls itself: a long chain of values must not fill the stack.
+    loop {
+        let near_start = part.start..part.end.min(part.start + LONGEST_SIGN);
+        let near_end = part.start.max(part.end.saturating_sub(LONGEST_SIGN))..part.end;
+        let further = near_start
+            .chain(near_end)
+            .filter_map(|at| secret_at(text, at))
+            .map(|next| next.end)
+            .max();
+        match further {
+            Some(end) if end > part.end => part = part.end..end,
+            _ => return part.end,
+        }
+    }
 }
 
 /// The text with every `%41` read as `A` and every `+` as a space, as a server reads a query.
