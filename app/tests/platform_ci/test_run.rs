@@ -3,6 +3,8 @@
 
 use crate::planted::{Checked, Planted, Run};
 
+const HEADER: &str = "| Kind | Files | Tests | Result |";
+
 const KINDS: [&str; 4] = ["unit", "integration", "smoke", "e2e"];
 
 /// What the planted workspace tests, with the kind it belongs to. Each file holds the number
@@ -66,16 +68,22 @@ done
 [ -z "$doc" ] || [ -z "$lib$bins$names" ] || stop "Can't mix --doc with other target selecting options"
 
 run() { # <what cargo prints> <file>
-    text="test result: ok. $(cat "$2") passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
-    [ "$threads" = default ] || text=$(echo "$text" | sed "s/ok. [0-9]*/ok. $(($(cat "$2") * 2))/")
+    line=$1
+    good="test result: ok. $(cat "$2") passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    [ "$threads" = default ] || good=$(echo "$good" | sed "s/ok. [0-9]*/ok. $(($(cat "$2") * 2))/")
+    text=$good
     planted="$ANSWERS/$threads/$2"
     if [ -f "$planted.txt" ]; then
         text=$(cat "$planted.txt")
         [ "$(cat "$planted.code")" = 0 ] || code=101
     fi
-    [ "$text" != "did not run" ] || return 0
+    case "$text" in
+    "did not run") return 0 ;;
+    "another file ran") line="  Running tests/deep/extra.rs (target/planted)"; text=$good ;;
+    error*) echo "$text" >&2; return 0 ;;
+    esac
     echo "$threads ran $2" >> "$CALLS_FILE"
-    printf '%s\n' "   $1" >&2
+    printf '%s\n' "   $line" >&2
     printf '\nrunning the tests\ntest counts_2_ignored_tests ... ok\n\n%s\n\n' "$text"
 }
 is_chosen() { # <name of a test file>
@@ -170,10 +178,10 @@ fn files_that_ran(planted: &Planted) -> Checked<Vec<String>> {
     Ok(calls)
 }
 
-/// The cells of the only row of this kind: files, tests and result.
+/// The cells of the only row of this kind below the header: files, tests and result.
 fn row_of(kind: &str, text: &str) -> Checked<[String; 3]> {
     let mut rows = Vec::new();
-    for line in text.lines() {
+    for line in text.lines().skip_while(|line| *line != HEADER) {
         let cells: Vec<&str> = line.split('|').map(str::trim).collect();
         if let ["", first, files, tests, result, ""] = cells[..]
             && first == kind
@@ -183,7 +191,10 @@ fn row_of(kind: &str, text: &str) -> Checked<[String; 3]> {
     }
     match <[_; 1]>::try_from(rows) {
         Ok([row]) => Ok(row),
-        Err(rows) => Err(format!("{} rows of {kind} in: {text}", rows.len())),
+        Err(rows) => Err(format!(
+            "{} rows of {kind} below {HEADER} in: {text}",
+            rows.len()
+        )),
     }
 }
 
@@ -237,13 +248,12 @@ fn row_of_each_kind_counts_its_files_and_tests() -> Checked {
         let printed = planted.run_script(&format!("ci-tests.sh {kind}"), &[])?;
         for text in [summary, printed.text] {
             let [files, tests, result] = row_of(kind, &text)?;
-            let expected = files_of(kind).len();
-            assert_eq!(tests, (3 * expected).to_string(), "the tests in: {text}");
+            // The tests inside src/ and the doc tests count only as tests.
+            let all = files_of(kind);
+            let in_tests = all.iter().filter(|file| file.contains("/tests/")).count();
+            assert_eq!(files, in_tests.to_string(), "the files in: {text}");
+            assert_eq!(tests, (3 * all.len()).to_string(), "the tests in: {text}");
             assert_eq!(result, "ok", "the result in: {text}");
-            // The sheet does not say if src/ counts as files of the unit tests.
-            if kind != "unit" {
-                assert_eq!(files, expected.to_string(), "the files in: {text}");
-            }
         }
     }
     Ok(())
@@ -257,6 +267,8 @@ fn faults_of_a_run_are_red() -> Checked {
     let ignored_10 = ("test result: ok. 2 passed; 0 failed; 10 ignored;", 0);
     let other_error = ("test result: ok. 3 passed; 0 failed; 0 ignored;", 101);
     let did_not_run = ("did not run", 0);
+    // Cargo.toml can give the name of a test to a file at another path.
+    let another_ran = ("another file ran", 0);
     let no_result = ("", 0);
     let faults = [
         ("a failing test", "app/src/lib.rs", failed),
@@ -292,6 +304,7 @@ fn faults_of_a_run_are_red() -> Checked {
         // Another crate has a file with the same path.
         ("did not run", "app/tests/smoke.rs", did_not_run),
         ("did not run", "modules/venue/tests/errors.rs", did_not_run),
+        ("another file ran", "app/tests/my_smoke.rs", another_ran),
         ("no result", "crates/kernel/tests/errors.rs", no_result),
         ("no result", "app/tests/e2e_order.rs", no_result),
         // The next result belongs to the documentation.
@@ -317,9 +330,33 @@ fn faults_of_a_run_are_red() -> Checked {
             let place = format!("{what}: {file}, threads {threads}");
             assert!(red.is_red(), "{place}: {}", red.text);
             assert_eq!(row_of(kind, &summary)?[2], "FAIL", "{place}: the result");
+            if text.starts_with("test result:") {
+                assert!(
+                    red.text.contains(text),
+                    "{place}: the output of cargo is missing"
+                );
+            }
 
             planted.forget_answer(&answer)?;
         }
+    }
+    Ok(())
+}
+
+/// cargo does not print the path of a file that never ran, so the script has to.
+#[test]
+fn files_that_did_not_run_are_named() -> Checked {
+    let planted = workspace("tests-named")?;
+    let files = ["app/tests/units.rs", "modules/venue/tests/races/main.rs"];
+    for file in files {
+        for threads in ["default", "1"] {
+            planted.answer(&format!("{threads}/{file}"), "did not run", 0)?;
+        }
+    }
+    let (run, _) = run(&planted, "integration")?;
+    assert!(run.is_red(), "two files did not run: {}", run.text);
+    for path in ["tests/units.rs", "tests/races/main.rs"] {
+        assert!(run.text.contains(path), "{path} is not named: {}", run.text);
     }
     Ok(())
 }
@@ -368,6 +405,12 @@ fn kind_without_a_test_is_green_and_says_so() -> Checked {
         let (none, summary) = run(&planted, kind)?;
         assert_eq!(none.code, Some(0), "no test of {kind}: {}", none.text);
         assert_eq!(row_of(kind, &summary)?[2], "no test yet", "{kind}");
+        let mut others = files_that_ran(&planted)?;
+        if kind == "unit" {
+            // cargo has to look into src/ to see that there is no test.
+            others.retain(|file| !file.contains("/src/"));
+        }
+        assert!(others.is_empty(), "the step of {kind} ran {others:?}");
 
         planted.write(first_file, "3")?;
         let (one, summary) = run(&planted, kind)?;
@@ -392,6 +435,7 @@ fn fault_is_not_taken_for_a_kind_without_a_test() -> Checked {
         }
         let (run, summary) = run(&planted, "unit")?;
         assert!(run.is_red(), "{what}: {}", run.text);
+        assert!(run.text.contains(text), "{what} is not shown: {}", run.text);
         assert_eq!(row_of("unit", &summary)?[2], "FAIL", "{what}");
     }
     Ok(())

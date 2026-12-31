@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use crate::planted::{
     Checked, SCRIPTS, assert_no_problems, read_repo_text, repo_root, repo_scripts,
 };
+use crate::yaml::{at, keys_of, read_yaml, text_at};
 
 const DOCKERFILE: &str = "docker/workspace.Dockerfile";
 
@@ -102,19 +103,15 @@ fn calls_another_makefile(line: &str) -> bool {
 }
 
 /// A finding is named by its commit, its file, its rule and its line, never by a path alone.
+/// A new one needs a task of its own, which adds it here too.
 #[test]
-fn ignored_findings_are_named_one_by_one() -> Checked {
+fn only_the_known_findings_are_ignored() -> Checked {
     let text = read_repo_text(".gitleaksignore")?;
-    let lines = code_lines(&text);
-    assert!(!lines.is_empty(), ".gitleaksignore names no finding");
-    for line in lines {
-        let parts: Vec<&str> = line.split(':').collect();
-        let is_finding = match parts[..] {
-            [commit, _file, _rule, number] => is_hex(commit, 40) && number.parse::<u32>().is_ok(),
-            _ => false,
-        };
-        assert!(is_finding, "not <40 digits>:<file>:<rule>:<line>: {line}");
-    }
+    let mut lines = code_lines(&text);
+    lines.sort();
+    let place = "017eda948fc5a7c6be13e07aa1cfc90f3433e05d:blueprint/site/data/cases.json";
+    let known = ["6072", "6227"].map(|line| format!("{place}:generic-api-key:{line}"));
+    assert_eq!(lines, known, "the lines of .gitleaksignore");
     Ok(())
 }
 
@@ -125,8 +122,7 @@ pub fn is_hex(text: &str, length: usize) -> bool {
 /// The checks that run in the image need git, gitleaks and cargo-audit.
 #[test]
 fn image_has_the_pinned_tools_of_the_checks() -> Checked {
-    let text = read_repo_text(DOCKERFILE)?;
-    let commands = joined_commands(&text);
+    let commands = commands_of_the_image()?;
     let mut problems = Vec::new();
 
     let installs_git = commands.iter().any(|command| {
@@ -138,14 +134,19 @@ fn image_has_the_pinned_tools_of_the_checks() -> Checked {
     if !installs_git {
         problems.push("git is not installed".to_string());
     }
-
-    let gitleaks = commands
-        .iter()
-        .filter(|command| command.starts_with("COPY ") && command.contains("--from="))
-        .find(|command| command.contains("gitleaks"));
-    if gitleaks.is_none() {
+    let copies_gitleaks = |command: &String| {
+        command.starts_with("COPY ") && command.contains("--from=") && command.contains("gitleaks")
+    };
+    if !commands.iter().any(copies_gitleaks) {
         problems.push("gitleaks is not copied from its image".to_string());
     }
+    if !commands
+        .iter()
+        .any(|command| command.contains("cargo-audit"))
+    {
+        problems.push("cargo-audit is not installed".to_string());
+    }
+
     for image in images_of(&commands) {
         let digest = image
             .split_once("@sha256:")
@@ -154,21 +155,76 @@ fn image_has_the_pinned_tools_of_the_checks() -> Checked {
             problems.push(format!("the image {image} has no digest"));
         }
     }
-
-    if !commands
-        .iter()
-        .any(|command| command.contains("cargo-audit"))
-    {
-        problems.push("cargo-audit is not installed".to_string());
-    }
-    let loads = ["curl", "wget", "ADD http"];
     for command in &commands {
-        let is_load = loads.iter().any(|word| command.contains(word)) && command.contains("://");
-        if is_load && !(checks_a_sum(command) && names_a_sum(command, &commands)) {
+        if command.contains("://") && !checks_a_sum(command) {
             problems.push(format!("a program without a checksum: {command}"));
+        }
+        for step in command
+            .split("&&")
+            .filter(|step| step.contains("cargo install"))
+        {
+            if !(step.contains("--locked") && names_a_version(step)) {
+                problems.push(format!("no --locked or no full version: {}", step.trim()));
+            }
         }
     }
     assert_no_problems(DOCKERFILE, &problems);
+    Ok(())
+}
+
+/// ENTRYPOINT would replace every check, and a variable such as RUSTFLAGS can hide a warning.
+#[test]
+fn image_sets_only_the_known_things() -> Checked {
+    let allowed = [
+        "FROM", "ARG", "RUN", "COPY", "ADD", "USER", "WORKDIR", "SHELL",
+    ];
+    let mut problems = Vec::new();
+    for command in commands_of_the_image()? {
+        let word = command.split_whitespace().next().unwrap_or_default();
+        if !allowed.contains(&word) && command != "ENV RUST_TEST_THREADS=1" {
+            problems.push(format!("not allowed: {command}"));
+        }
+        // After `set -e` a line stops at its first fault, without it only `&&` does that.
+        let goes_on = command.contains(';') && !command.starts_with("RUN set -e");
+        if command.contains("||") || goes_on {
+            problems.push(format!("hides a failure: {command}"));
+        }
+    }
+    assert_no_problems(DOCKERFILE, &problems);
+    Ok(())
+}
+
+/// The same for the service: `entrypoint: ["true"]` makes every check in the image green.
+#[test]
+fn workspace_service_sets_only_the_known_things() -> Checked {
+    let file = "compose.yaml";
+    let compose = read_yaml(file)?;
+    let service = at(&compose, &["services", "workspace"])
+        .ok_or_else(|| format!("{file} has no service workspace"))?;
+    let allowed = [
+        "profiles",
+        "build",
+        "working_dir",
+        "volumes",
+        "networks",
+        "environment",
+    ];
+    for key in keys_of(service) {
+        assert!(allowed.contains(&key), "workspace has the setting {key}");
+    }
+
+    let build = at(service, &["build"]).ok_or("workspace has no build")?;
+    assert_eq!(keys_of(build), ["context", "dockerfile"], "build");
+    let path = [
+        text_at(build, &["context"]).unwrap_or_default(),
+        text_at(build, &["dockerfile"]).unwrap_or_default(),
+    ];
+    assert_eq!(path.join("/"), DOCKERFILE, "the Dockerfile of workspace");
+
+    let environment = at(service, &["environment"]).ok_or("workspace has no environment")?;
+    let mut variables = keys_of(environment);
+    variables.retain(|name| *name != "RUST_TEST_THREADS");
+    assert_eq!(variables, ["BP_TEST_MYSQL_URL"], "environment");
     Ok(())
 }
 
@@ -193,29 +249,59 @@ fn images_of(commands: &[String]) -> Vec<&str> {
     images
 }
 
+/// The command holds the sum and compares it with what it loads.
 fn checks_a_sum(command: &str) -> bool {
-    let mut words = command.split_whitespace();
-    let is_check = words.any(|word| word == "-c" || word == "--check");
-    (command.contains("sha256sum") && is_check) || command.contains("--checksum=sha256:")
+    if command.starts_with("ADD ") {
+        let sum = command
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix("--checksum=sha256:"));
+        return sum.is_some_and(|sum| is_hex(sum, 64));
+    }
+    let words: Vec<&str> = command
+        .split(|letter: char| !(letter.is_ascii_alphanumeric() || letter == '-'))
+        .collect();
+    words.contains(&"sha256sum")
+        && (words.contains(&"-c") || words.contains(&"--check"))
+        && words.iter().any(|word| is_hex(word, 64))
 }
 
-/// The sum stands in the command itself or in a variable of the Dockerfile.
-fn names_a_sum(command: &str, commands: &[String]) -> bool {
-    let has_sum = |text: &str| {
-        text.split(|letter: char| !letter.is_ascii_alphanumeric())
-            .any(|word| is_hex(word, 64))
-    };
-    let mut variables = commands
-        .iter()
-        .filter(|line| line.starts_with("ARG ") || line.starts_with("ENV "));
-    has_sum(command) || variables.any(|line| has_sum(line))
+/// `--version 1.2.3`, `--version=1.2.3` or `name@1.2.3`.
+fn names_a_version(step: &str) -> bool {
+    step.split([' ', '=', '@']).any(|word| {
+        let numbers: Vec<&str> = word.split('.').collect();
+        numbers.len() == 3 && numbers.iter().all(|number| number.parse::<u32>().is_ok())
+    })
 }
 
-/// The commands of a Dockerfile, each in one line and without comments.
-fn joined_commands(text: &str) -> Vec<String> {
+/// The commands of the Dockerfile, each in one line, without comments and with the value of
+/// each ARG in its place.
+fn commands_of_the_image() -> Checked<Vec<String>> {
+    let text = read_repo_text(DOCKERFILE)?;
     let lines = text
         .lines()
         .filter(|line| !line.trim_start().starts_with('#'));
     let joined = lines.collect::<Vec<_>>().join("\n").replace("\\\n", " ");
-    joined.lines().map(|line| line.trim().to_string()).collect()
+
+    let mut variables: Vec<(String, String)> = Vec::new();
+    let mut commands = Vec::new();
+    for line in joined
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let mut command = line.to_string();
+        for (name, value) in &variables {
+            command = command
+                .replace(&format!("${{{name}}}"), value)
+                .replace(&format!("${name}"), value);
+        }
+        if let Some((name, value)) = command.strip_prefix("ARG ").and_then(|a| a.split_once('=')) {
+            variables.push((name.to_string(), value.trim_matches('"').to_string()));
+            // `$SUM_OF_AUDIT` is not `$SUM`.
+            variables.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+            command = format!("ARG {name}");
+        }
+        commands.push(command);
+    }
+    Ok(commands)
 }

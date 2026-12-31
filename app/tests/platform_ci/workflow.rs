@@ -5,26 +5,26 @@ use saphyr::YamlOwned;
 use crate::expression::Event;
 use crate::planted::{Checked, assert_no_problems};
 use crate::yaml::{
-    Workflow, all_words, all_workflows, at, ci_workflow, commands_of, keys_of, text_at,
+    Workflow, all_behind, all_words, all_workflows, at, ci_workflow, commands_of, keys_of, text_at,
 };
 
-/// The words of make in the order of the steps.
-const WORDS: [&str; 15] = [
-    "ci-commits",
-    "ci-guards",
-    "ci-image",
-    "ci-format",
-    "ci-leaks",
-    "ci-audit",
-    "lint",
-    "build",
-    "test-db",
-    "ci-unit",
-    "ci-integration",
-    "ci-smoke",
-    "ci-e2e",
-    "ci-coverage",
-    "ci-blueprint",
+/// The words of make in the order of the steps, each with the name of its step.
+const STEPS: [(&str, &str); 15] = [
+    ("Commits and files", "ci-commits"),
+    ("Guard files", "ci-guards"),
+    ("Image", "ci-image"),
+    ("Format", "ci-format"),
+    ("Leaks", "ci-leaks"),
+    ("Packages", "ci-audit"),
+    ("Lint", "lint"),
+    ("Build", "build"),
+    ("Test database", "test-db"),
+    ("Unit tests", "ci-unit"),
+    ("Integration tests", "ci-integration"),
+    ("Smoke tests", "ci-smoke"),
+    ("End to end tests", "ci-e2e"),
+    ("Coverage", "ci-coverage"),
+    ("Tests of the blueprint tools", "ci-blueprint"),
 ];
 
 const PULL_REQUEST: Event = Event {
@@ -39,24 +39,16 @@ const PUSH: Event = Event {
     branch: "dev",
     run_id: "1002",
 };
+const PUSH_TO_MAIN: Event = Event {
+    branch: "main",
+    ..PUSH
+};
 const BY_HAND: Event = Event {
     name: "workflow_dispatch",
     pull_request: "",
     branch: "dev",
     run_id: "1003",
 };
-
-/// Variables of make, docker and bash that can switch a check off without being seen, and the
-/// start of the commits, which moves only in a task of its own.
-const FORBIDDEN_VARIABLES: [&str; 7] = [
-    "MAKEFLAGS",
-    "GNUMAKEFLAGS",
-    "MAKEFILES",
-    "COMPOSE_FILE",
-    "BASH_ENV",
-    "PATH",
-    "CI_START",
-];
 
 /// All commands of the job ci.
 fn commands(workflow: &Workflow) -> Checked<Vec<&str>> {
@@ -115,16 +107,23 @@ fn job_has_only_plain_settings() -> Checked {
     for key in keys_of(ci.job()?) {
         assert!(allowed.contains(&key), "the job ci has the setting {key}");
     }
+    // With another folder make would take the Makefile that lies there.
+    for defaults in all_behind(&ci.yaml, "defaults") {
+        assert_eq!(keys_of(defaults), ["run"], "defaults of ci.yml");
+        let run = at(defaults, &["run"]).ok_or("defaults has no run")?;
+        assert_eq!(keys_of(run), ["shell"], "defaults.run of ci.yml");
+    }
     Ok(())
 }
 
 #[test]
 fn new_push_stops_only_the_older_run_of_its_pull_request() -> Checked {
     let ci = ci_workflow()?;
-    // With one job it is the same for the workflow and for the job.
-    let concurrency = at(&ci.yaml, &["concurrency"])
-        .or(at(ci.job()?, &["concurrency"]))
-        .ok_or("ci.yml has no concurrency")?;
+    // With one job it is the same for the workflow and for the job, but only one may have it.
+    let all = all_behind(&ci.yaml, "concurrency");
+    let [concurrency] = all[..] else {
+        return Err(format!("ci.yml has {} concurrency, not one", all.len()));
+    };
     let group = text_at(concurrency, &["group"]).ok_or("concurrency has no group")?;
     let first = PULL_REQUEST.fill_in(group)?;
 
@@ -141,7 +140,7 @@ fn new_push_stops_only_the_older_run_of_its_pull_request() -> Checked {
     };
     assert_ne!(other.fill_in(group)?, first, "another pull request");
 
-    for event in [PUSH, BY_HAND] {
+    for event in [PUSH, PUSH_TO_MAIN, BY_HAND] {
         let next = Event {
             run_id: "2003",
             ..event
@@ -149,8 +148,9 @@ fn new_push_stops_only_the_older_run_of_its_pull_request() -> Checked {
         assert_ne!(
             event.fill_in(group)?,
             next.fill_in(group)?,
-            "two runs of {} share a group",
-            event.name
+            "two runs of {} on {} share a group",
+            event.name,
+            event.branch
         );
     }
 
@@ -164,15 +164,19 @@ fn new_push_stops_only_the_older_run_of_its_pull_request() -> Checked {
 }
 
 #[test]
-fn steps_stand_in_their_order() -> Checked {
+fn steps_stand_in_their_order_with_their_names() -> Checked {
     let ci = ci_workflow()?;
-    let mut words: Vec<&str> = commands(&ci)?
-        .iter()
-        .map(|command| command.rsplit(' ').next().unwrap_or(command))
-        .collect();
+    let mut steps = Vec::new();
+    for (index, step) in ci.steps()?.iter().enumerate() {
+        let name = text_at(step, &["name"])
+            .ok_or_else(|| format!("step {} of ci.yml has no name", index + 1))?;
+        for command in commands_of(step) {
+            steps.push((name, command.rsplit(' ').next().unwrap_or(command)));
+        }
+    }
     // A later task may add a step of its own.
-    words.retain(|word| WORDS.contains(word));
-    assert_eq!(words, WORDS, "the words of make");
+    steps.retain(|(_, word)| STEPS.iter().any(|(_, known)| known == word));
+    assert_eq!(steps, STEPS, "the names and the words of make");
     Ok(())
 }
 
@@ -282,14 +286,25 @@ fn commits_of_a_pull_request_end_at_its_branch() -> Checked {
     Ok(())
 }
 
-/// `MAKEFLAGS: -n` prints every command and runs none.
+/// One variable can switch a check off: with `MAKEFLAGS: -n` make runs nothing, with
+/// `SHELLOPTS: noexec` bash does not.
 #[test]
-fn no_variable_switches_a_check_off() -> Checked {
+fn only_variable_is_the_end_of_the_commits() -> Checked {
+    let ci = ci_workflow()?;
+    for env in all_behind(&ci.yaml, "env") {
+        assert_eq!(keys_of(env), ["CI_END"], "the variables of an env: {env:?}");
+    }
+    Ok(())
+}
+
+/// The title of a pull request can hold a command.
+#[test]
+fn no_workflow_writes_an_expression_into_a_shell_line() -> Checked {
     let mut problems = Vec::new();
     for workflow in all_workflows()? {
-        for word in all_words(&workflow.yaml) {
-            if FORBIDDEN_VARIABLES.contains(&word) {
-                problems.push(format!("{} sets {word}", workflow.file));
+        for run in all_behind(&workflow.yaml, "run") {
+            if let Some(text) = run.as_str().filter(|text| text.contains("${{")) {
+                problems.push(format!("{} runs {text}", workflow.file));
             }
         }
     }

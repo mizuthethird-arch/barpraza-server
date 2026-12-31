@@ -4,9 +4,7 @@
 use std::collections::BTreeSet;
 use std::os::unix::fs::symlink;
 
-use crate::planted::{
-    Checked, GOOD_ADDRESS, Planted, Run, SCRIPTS, assert_no_orders, read_repo_text,
-};
+use crate::planted::{Checked, GOOD_ADDRESS, Planted, Run, assert_no_orders};
 
 const SCRIPT: &str = "ci-commits.sh";
 
@@ -43,17 +41,19 @@ const FORBIDDEN_FILES: [&str; 14] = [
     "docker-compose.override.yml",
 ];
 
-/// Fails for each call with the word in GIT_FAILS, after it printed what the real git prints.
+/// Writes down each call and ends as the real git, but the call with the number in GIT_FAILS
+/// fails after it printed everything. A folder can be made only once, so two calls at the same
+/// moment never get the same number.
 const GIT_STAND_IN: &str = r#"#!/bin/sh
 PATH=${PATH#*:}
+printf '%s\n' "$(echo "git $*" | tr '\n' ' ')" >> "$CALLS_FILE"
+folder="$ANSWERS/git-fails-$GIT_FAILS"
+mkdir -p "$folder"
+number=1
+while ! mkdir "$folder/$number" 2>/dev/null; do number=$((number + 1)); done
 git "$@"
 code=$?
-case " $* " in
-*" $GIT_FAILS "*)
-    echo "$GIT_FAILS" >> "$CALLS_FILE"
-    exit 128
-    ;;
-esac
+[ "$number" != "$GIT_FAILS" ] || exit 128
 exit "$code"
 "#;
 
@@ -88,99 +88,77 @@ impl Range {
         all.extend(variables);
         self.planted.run_script(SCRIPT, &all)
     }
+
+    /// Adds a commit that breaks these rules.
+    fn add(&self, message: &str, rules: &[&'static str]) -> Checked<Row> {
+        self.add_as(GOOD_ADDRESS, GOOD_ADDRESS, message, rules)
+    }
+
+    fn add_as(
+        &self,
+        author: &str,
+        committer: &str,
+        message: &str,
+        rules: &[&'static str],
+    ) -> Checked<Row> {
+        let commit = self.planted.commit_as(author, committer, message)?;
+        Ok(Row {
+            commit,
+            what: format!("{message:?} by {author}, committed by {committer}"),
+            rules: rules.to_vec(),
+        })
+    }
+}
+
+/// A commit of the range, with the rules that it breaks.
+struct Row {
+    commit: String,
+    what: String,
+    rules: Vec<&'static str>,
 }
 
 #[test]
 fn good_commits_are_accepted() -> Checked {
     let range = Range::new("commits-good")?;
-    for (what, committer, message) in [
-        ("a plain commit", GOOD_ADDRESS, "Add a table"),
-        ("a merge by GitHub", GITHUB_ADDRESS, "Merge a branch"),
-        (
-            "credit words inside a line",
-            GOOD_ADDRESS,
-            &format!(
-                "Read the line\n\nThe word {} is not at its start.",
-                credit_starts()[0]
-            ),
-        ),
-        (
-            "a line that only begins alike",
-            GOOD_ADDRESS,
-            "Generate the files\n\nGenerated files stay out.",
-        ),
-        (
-            "skip words without brackets",
-            GOOD_ADDRESS,
-            "Explain how to skip ci",
-        ),
-    ] {
-        range.reset()?;
-        range
-            .planted
-            .commit_as(GOOD_ADDRESS, committer, &format!("planted {message}"))?;
-        let run = range.check()?;
-        assert_eq!(run.code, Some(0), "{what}: {}", run.text);
-        assert_says_nothing_of_others(what, &run);
-    }
+    let credit = credit_starts()[0].clone();
+    range.add("A planted commit", &[])?;
+    range.add_as(GOOD_ADDRESS, GITHUB_ADDRESS, "A planted merge", &[])?;
+    // Words that only look like a credit line or a skip word.
+    range.add(&format!("planted\n\nThe word {credit} is not first."), &[])?;
+    range.add("planted\n\nGenerated files stay out.", &[])?;
+    range.add("planted words that explain how to skip ci", &[])?;
+
+    let run = range.check()?;
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert_says_nothing_of_others("good commits", &run);
     Ok(())
 }
 
 #[test]
 fn wrong_addresses_are_refused() -> Checked {
     let range = Range::new("commits-addresses")?;
-    let wrong = "dev@example.com";
-    for (author, committer, rule) in [
-        (wrong, GOOD_ADDRESS, "author-address"),
+    let mut rows = vec![range.add("planted", &[])?];
+    for author in [
+        "dev@example.com",
         // Only a committer may be GitHub itself.
-        (GITHUB_ADDRESS, GOOD_ADDRESS, "author-address"),
-        (
-            "dev@users.noreply.github.com.example.com",
-            GOOD_ADDRESS,
-            "author-address",
-        ),
-        (
-            "dev@users-noreply-github-com",
-            GOOD_ADDRESS,
-            "author-address",
-        ),
-        (
-            "dev@other-users.noreply.github.com",
-            GOOD_ADDRESS,
-            "author-address",
-        ),
-        (GOOD_ADDRESS, wrong, "committer-address"),
-        (
-            GOOD_ADDRESS,
-            "other-noreply@github.com",
-            "committer-address",
-        ),
-        (
-            GOOD_ADDRESS,
-            "noreply@github.com.example.com",
-            "committer-address",
-        ),
-        (GOOD_ADDRESS, "noreply@github-com", "committer-address"),
-        (
-            GOOD_ADDRESS,
-            "dev@other-users.noreply.github.com",
-            "committer-address",
-        ),
-        (
-            GOOD_ADDRESS,
-            "dev@users.noreply.github.com.example.com",
-            "committer-address",
-        ),
+        GITHUB_ADDRESS,
+        "dev@users.noreply.github.com.example.com",
+        "dev@users-noreply-github-com",
+        "dev@other-users.noreply.github.com",
     ] {
-        range.reset()?;
-        let commit = range
-            .planted
-            .commit_as(author, committer, "planted message")?;
-        let run = range.check()?;
-        let what = format!("author {author}, committer {committer}");
-        assert_refused(&what, &run, &[rule]);
-        assert_names_commit(&what, &run, &commit);
+        rows.push(range.add_as(author, GOOD_ADDRESS, "planted", &["author-address"])?);
     }
+    for committer in [
+        "dev@example.com",
+        "other-noreply@github.com",
+        "noreply@github.com.example.com",
+        "noreply@github-com",
+        "dev@other-users.noreply.github.com",
+        "dev@users.noreply.github.com.example.com",
+    ] {
+        rows.push(range.add_as(GOOD_ADDRESS, committer, "planted", &["committer-address"])?);
+    }
+    assert_blames(&range.check()?, &rows);
     Ok(())
 }
 
@@ -201,38 +179,34 @@ fn mailmap_does_not_hide_an_address() -> Checked {
 #[test]
 fn credit_lines_are_refused() -> Checked {
     let range = Range::new("commits-credits")?;
+    let mut rows = vec![range.add("planted", &[])?];
     for start in credit_starts() {
         for start in [start.clone(), start.to_lowercase(), start.to_uppercase()] {
             for message in [
                 format!("{start} planted"),
                 format!("planted\n\nText.\n{start} planted\nMore text."),
             ] {
-                range.reset()?;
-                let commit = range.planted.commit(&message)?;
-                let run = range.check()?;
-                assert_refused(&message, &run, &["credit-line"]);
-                assert_names_commit(&message, &run, &commit);
+                rows.push(range.add(&message, &["credit-line"])?);
             }
         }
     }
+    assert_blames(&range.check()?, &rows);
     Ok(())
 }
 
 #[test]
 fn skip_words_are_refused() -> Checked {
     let range = Range::new("commits-skip-words")?;
+    let mut rows = vec![range.add("planted", &[])?];
     for word in skip_words() {
         for message in [
             format!("planted {word}"),
             format!("planted\n\nText.\n\n{word} true"),
         ] {
-            range.reset()?;
-            let commit = range.planted.commit(&message)?;
-            let run = range.check()?;
-            assert_refused(&message, &run, &["skip-word"]);
-            assert_names_commit(&message, &run, &commit);
+            rows.push(range.add(&message, &["skip-word"])?);
         }
     }
+    assert_blames(&range.check()?, &rows);
     Ok(())
 }
 
@@ -241,30 +215,19 @@ fn every_commit_of_the_range_is_checked() -> Checked {
     let range = Range::new("commits-every")?;
     let planted = &range.planted;
     let bad = format!("planted {}", skip_words()[0]);
+    let mut rows = vec![range.add(&bad, &["skip-word"])?];
 
-    let older = planted.commit(&bad)?;
-    planted.commit("A good commit")?;
-    let run = range.check()?;
-    assert_refused("a bad commit before a good one", &run, &["skip-word"]);
-    assert_names_commit("a bad commit before a good one", &run, &older);
-
-    range.reset()?;
-    planted.git(&["checkout", "--quiet", "-B", "side"])?;
-    let on_side = planted.commit(&bad)?;
+    planted.git(&["checkout", "--quiet", "-b", "side"])?;
+    rows.push(range.add("planted commit of a branch", &[])?);
+    rows.push(range.add(&bad, &["skip-word"])?);
     planted.git(&["checkout", "--quiet", "dev"])?;
-    planted.merge("side", "Merge the side")?;
-    let run = range.check()?;
-    assert_refused("a bad commit of a merged branch", &run, &["skip-word"]);
-    assert_names_commit("a bad commit of a merged branch", &run, &on_side);
-
-    range.reset()?;
-    planted.git(&["checkout", "--quiet", "-B", "side"])?;
-    planted.commit("A good commit")?;
-    planted.git(&["checkout", "--quiet", "dev"])?;
-    let merge = planted.merge("side", &bad)?;
-    let run = range.check()?;
-    assert_refused("a bad merge commit", &run, &["skip-word"]);
-    assert_names_commit("a bad merge commit", &run, &merge);
+    rows.push(Row {
+        commit: planted.merge("side", &bad)?,
+        what: "a bad merge commit".to_string(),
+        rules: vec!["skip-word"],
+    });
+    rows.push(range.add("planted last commit", &[])?);
+    assert_blames(&range.check()?, &rows);
     Ok(())
 }
 
@@ -272,13 +235,22 @@ fn every_commit_of_the_range_is_checked() -> Checked {
 #[test]
 fn all_faults_are_named_in_one_run() -> Checked {
     let range = Range::new("commits-all-faults")?;
-    let planted = &range.planted;
-    let first = planted.commit_as("dev@example.com", GOOD_ADDRESS, "planted message")?;
-    let second = planted.commit(&format!("{} planted", credit_starts()[0]))?;
-    planted.write("makefile", "")?;
-    let third = planted.commit(&format!("planted {}", skip_words()[0]))?;
-
+    let credit = format!("{} planted", credit_starts()[0]);
+    let both = format!("planted {}\n\n{credit}", skip_words()[0]);
+    range.planted.write("makefile", "")?;
+    let rows = [
+        range.add_as(
+            "dev@example.com",
+            GOOD_ADDRESS,
+            "planted",
+            &["author-address"],
+        )?,
+        range.add("planted", &[])?,
+        range.add(&credit, &["credit-line"])?,
+        range.add(&both, &["credit-line", "skip-word"])?,
+    ];
     let run = range.check()?;
+    assert_eq!(blamed(&run.text, &rows), expected(&rows), "{}", run.text);
     let rules = [
         "author-address",
         "credit-line",
@@ -286,9 +258,6 @@ fn all_faults_are_named_in_one_run() -> Checked {
         "forbidden-file",
     ];
     assert_refused("four faults", &run, &rules);
-    for commit in [first, second, third] {
-        assert_names_commit("four faults", &run, &commit);
-    }
     Ok(())
 }
 
@@ -345,11 +314,17 @@ fn missing_start_is_refused_with_a_hint() -> Checked {
     Ok(())
 }
 
-/// A tag with a short number as its name wins over the commit, so all 40 digits stand there.
+/// A tag with a short number as its name wins over the commit, so git gets all 40 digits.
 #[test]
 fn start_of_the_script_has_40_digits() -> Checked {
-    let script = read_repo_text(&format!("{SCRIPTS}/{SCRIPT}"))?;
-    assert!(script.contains(START), "{SCRIPT} does not name {START}");
+    let range = Range::new("commits-own-start")?;
+    range.planted.stand_in("git", GIT_STAND_IN)?;
+    range.planted.run_script(SCRIPT, &[("GIT_FAILS", "0")])?;
+
+    let calls = range.planted.calls()?.join("\n");
+    assert!(calls.contains(START), "git does not get {START}: {calls}");
+    let others = calls.replace(START, "");
+    assert!(!others.contains(&START[..7]), "a shorter start: {calls}");
     Ok(())
 }
 
@@ -407,23 +382,24 @@ fn branch_from_before_the_start_has_to_merge_dev() -> Checked {
     Ok(())
 }
 
+/// Every single call of git, one after the other.
 #[test]
 fn failing_git_is_red() -> Checked {
     let range = Range::new("commits-git-fails")?;
-    range.planted.commit("A good commit")?;
-    range.planted.stand_in("git", GIT_STAND_IN)?;
-    let run = range.check_with(&[("GIT_FAILS", "nothing")])?;
+    let planted = &range.planted;
+    planted.commit("A good commit")?;
+    planted.stand_in("git", GIT_STAND_IN)?;
+    let run = range.check_with(&[("GIT_FAILS", "0")])?;
     assert!(run.is_green(), "git works: {}", run.text);
 
-    // The script may use only some of them. A call that did not happen cannot fail.
-    for word in ["ls-files", "log", "rev-list", "merge-base", "show"] {
-        range.planted.forget_calls()?;
-        let run = range.check_with(&[("GIT_FAILS", word)])?;
-        let was_called = !range.planted.calls()?.is_empty();
-        assert!(was_called || word != "ls-files", "git ls-files is not read");
+    let calls = planted.calls()?;
+    assert!(!calls.is_empty(), "{SCRIPT} does not call git");
+    for (index, call) in calls.iter().enumerate() {
+        let number = (index + 1).to_string();
+        let run = range.check_with(&[("GIT_FAILS", &number)])?;
         assert!(
-            !was_called || run.is_red(),
-            "git {word} failed and the check is green: {}",
+            run.is_red(),
+            "call {number} failed and the check is green: {call}. {}",
             run.text
         );
     }
@@ -437,25 +413,24 @@ fn failing_git_is_red() -> Checked {
 #[test]
 fn forbidden_files_are_refused_in_any_folder() -> Checked {
     let range = Range::new("commits-forbidden")?;
-    let folders = [
+    range.planted.commit("A good message")?;
+    let run = range.check()?;
+    assert_eq!(run.code, Some(0), "no forbidden file: {}", run.text);
+    for folder in [
         "",
         "planted-folder/",
         "planted/ñandú/",
         "planted\n::error::folder/",
-    ];
-    range.planted.commit("A good message")?;
-    let run = range.check()?;
-    assert_eq!(run.code, Some(0), "no forbidden file: {}", run.text);
-    for name in FORBIDDEN_FILES {
-        for folder in folders {
-            // The check asks git for the files it knows, so they need no commit.
-            let file = format!("{folder}{name}");
-            range.planted.write(&file, "")?;
-            range.planted.git(&["add", &file])?;
-            let what = format!("{folder:?} with {name}");
-            assert_forbids(&what, &range.check()?, name);
-            range.planted.git(&["rm", "--quiet", "--force", &file])?;
+    ] {
+        // The check asks git for the files it knows, so they need no commit.
+        for name in FORBIDDEN_FILES {
+            range.planted.write(&format!("{folder}{name}"), "")?;
         }
+        range.planted.git(&["add", "--all"])?;
+        let what = format!("the folder {folder:?}");
+        assert_forbids(&what, &range.check()?, &FORBIDDEN_FILES);
+        range.reset()?;
+        range.planted.commit("A good message")?;
     }
     Ok(())
 }
@@ -469,14 +444,14 @@ fn cargo_settings_are_refused_as_folder_and_as_link() -> Checked {
         range.reset()?;
         planted.write(&format!("{folder}.cargo/config.toml"), "")?;
         planted.commit("A good message")?;
-        assert_forbids("a folder .cargo", &range.check()?, ".cargo");
+        assert_forbids("a folder .cargo", &range.check()?, &[".cargo"]);
 
         range.reset()?;
         planted.write(&format!("{folder}settings/config.toml"), "")?;
         let link = planted.root().join(folder).join(".cargo");
         symlink("settings", link).map_err(|error| format!("cannot make a link: {error}"))?;
         planted.commit("A good message")?;
-        assert_forbids("a link .cargo", &range.check()?, ".cargo");
+        assert_forbids("a link .cargo", &range.check()?, &[".cargo"]);
     }
     Ok(())
 }
@@ -550,28 +525,57 @@ fn assert_refused(what: &str, run: &Run, rules: &[&str]) {
     assert_says_nothing_of_others(what, run);
 }
 
+/// Names exactly these forbidden files.
 #[track_caller]
-fn assert_forbids(what: &str, run: &Run, name: &str) {
+fn assert_forbids(what: &str, run: &Run, names: &[&str]) {
     assert_refused(what, run, &["forbidden-file"]);
-    assert!(
-        words_of(&run.text).contains(name),
-        "{what}: {name} is not named: {}",
-        run.text
-    );
+    let words = words_of(&run.text);
+    let named: BTreeSet<&str> = FORBIDDEN_FILES
+        .into_iter()
+        .filter(|name| words.contains(name))
+        .collect();
+    let expected: BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(named, expected, "{what}: the files in: {}", run.text);
 }
 
-/// A commit may be written with fewer digits, as git does it.
+/// Each bad commit is blamed for its own rules, and no other commit for anything.
 #[track_caller]
-fn assert_names_commit(what: &str, run: &Run, commit: &str) {
-    let short = commit.get(..7).unwrap_or(commit);
-    assert!(
-        run.text.contains(short),
-        "{what}: the commit {commit} is not named: {}",
-        run.text
-    );
+fn assert_blames(run: &Run, rows: &[Row]) {
+    assert_eq!(blamed(&run.text, rows), expected(rows), "{}", run.text);
+    let rules: Vec<&str> = rows.iter().flat_map(|row| row.rules.clone()).collect();
+    assert_refused("the commits", run, &rules);
 }
 
-/// Every planted message and folder holds the word planted, every address holds an @.
+fn expected(rows: &[Row]) -> BTreeSet<String> {
+    let rules = |row: &Row| -> Vec<String> {
+        let rules = row.rules.iter();
+        rules.map(|rule| format!("{rule}: {}", row.what)).collect()
+    };
+    rows.iter().flat_map(rules).collect()
+}
+
+/// What the output says of each commit. The commit stands in the line of its rule or in a line
+/// above it, and it may be written with fewer digits, as git does it.
+fn blamed(text: &str, rows: &[Row]) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut commits: Vec<&Row> = Vec::new();
+    for line in text.lines() {
+        let named = rows.iter().filter(|row| line.contains(&row.commit[..7]));
+        let named: Vec<&Row> = named.collect();
+        if !named.is_empty() {
+            commits = named;
+        }
+        let words = words_of(line);
+        for rule in RULES {
+            if words.contains(rule) && rule != "forbidden-file" {
+                found.extend(commits.iter().map(|row| format!("{rule}: {}", row.what)));
+            }
+        }
+    }
+    found
+}
+
+/// Every planted message, name and folder holds the word planted, every address holds an @.
 #[track_caller]
 fn assert_says_nothing_of_others(what: &str, run: &Run) {
     for secret in ["planted", "@"] {

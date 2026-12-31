@@ -36,11 +36,17 @@ pub fn ci_workflow() -> Checked<Workflow> {
 fn read(name: &str) -> Checked<Workflow> {
     let file = format!("{FOLDER}/{name}");
     let text = read_repo_text(&file)?;
-    let documents = YamlOwned::load_from_str(&text)
+    let yaml = read_yaml(&file)?;
+    Ok(Workflow { file, text, yaml })
+}
+
+/// Reads a YAML file of this repository.
+pub fn read_yaml(file: &str) -> Checked<YamlOwned> {
+    let documents = YamlOwned::load_from_str(&read_repo_text(file)?)
         .map_err(|error| format!("{file} is not valid YAML: {error}"))?;
     let [yaml] = <[YamlOwned; 1]>::try_from(documents)
         .map_err(|_| format!("{file} is not one YAML document"))?;
-    Ok(Workflow { file, text, yaml })
+    Ok(yaml)
 }
 
 impl Workflow {
@@ -112,6 +118,25 @@ pub fn text_at<'a>(value: &'a YamlOwned, keys: &[&str]) -> Option<&'a str> {
 pub fn keys_of(value: &YamlOwned) -> Vec<&str> {
     let mapping = value.as_mapping().into_iter().flatten();
     mapping.filter_map(|(key, _)| key.as_str()).collect()
+}
+
+/// Every value that stands behind this key, at any depth.
+pub fn all_behind<'a>(value: &'a YamlOwned, key: &str) -> Vec<&'a YamlOwned> {
+    match value {
+        YamlOwned::Mapping(mapping) => mapping
+            .iter()
+            .flat_map(|(name, value)| {
+                let mut found = all_behind(value, key);
+                if name.as_str() == Some(key) {
+                    found.push(value);
+                }
+                found
+            })
+            .collect(),
+        YamlOwned::Sequence(list) => list.iter().flat_map(|item| all_behind(item, key)).collect(),
+        YamlOwned::Tagged(_, value) => all_behind(value, key),
+        _ => Vec::new(),
+    }
 }
 
 /// Every key and every text of a file, at any depth. Comments are not part of it.

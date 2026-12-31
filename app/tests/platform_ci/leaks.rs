@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use crate::makefile::sorted_words;
 use crate::planted::{Checked, GOOD_ADDRESS, Planted, assert_no_orders, need_tool, read_repo_text};
 
 const SCRIPT: &str = "ci-leaks.sh";
@@ -87,73 +88,73 @@ fn assert_leak(what: &str, planted: &Planted) -> Checked {
     Ok(())
 }
 
-#[test]
-fn leaked_key_is_found() -> Checked {
-    let key = planted_key();
-    let rows = [
-        ("a text file", "notes.txt", format!("{key}\n")),
-        (
-            "a line that allows it",
-            "notes.txt",
-            format!("{key} # gitleaks:allow\n"),
-        ),
-        // A zero byte makes the file binary for git, and git shows no lines of it.
-        ("a binary file", "data.txt", format!("a\0b\n{key}\n")),
-        (
-            "a test file",
-            "crates/testkit/src/keys.rs",
-            format!("{key}\n"),
-        ),
-    ];
-    // Every start of gitleaks takes half a second, so there is one for each row.
-    let planted = repository("leaks-found")?;
-    assert_clean("before the keys", &planted)?;
-    for (what, file, content) in rows {
-        planted.git(&["checkout", "--quiet", "-B", "side", "dev"])?;
-        planted.write(file, content)?;
-        planted.commit("A commit with a key")?;
-        // A later commit does not take it out of the history.
-        planted.git(&["rm", "--quiet", file])?;
-        planted.commit("Take the key away")?;
-        assert_leak(what, &planted)?;
-    }
-    Ok(())
-}
+/// Writes down its call and finds nothing.
+const GITLEAKS_WRITES_ITS_CALL: &str = r#"#!/bin/sh
+echo "gitleaks $*" >> "$CALLS_FILE"
+echo "7:56PM INF 5 commits scanned." >&2
+echo "7:56PM INF no leaks found" >&2
+"#;
 
-#[test]
-fn key_in_the_first_commit_is_found() -> Checked {
-    need_gitleaks()?;
-    let planted = Planted::with_git("leaks-first-commit")?;
+/// The whole call: another option can leave out commits, files or rules. The options may stand
+/// in any order.
+pub fn check_call(name: &str) -> Checked {
+    let planted = Planted::with_git(name)?;
     planted.copy(CONFIG)?;
     planted.copy(IGNORED)?;
-    planted.write("notes.txt", planted_key())?;
     planted.commit("Start")?;
-    planted.git(&["rm", "--quiet", "notes.txt"])?;
-    planted.commit("Take the key away")?;
-    assert_leak("the first commit", &planted)?;
+    planted.stand_in("gitleaks", GITLEAKS_WRITES_ITS_CALL)?;
+    assert_clean("a scan without a finding", &planted)?;
+
+    let calls = planted.calls()?;
+    let [call] = &calls[..] else {
+        return Err(format!("{SCRIPT} calls gitleaks {} times", calls.len()));
+    };
+    let expected = "gitleaks git --config .gitleaks.toml --redact --ignore-gitleaks-allow \
+                    --log-opts --remerge-diff --text HEAD";
+    let mut words = sorted_words(call);
+    // They only change how the output looks. `.` is the folder and 100 percent is all of a key.
+    let free = ["--verbose", "-v", "--no-banner", "--no-color", ".", "100"];
+    words.retain(|word| !free.contains(word));
+    assert_eq!(words, sorted_words(expected), "the words of: {call}");
     Ok(())
 }
 
-/// The key stands in no branch, only in what the merge itself changed.
+/// The line allows its key, and a later commit takes it away: both do not help.
 #[test]
-fn key_in_a_merge_commit_is_found() -> Checked {
+fn leaked_key_is_found() -> Checked {
+    let planted = repository("leaks-found")?;
+    planted.write("notes.txt", format!("{} # gitleaks:allow\n", planted_key()))?;
+    planted.commit("A commit with a key")?;
+    planted.git(&["rm", "--quiet", "notes.txt"])?;
+    planted.commit("Take the key away")?;
+    assert_leak("a line that allows its key", &planted)
+}
+
+/// On a pull request HEAD is a merge. The key stands in a commit of the branch, or only in
+/// what the merge itself changed.
+#[test]
+fn key_behind_a_merge_is_found() -> Checked {
     let planted = repository("leaks-merge")?;
-    start_merge(&planted)?;
+    start_merge(&planted, "The side.\n")?;
     planted.commit("Merge the side")?;
     assert_clean("a merge without a key", &planted)?;
 
     let planted = repository("leaks-merge-with-key")?;
-    start_merge(&planted)?;
+    start_merge(&planted, "The side.\n")?;
     planted.write("merged.txt", planted_key())?;
     planted.commit("Merge the side")?;
     assert_leak("a merge with a key", &planted)?;
-    Ok(())
+
+    let planted = repository("leaks-branch-with-key")?;
+    start_merge(&planted, &planted_key())?;
+    planted.commit("Merge the side")?;
+    assert_leak("a merged branch with a key", &planted)
 }
 
-/// Merges the branch side, but leaves the commit to the test.
-fn start_merge(planted: &Planted) -> Checked {
+/// Merges a branch with one commit of this text, but leaves the merge commit to the test.
+fn start_merge(planted: &Planted, text: &str) -> Checked {
     planted.git(&["checkout", "--quiet", "-b", "side"])?;
-    planted.write("side.txt", "The side.\n")?;
+    planted.write("side.txt", text)?;
     planted.commit("A commit of the side")?;
     planted.git(&["checkout", "--quiet", "dev"])?;
     planted.git(&["merge", "--quiet", "--no-ff", "--no-commit", "side"])?;
@@ -167,8 +168,6 @@ fn named_finding_is_ignored_in_its_commit_only() -> Checked {
     planted.git(&["checkout", "--quiet", "-b", "side"])?;
     planted.write("notes.txt", planted_key())?;
     let commit = planted.commit("A false hit")?;
-    assert_leak("before it is named", &planted)?;
-
     planted.write(
         IGNORED,
         format!("{}{commit}:notes.txt:github-pat:1\n", ignored_lines()?),
@@ -191,17 +190,6 @@ fn named_finding_is_ignored_in_its_commit_only() -> Checked {
 fn ignored_lines() -> Checked<String> {
     let text = read_repo_text(IGNORED)?;
     Ok(format!("{}\n", text.trim_end()))
-}
-
-#[test]
-fn only_the_history_of_head_is_read() -> Checked {
-    let planted = repository("leaks-other-branch")?;
-    planted.git(&["checkout", "--quiet", "-b", "side"])?;
-    planted.write("notes.txt", planted_key())?;
-    planted.commit("A key on another branch")?;
-    assert_leak("the branch with the key", &planted)?;
-    planted.git(&["checkout", "--quiet", "dev"])?;
-    assert_clean("the branch without it", &planted)
 }
 
 /// gitleaks itself ends with 0 in each of these cases.
@@ -227,7 +215,6 @@ fn scan_of_0_commits_is_red() -> Checked {
 #[test]
 fn git_error_is_red() -> Checked {
     let planted = repository("leaks-git-error")?;
-    assert_clean("git works", &planted)?;
     planted.stand_in("git", GIT_WITHOUT_LOG)?;
     let run = planted.run_script(SCRIPT, &[])?;
     assert!(run.is_red(), "git cannot read the history: {}", run.text);

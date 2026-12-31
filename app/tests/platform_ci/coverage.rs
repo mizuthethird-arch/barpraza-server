@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::planted::{Checked, Planted, Run};
+use crate::planted::{Checked, Planted, Run, repo_crates};
 
 const SCRIPT: &str = "ci-coverage.sh";
 const HEADER: &str = "| Crate | Lines | Limit | Result |";
@@ -76,24 +76,18 @@ fn assert_row(run: &Run, text: &str, expected: [&str; 4]) {
     );
 }
 
+/// The crates have the names of the real ones, so the script can leave out none of them.
 #[test]
 fn every_crate_has_a_row_with_its_limit() -> Checked {
-    let crates = [
-        "app",
-        "crates/kernel",
-        "modules/venue",
-        "modules/identity",
-        "modules/gateway",
-        "modules/payments",
-        "modules/fiscal",
-    ];
-    let planted = workspace("coverage-rows", &crates)?;
+    let crates = repo_crates()?;
+    let folders: Vec<&str> = crates.iter().map(String::as_str).collect();
+    let planted = workspace("coverage-rows", &folders)?;
     let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
     assert_eq!(run.code, Some(0), "{}", run.text);
 
     assert_eq!(rows(&summary).len(), crates.len(), "the rows in: {summary}");
     let calls: BTreeSet<String> = planted.calls()?.into_iter().collect();
-    for folder in crates {
+    for folder in &crates {
         let name = folder.rsplit('/').next().unwrap_or(folder);
         let limit = if STRICT_CRATES.contains(&name) {
             "95"
@@ -143,17 +137,19 @@ fn crate_under_its_limit_is_red_at_the_end() -> Checked {
 /// A crate with code and no test is measured with 0 %, it is not a crate without code.
 #[test]
 fn crate_with_code_and_no_test_is_red() -> Checked {
-    for (index, file) in ["src/lib.rs", "src/tables/rows.rs", "src/tests/rows.rs"]
-        .into_iter()
-        .enumerate()
-    {
+    let code = [
+        ("src/lib.rs", "impl Row {\n    fn first() {}\n}\n"),
+        ("src/tables/prices.rs", "pub(crate) fn prices() {}\n"),
+        ("src/tests/rows.rs", "pub async fn rows() {}\n"),
+    ];
+    for (index, (file, text)) in code.into_iter().enumerate() {
         let planted = workspace(&format!("coverage-no-test-{index}"), &["app"])?;
         add_crate(&planted, "modules/venue", "// Nothing yet.\n")?;
         let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
         assert!(run.is_green(), "without code: {}", run.text);
         assert_row(&run, &summary, ["venue", "-", "80", "no code yet"]);
 
-        planted.write(&format!("modules/venue/{file}"), "pub fn rows() {}\n")?;
+        planted.write(&format!("modules/venue/{file}"), text)?;
         planted.answer("venue", &table("0.00"), 2)?;
         let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
         assert!(run.is_red(), "code in {file}: {}", run.text);
@@ -169,6 +165,8 @@ fn crate_without_code_is_not_measured() -> Checked {
     add_crate(&planted, "crates/empty", "pub mod rows;\n")?;
     planted.write("crates/empty/src/rows.rs", "pub struct Row;\n")?;
     add_crate(&planted, "modules/identity", "")?;
+    // A crate without src/lib.rs has a row too.
+    planted.write("modules/venue/src/main.rs", "")?;
     // Code of a test is not code of the crate.
     planted.write("modules/identity/tests/smoke.rs", "fn main() {}\n")?;
 
@@ -178,6 +176,7 @@ fn crate_without_code_is_not_measured() -> Checked {
     assert_row(&run, &summary, ["app", "98.76", "80", "ok"]);
     assert_row(&run, &summary, ["empty", "-", "80", "no code yet"]);
     assert_row(&run, &summary, ["identity", "-", "95", "no code yet"]);
+    assert_row(&run, &summary, ["venue", "-", "80", "no code yet"]);
     Ok(())
 }
 
@@ -195,18 +194,25 @@ fn run_that_measures_nothing_is_red() -> Checked {
     Ok(())
 }
 
-/// A crate that does not build has no table, and the others are measured all the same.
+/// A crate is only `ok` with a table and without an error, and the others are measured all
+/// the same.
 #[test]
-fn crate_without_a_table_is_red_and_the_others_are_measured() -> Checked {
+fn crate_without_a_table_or_with_an_error_is_red() -> Checked {
     let planted = workspace("coverage-no-table", &["app", "crates/kernel"])?;
-    planted.answer("app", "error: could not compile\n", 2)?;
-    let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
-    assert!(run.is_red(), "app does not build: {}", run.text);
-    let result = rows(&summary)
-        .into_iter()
-        .find(|row| row.first().is_some_and(|name| name == "app"))
-        .and_then(|row| row.last().cloned());
-    assert_eq!(result.as_deref(), Some("FAIL"), "the row of app: {summary}");
-    assert_row(&run, &summary, ["kernel", "98.76", "80", "ok"]);
+    for (what, output, code) in [
+        ("does not build", "error: could not compile\n", 2),
+        ("has no table", "Nothing to show.\n", 0),
+        ("has a failing test", &*table("98.76"), 2),
+    ] {
+        planted.answer("app", output, code)?;
+        let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
+        assert!(run.is_red(), "app {what}: {}", run.text);
+        let result = rows(&summary)
+            .into_iter()
+            .find(|row| row.first().is_some_and(|name| name == "app"))
+            .and_then(|row| row.last().cloned());
+        assert_eq!(result.as_deref(), Some("FAIL"), "app {what}: {summary}");
+        assert_row(&run, &summary, ["kernel", "98.76", "80", "ok"]);
+    }
     Ok(())
 }

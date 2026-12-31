@@ -1,6 +1,6 @@
 //! `ci-guards.sh`: the summary lists each guard file that the pull request changes.
 
-use crate::planted::{Checked, Planted, assert_no_orders};
+use crate::planted::{Checked, Planted, Run, assert_no_orders};
 
 const SCRIPT: &str = "ci-guards.sh";
 
@@ -103,6 +103,7 @@ fn only_changed_guard_files_are_listed() -> Checked {
     let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
     assert_eq!(run.code, Some(0), "{}", run.text);
     assert_lists("no guard file", &summary, &[]);
+    assert!(!says_nothing_to_compare(&run, &summary), "{summary}");
 
     // The commits before the last one are not looked at, whatever the range of the commits is.
     planted.write("Makefile", "After\n")?;
@@ -171,11 +172,25 @@ fn file_names_are_no_orders() -> Checked {
     Ok(())
 }
 
-/// The list is a help for the reviewer. A first commit has nothing to compare with.
+/// The list is a help for the reviewer, so it is never red. An empty list would look as if no
+/// guard file had changed.
 #[test]
-fn list_is_never_red() -> Checked {
+fn first_commit_has_nothing_to_compare() -> Checked {
     let planted = repository("guards-first-commit")?;
-    let run = planted.run_script(SCRIPT, &[])?;
-    assert_eq!(run.code, Some(0), "{}", run.text);
+    let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
+    let printed = planted.run_script(SCRIPT, &[])?;
+    for (run, summary) in [(run, summary), (printed, String::new())] {
+        assert_eq!(run.code, Some(0), "{}", run.text);
+        assert!(
+            says_nothing_to_compare(&run, &summary),
+            "`nothing to compare` is missing: {}{summary}",
+            run.text
+        );
+    }
     Ok(())
+}
+
+fn says_nothing_to_compare(run: &Run, summary: &str) -> bool {
+    let sentence = "nothing to compare";
+    run.text.contains(sentence) || summary.contains(sentence)
 }

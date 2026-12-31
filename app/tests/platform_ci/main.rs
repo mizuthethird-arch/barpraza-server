@@ -142,6 +142,11 @@ fn unit_yml_starts_on_every_pull_request_on_a_push_to_dev_and_by_hand() -> Check
     let mut starts = keys_of(on);
     starts.sort();
     assert_eq!(starts, ["pull_request", "push", "workflow_dispatch"]);
+    let by_hand = at(on, &["workflow_dispatch"]);
+    assert!(
+        by_hand.is_some_and(YamlOwned::is_null),
+        "workflow_dispatch has settings: {by_hand:?}"
+    );
     assert!(at(ci.job()?, &["if"]).is_none(), "the job ci has an if");
     Ok(())
 }
@@ -240,9 +245,7 @@ fn secret_safety_runs_gitleaks_on_every_pull_request() -> Checked {
     assert_eq!(branches(&ci, "pull_request")?, ["dev", "main"]);
     ci.step_of("ci-leaks")?;
     assert!(reads_the_whole_history(&ci)?, "fetch-depth is not 0");
-    let script = read_repo_text("scripts/make/ci/ci-leaks.sh")?;
-    assert!(script.contains("gitleaks"), "ci-leaks.sh calls no gitleaks");
-    Ok(())
+    leaks::check_call("leaks-every-pull-request")
 }
 
 // The new test of the plan
@@ -252,7 +255,8 @@ fn actions_are_pinned_by_commit() -> Checked {
     let mut problems = Vec::new();
     let mut count = 0;
     for workflow in all_workflows()? {
-        for action in workflow.actions()? {
+        let actions = workflow.actions()?;
+        for action in &actions {
             count += 1;
             let commit = action.rsplit_once('@').map_or("", |(_, commit)| commit);
             if !is_hex(commit, 40) {
@@ -263,8 +267,16 @@ fn actions_are_pinned_by_commit() -> Checked {
                 line.strip_prefix(&format!("uses: {action} # v"))
                     .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
             };
-            if !workflow.text.lines().any(has_version) {
-                problems.push(format!("{action} has no comment with its version"));
+            let uses = actions.iter().filter(|other| *other == action).count();
+            let versions = workflow
+                .text
+                .lines()
+                .filter(|line| has_version(line))
+                .count();
+            if versions != uses {
+                problems.push(format!(
+                    "{action} is used {uses} times and has {versions} comments with a version"
+                ));
             }
         }
     }

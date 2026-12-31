@@ -100,9 +100,9 @@ impl Planted {
             .args(arguments)
             // Never a stand-in: only the script under test gets one.
             .env("PATH", old_path())
-            .env("GIT_AUTHOR_NAME", "Dev")
+            .env("GIT_AUTHOR_NAME", "planted author")
             .env("GIT_AUTHOR_EMAIL", author)
-            .env("GIT_COMMITTER_NAME", "Dev")
+            .env("GIT_COMMITTER_NAME", "planted committer")
             .env("GIT_COMMITTER_EMAIL", committer);
         let run = start(command).map_err(|error| format!("git is missing: {error}"))?;
         if run.is_green() {
@@ -294,6 +294,19 @@ fn old_path() -> String {
 
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// The folders of all crates of this repository.
+pub fn repo_crates() -> Checked<Vec<String>> {
+    let mut folders = vec!["app".to_string()];
+    for parent in ["crates", "modules"] {
+        let entries = fs::read_dir(repo_root().join(parent))
+            .map_err(|error| cannot("read", Path::new(parent), &error))?;
+        for entry in entries.flatten() {
+            folders.push(format!("{parent}/{}", entry.file_name().to_string_lossy()));
+        }
+    }
+    Ok(folders)
 }
 
 /// The names of all scripts of the CI, also of those that a later task adds.
