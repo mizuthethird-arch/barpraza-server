@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml_ng.workspace = true # reads the openapi documents and asyncapi.yaml
 thiserror.workspace = true
 
 [lints]
