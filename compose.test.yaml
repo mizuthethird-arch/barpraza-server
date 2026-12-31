@@ -1,0 +1,29 @@
+# The MySQL of the tests: one per machine, for all worktrees. Start it with `make test-db`.
+name: barpraza-test
+
+services:
+  mysql-test:
+    image: mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+    # A fixed test word, not a secret: the database is empty, in memory and only for tests.
+    environment:
+      MYSQL_ROOT_PASSWORD: barpraza-test
+    # Fast and unsafe on purpose: nothing has to survive a restart.
+    command:
+      - --skip-log-bin
+      - --innodb-flush-log-at-trx-commit=0
+      - --sync-binlog=0
+      - --innodb-doublewrite=0
+      - --max-connections=2000
+    tmpfs: "/var/lib/mysql:size=8g"
+    ports:
+      - "127.0.0.1:33306:3306"
+    networks: [test]
+    # Over TCP, so the temporary server of the first start does not count.
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 1s
+      retries: 60
+
+networks:
+  test:
+    name: barpraza-test

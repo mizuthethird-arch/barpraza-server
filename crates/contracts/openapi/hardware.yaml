@@ -1,0 +1,574 @@
+paths:
+  /printers:
+    get:
+      summary: Printers and status
+      operationId: getPrinters
+      tags:
+        - hardware
+      x-access: admin:hardware.manage
+      responses:
+        "200":
+          description: The active printers with their state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Printer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Add printer
+      description: One printer for each station. The answer holds the token of its print bridge, which is shown only once.
+      operationId: postPrinters
+      tags:
+        - hardware
+      x-access: admin:hardware.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, station]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 40 }
+                station: { type: string, pattern: "^[a-z][a-z0-9-]{0,19}$" }
+      responses:
+        "201":
+          description: The new printer with its token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NewPrinter"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "station_taken: the station already has a printer."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /printers/{id}:
+    delete:
+      summary: Revoke a printer and its token
+      description: The waiting jobs stay for the next printer of the station.
+      operationId: deletePrintersById
+      tags:
+        - hardware
+      x-access: admin:hardware.manage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Revoked. The token stops working at once.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /print-jobs/next:
+    get:
+      summary: Print bridge pulls the next job (long-poll)
+      description: Needs the token of a printer as a bearer token. Waits up to 25 s for a job of its station and keeps it for 60 s, until the ack.
+      operationId: getPrintJobsNext
+      tags:
+        - hardware
+      x-access: auth
+      responses:
+        "200":
+          description: The oldest waiting job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrintJob"
+        "204":
+          description: No job arrived while waiting.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /print-jobs/{id}/ack:
+    post:
+      summary: Bridge confirms printed / failed
+      description: Needs the token of a printer as a bearer token. A failed job is given again after 2 s, and every 15 s from the third failure.
+      operationId: postPrintJobsByIdAck
+      tags:
+        - hardware
+      x-access: auth
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/PrintedAck"
+                - $ref: "#/components/schemas/FailedAck"
+      responses:
+        "204":
+          description: Saved.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /stations:
+    get:
+      summary: Stations and product routing
+      operationId: getStations
+      tags:
+        - hardware
+      x-access: admin:orders.view
+      responses:
+        "200":
+          description: The stations by name and the routed products.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stations"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      summary: Stations and product routing
+      description: Replaces the stations and the routing. The client picks the id of a new station. A product without a route shows on every screen. Needs X-CSRF-Token.
+      operationId: putStations
+      tags:
+        - hardware
+      x-access: admin:hardware.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Stations"
+      responses:
+        "200":
+          description: The stations after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stations"
+        "400":
+          description: "validation_error: a repeated id, name or product, or a route to a station that is not in the list."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /stations/{id}/queue:
+    get:
+      summary: KDS queue for one station
+      description: Built from order.items_sent. A line of a product without a station shows on every screen. The id all shows every line.
+      operationId: getStationsByIdQueue
+      tags:
+        - hardware
+      x-access: admin:orders.view
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 60
+      responses:
+        "200":
+          description: Oldest first. recent holds what was marked ready in the last 30 minutes, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StationQueue"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /stations/{id}/tickets/{ticketId}/bump:
+    post:
+      summary: Mark the lines of a ticket ready on this screen
+      description: Needs X-CSRF-Token.
+      operationId: postStationsByIdTicketsByTicketIdBump
+      tags:
+        - hardware
+      x-access: admin:console.status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 60
+        - name: ticketId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 60
+      responses:
+        "204":
+          description: Ready. Repeating it changes nothing.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /stations/{id}/tickets/{ticketId}/recall:
+    post:
+      summary: Bring a ticket back to this screen
+      description: Needs X-CSRF-Token.
+      operationId: postStationsByIdTicketsByTicketIdRecall
+      tags:
+        - hardware
+      x-access: admin:console.status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 60
+        - name: ticketId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 60
+      responses:
+        "204":
+          description: Back on the screen.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    Station:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - kind
+      properties:
+        id: &a1
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+        kind:
+          type: string
+          enum:
+            - kitchen
+            - bar
+    Stations:
+      type: object
+      additionalProperties: false
+      required:
+        - stations
+        - routes
+      properties:
+        stations:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/Station"
+        routes:
+          type: array
+          maxItems: 2000
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - product_id
+              - station_id
+            properties:
+              product_id: *a1
+              station_id: *a1
+    StationTicket:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - number
+        - channel
+        - table_label
+        - sent_at
+        - ready_at
+        - ready_by
+        - lines
+      properties:
+        id: *a1
+        number:
+          type: string
+        channel:
+          type: string
+          enum:
+            - bar
+            - table
+            - phone
+        table_label:
+          type:
+            - string
+            - "null"
+        sent_at:
+          type: string
+          format: date-time
+        ready_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        ready_by:
+          type:
+            - string
+            - "null"
+        lines:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - name
+              - qty
+              - note
+              - modifiers
+              - routed
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              qty:
+                type: integer
+                minimum: 1
+              note:
+                type:
+                  - string
+                  - "null"
+              modifiers:
+                type: array
+                items:
+                  type: string
+              routed:
+                type: boolean
+                description: False when the product has no station.
+    StationQueue:
+      type: object
+      additionalProperties: false
+      required:
+        - tickets
+        - recent
+      properties:
+        tickets:
+          type: array
+          items:
+            $ref: "#/components/schemas/StationTicket"
+        recent:
+          type: array
+          items:
+            $ref: "#/components/schemas/StationTicket"
+    Printer:
+      type: object
+      additionalProperties: false
+      required: [id, name, station, bridge_online, pending_jobs, error]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        station: { type: string }
+        bridge_online: { type: boolean, description: The print bridge called in the last 60 s. }
+        pending_jobs: { type: integer, minimum: 0 }
+        error:
+          type: [string, "null"]
+          enum: [paper_out, printer_offline, printer_error, bridge_offline, null]
+    NewPrinter:
+      type: object
+      additionalProperties: false
+      required: [id, name, station, token]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        station: { type: string }
+        token: { type: string, description: "Token of the print bridge, shown only here." }
+    PrintJob:
+      type: object
+      additionalProperties: false
+      required: [id, station, created_at, ticket]
+      properties:
+        id: { type: string }
+        station: { type: string }
+        created_at: { type: string, format: date-time }
+        ticket:
+          $ref: "#/components/schemas/PrintTicket"
+    PrintTicket:
+      type: object
+      additionalProperties: false
+      required: [number, channel, table_label, items]
+      properties:
+        number: { type: string }
+        channel: { type: string, enum: [bar, table, phone] }
+        table_label: { type: [string, "null"] }
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, qty, note]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              qty: { type: integer, minimum: 1 }
+              note: { type: [string, "null"] }
+              modifiers:
+                type: array
+                description: Names of the chosen modifiers.
+                items: { type: string }
+    PrintedAck:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [printed] }
+    FailedAck:
+      type: object
+      additionalProperties: false
+      required: [status, error]
+      properties:
+        status: { type: string, enum: [failed] }
+        error: { type: string, enum: [paper_out, printer_offline, printer_error] }
+    Health:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              pattern: ^[a-z][a-z0-9_]*$
+              description: Lowercase snake_case error code.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+    Money:
+      type: integer
+      minimum: 0
+      description: Amount in euro cents (integer, never decimals).
+    CursorPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items: {}
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replays the stored response for 24 h. Same key with another body answers 422 idempotency_key_reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+  responses:
+    BadRequest:
+      description: "validation_error: the body is not valid."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "not_found: nothing with this id."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Signed in but not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+openapi: 3.1.0
+info:
+  title: Bar Praza Hardware API
+  version: 0.4.0
+  description: "HTTP contract of the hardware service. Errors use { error: { code, message } } with lowercase codes. Money is integer euro cents. x-access is one of pub, auth, admin:<permission>, hook, sys."
+servers:
+  - url: /api/v1
+tags:
+  - name: hardware
