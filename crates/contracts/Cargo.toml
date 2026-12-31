@@ -1,8 +1,15 @@
 [package]
 name = "contracts"
-version = "0.0.0"
+version = "0.85.0"
 edition = "2024"
 publish = false
+
+[dependencies]
+jsonschema.workspace = true # checks events against the schemas of asyncapi.yaml
+saphyr.workspace = true # reads the openapi documents and asyncapi.yaml
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,1393 @@
+paths:
+  /stock:
+    get:
+      summary: Inventory with levels, minimums, ‘used in’
+      description: Every stock item of the venue with its level, minimum and the dishes that use it, archived items last. Answers are never cached.
+      operationId: getStock
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      responses:
+        "200":
+          description: The stock items, by name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /stock/items:
+    post:
+      summary: Create stock item
+      description: A new item starts with nothing on hand; stock comes in through movements (T141). Writes an audit entry.
+      operationId: postStockItems
+      tags:
+        - inventory
+      x-access: admin:stock.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StockItemInput"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockItem"
+        "400":
+          description: validation_error (bad name, unit, minimum or supplier).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "duplicate_name, another item of the venue has this name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /stock/items/{id}:
+    patch:
+      summary: Edit unit, minimum, tracking
+      description: Changes the fields sent. archived true hides the item from the shopping list and counts, false brings it back. Writes an audit entry.
+      operationId: patchStockItemsById
+      tags:
+        - inventory
+      x-access: admin:stock.manage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StockItemPatch"
+      responses:
+        "200":
+          description: The item as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockItem"
+        "400":
+          description: validation_error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, no such item in the venue."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: duplicate_name, or unit_locked when the unit of an item with movements changes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /stock/movements:
+    post:
+      summary: Entrada / merma / recuento for one item
+      description: "in adds quantity_milli, waste takes it away, count sets the level to quantity_milli (the item counted alone). The movement and the new level are saved together and the movement is never changed. When the level drops under the minimum, stock.low is published. Writes an audit entry."
+      operationId: postStockMovements
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StockMovementInput"
+      responses:
+        "201":
+          description: Recorded. The same Idempotency-Key and body answer the same movement again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockMovementResult"
+        "400":
+          description: validation_error (bad item, kind, quantity or note) or bad_request (no Idempotency-Key).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, no such item in the venue."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: item_archived, or not_tracked when the item does not track stock.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    get:
+      summary: Movement history (filter item, kind, dates)
+      description: Newest first, 50 per page. from and to are dates of the business day in Europe/Madrid, both included.
+      operationId: getStockMovements
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      parameters:
+        - name: stock_item_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: kind
+          in: query
+          schema:
+            $ref: "#/components/schemas/StockMovementKind"
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: One page of movements.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockMovementPage"
+        "400":
+          description: validation_error (bad filter or cursor).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /stock/counts:
+    post:
+      summary: Start a full count (Hacer recuento)
+      description: Opens the count of every tracked, not archived item, each line with the level at this moment as expected_milli. One open count per venue. Writes an audit entry.
+      operationId: postStockCounts
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      responses:
+        "201":
+          description: "Started."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockCount"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "count_open, another count is open."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /stock/counts/current:
+    get:
+      summary: The open count
+      operationId: getStockCountsCurrent
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      responses:
+        "200":
+          description: "The open count with its lines."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockCount"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, no count is open."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /stock/counts/{id}/lines:
+    put:
+      summary: Enter counted quantities
+      description: Sets counted_milli of the given lines; lines not sent keep their value, so the same body sent twice leaves the same state.
+      operationId: putStockCountsByIdLines
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StockCountLinesInput"
+      responses:
+        "200":
+          description: "The count with the new quantities."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockCount"
+        "400":
+          description: "validation_error, bad lines."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, no such count."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "count_closed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "unknown_line, an item is not part of the count."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /stock/counts/{id}/close:
+    post:
+      summary: Close count → adjustment movements
+      description: Writes one count movement per line whose counted quantity differs from expected. Movements recorded while the count was open stay on top, so the level ends at counted plus those movements. Publishes stock.low when a level drops under its minimum. Writes an audit entry.
+      operationId: postStockCountsByIdClose
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StockCountCloseInput"
+      responses:
+        "200":
+          description: "Closed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockCount"
+        "400":
+          description: "validation_error, bad body."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, no such count."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "count_closed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "lines_missing, some lines are not counted and skip_uncounted is not true."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /products/{id}/recipe:
+    get:
+      summary: The stock deduction of a dish, per variant
+      description: Every recipe line of the dish; a dish without a recipe answers an empty list. Answers are never cached.
+      operationId: getProductsByIdRecipe
+      tags:
+        - inventory
+      x-access: admin:stock.manage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The recipe of the dish.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recipe"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, the id is not a product id."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    put:
+      summary: Set stock deduction per variant (e.g. 250 g pulpo)
+      description: Replaces the whole recipe of the dish. An empty list removes it. Variant ids are catalog ids kept as references. Audited.
+      operationId: putProductsByIdRecipe
+      tags:
+        - inventory
+      x-access: admin:stock.manage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecipeInput"
+      responses:
+        "200":
+          description: The saved recipe.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recipe"
+        "400":
+          description: "validation_error, a bad body or the same item twice in one variant."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, the id is not a product id."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "unknown_item, a stock item is not in this venue or is archived."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /suppliers:
+    get:
+      summary: List suppliers
+      operationId: getSuppliers
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      responses:
+        "200":
+          description: The suppliers of the venue, by name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupplierList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Add supplier
+      operationId: postSuppliers
+      tags:
+        - inventory
+      x-access: admin:stock.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupplierInput"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Supplier"
+        "400":
+          description: validation_error (bad name, phone or email).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "duplicate_name, another supplier of the venue has this name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /shopping-list:
+    get:
+      summary: Current list (auto from items below minimum)
+      description: Every tracked, active stock item under its minimum, by supplier then name. The quantity to buy starts at minimum minus on hand until staff change it. An item back at its minimum leaves the list and loses its tick. Answers are never cached.
+      operationId: getShoppingList
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      responses:
+        "200":
+          description: The shopping list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShoppingList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /shopping-list/items/{id}:
+    patch:
+      summary: Tick / change quantity
+      description: Ticks a line as bought or changes the quantity to buy. Needs the CSRF header.
+      operationId: patchShoppingListItemsById
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The stock item id of the line.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShoppingListLinePatch"
+      responses:
+        "200":
+          description: The changed line.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShoppingListLine"
+        "400":
+          description: "validation_error, a bad body."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, the item is not on the list."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /shopping-list/share:
+    post:
+      summary: Create share link (Compartir lista)
+      description: Asks bp-ops for a share link of kind shopping_list for the venue, valid 7 days. The token is shown once. Needs the CSRF header.
+      operationId: postShoppingListShare
+      tags:
+        - inventory
+      x-access: admin:stock.manage
+      responses:
+        "201":
+          description: The new link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShoppingListShare"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "502":
+          description: "share_failed, bp-ops did not make the link."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /share/{token}:
+    get:
+      summary: Read-only shared list
+      description: The current shopping list behind a share link, without stock levels. No sign-in. Answers are never cached.
+      operationId: getShareByToken
+      tags:
+        - inventory
+      x-access: pub
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The shared list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SharedShoppingList"
+        "404":
+          description: "not_found, no such link or not a shopping list link."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: "link_expired, the link is past its date."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /stock/lookup-barcode:
+    post:
+      summary: Find the stock item of a scanned barcode
+      operationId: postStockLookupBarcode
+      tags:
+        - inventory
+      x-access: admin:stock.adjust
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BarcodeLookup"
+      responses:
+        "200":
+          description: The stock item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "barcode_unknown, no item has this barcode."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error, it is not a barcode."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/recipes:
+    get:
+      summary: The recipe lines of every dish
+      description: "Needs a service token with the recipes.read scope. Served at the root of the service and not routed by the gateway."
+      operationId: getInternalRecipes
+      tags:
+        - inventory
+      x-access: sys
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalRecipes"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /internal/stock-items:
+    get:
+      summary: The stock items in use with their supplier
+      description: "Needs a service token with the recipes.read scope. Served at the root of the service and not routed by the gateway."
+      operationId: getInternalStockItems
+      tags:
+        - inventory
+      x-access: sys
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalStockItems"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+components:
+  schemas:
+    BarcodeLookup:
+      type: object
+      additionalProperties: false
+      required: [barcode]
+      properties:
+        barcode: { type: string, pattern: "^([0-9]{8}|[0-9]{12,13})$" }
+    InternalRecipes:
+      type: object
+      additionalProperties: false
+      required: [lines]
+      properties:
+        lines:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [variant_id, stock_item_id, quantity_milli]
+            properties:
+              variant_id: { type: string }
+              stock_item_id: { type: string, format: uuid }
+              quantity_milli: { type: integer }
+    InternalStockItems:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, unit, on_hand_milli, tracking, supplier]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              unit: { $ref: "#/components/schemas/StockUnit" }
+              on_hand_milli: { type: integer, description: Can go below zero. }
+              tracking: { type: boolean, description: False for items that are never deducted or counted. }
+              supplier:
+                type: [object, "null"]
+                additionalProperties: false
+                required: [id, name, email, phone]
+                properties:
+                  id: { type: string, format: uuid }
+                  name: { type: string }
+                  email: { type: [string, "null"] }
+                  phone: { type: [string, "null"] }
+    StockCountLine:
+      type: object
+      additionalProperties: false
+      required:
+        - stock_item_id
+        - name
+        - unit
+        - expected_milli
+        - counted_milli
+        - delta_milli
+      properties:
+        stock_item_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        unit:
+          $ref: "#/components/schemas/StockUnit"
+        expected_milli:
+          type: integer
+          description: The level when the count started.
+        counted_milli:
+          type:
+            - integer
+            - "null"
+          description: null until counted.
+        delta_milli:
+          type:
+            - integer
+            - "null"
+          description: counted_milli minus expected_milli; null until counted.
+    StockCount:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - started_at
+        - started_by
+        - closed_at
+        - closed_by
+        - lines
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - open
+            - closed
+        started_at:
+          type: string
+          format: date-time
+        started_by:
+          type: string
+        closed_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        closed_by:
+          type:
+            - string
+            - "null"
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/StockCountLine"
+    ShoppingListLine:
+      type: object
+      additionalProperties: false
+      required:
+        - stock_item_id
+        - name
+        - unit
+        - on_hand_milli
+        - min_level_milli
+        - quantity_milli
+        - bought
+        - supplier_id
+        - supplier_name
+      properties:
+        stock_item_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        unit:
+          $ref: "#/components/schemas/StockUnit"
+        on_hand_milli:
+          type: integer
+        min_level_milli:
+          type: integer
+        quantity_milli:
+          type: integer
+          description: How much to buy, in thousandths of the unit.
+        bought:
+          type: boolean
+        supplier_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        supplier_name:
+          type:
+            - string
+            - "null"
+    ShoppingList:
+      type: object
+      additionalProperties: false
+      required:
+        - lines
+      properties:
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/ShoppingListLine"
+    ShoppingListLinePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        quantity_milli:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+        bought:
+          type: boolean
+    ShoppingListShare:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+        - expires_at
+      properties:
+        token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    SharedShoppingList:
+      type: object
+      additionalProperties: false
+      required:
+        - lines
+      properties:
+        lines:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - name
+              - unit
+              - quantity_milli
+              - bought
+              - supplier_name
+            properties:
+              name:
+                type: string
+              unit:
+                $ref: "#/components/schemas/StockUnit"
+              quantity_milli:
+                type: integer
+              bought:
+                type: boolean
+              supplier_name:
+                type:
+                  - string
+                  - "null"
+    RecipeInput:
+      type: object
+      additionalProperties: false
+      required:
+        - product_name
+        - lines
+      properties:
+        product_name:
+          type: string
+          minLength: 1
+          maxLength: 160
+          description: The dish name shown in "used in" until the next product.updated.
+        lines:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - variant_id
+              - stock_item_id
+              - quantity_milli
+            properties:
+              variant_id:
+                type: string
+                minLength: 1
+                maxLength: 36
+              stock_item_id:
+                type: string
+                format: uuid
+              quantity_milli:
+                type: integer
+                minimum: 1
+                maximum: 1000000000
+    Recipe:
+      type: object
+      additionalProperties: false
+      required:
+        - product_id
+        - lines
+      properties:
+        product_id:
+          type: string
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecipeLine"
+    RecipeLine:
+      type: object
+      additionalProperties: false
+      required:
+        - variant_id
+        - stock_item_id
+        - name
+        - unit
+        - quantity_milli
+      properties:
+        variant_id:
+          type: string
+        stock_item_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        unit:
+          $ref: "#/components/schemas/StockUnit"
+        quantity_milli:
+          type: integer
+          description: Thousandths of the unit taken from stock by each sale of the variant.
+    StockCountLinesInput:
+      type: object
+      additionalProperties: false
+      required:
+        - lines
+      properties:
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - stock_item_id
+              - counted_milli
+            properties:
+              stock_item_id:
+                type: string
+                format: uuid
+              counted_milli:
+                type: integer
+                minimum: 0
+                maximum: 1000000000
+    StockCountCloseInput:
+      type: object
+      additionalProperties: false
+      properties:
+        skip_uncounted:
+          type: boolean
+          description: true closes without touching the lines that were not counted.
+    StockMovementKind:
+      type: string
+      enum:
+        - in
+        - waste
+        - count
+        - sale
+        - return
+      description: in is an Entrada, waste a Merma, count a Recuento of one item. sale and return are written by orders (a placed order takes its recipe off the stock, a cancelled one gives it back) and are refused as input.
+    StockMovementInput:
+      type: object
+      additionalProperties: false
+      required:
+        - stock_item_id
+        - kind
+        - quantity_milli
+      properties:
+        stock_item_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/StockMovementKind"
+        quantity_milli:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+          description: Thousandths of the item unit. Above zero for in and waste; the counted level for count.
+        note:
+          type:
+            - string
+            - "null"
+          maxLength: 200
+    StockMovement:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - stock_item_id
+        - kind
+        - delta_milli
+        - on_hand_after_milli
+        - note
+        - staff_id
+        - staff_name
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        stock_item_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/StockMovementKind"
+        delta_milli:
+          type: integer
+          description: The change in thousandths of the unit, negative for waste and for a count under the level.
+        on_hand_after_milli:
+          type: integer
+        note:
+          type:
+            - string
+            - "null"
+        staff_id:
+          type: string
+        staff_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    StockMovementResult:
+      type: object
+      additionalProperties: false
+      required:
+        - movement
+        - item
+      properties:
+        movement:
+          $ref: "#/components/schemas/StockMovement"
+        item:
+          $ref: "#/components/schemas/StockItem"
+    StockMovementPage:
+      type: object
+      additionalProperties: false
+      required:
+        - movements
+        - next_cursor
+      properties:
+        movements:
+          type: array
+          items:
+            $ref: "#/components/schemas/StockMovement"
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+    StockUnit:
+      type: string
+      enum:
+        - g
+        - ml
+        - unit
+      description: g for grams, ml for millilitres, unit for whole pieces.
+    StockItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - unit
+        - on_hand_milli
+        - min_level_milli
+        - below_min
+        - tracking
+        - supplier_id
+        - barcode
+        - used_in
+        - portions
+        - archived_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        unit:
+          type: string
+          enum:
+            - g
+            - ml
+            - unit
+        on_hand_milli:
+          type: integer
+          description: Quantity on hand in thousandths of the unit (250 g is 250000). Can go below zero.
+        min_level_milli:
+          type: integer
+          minimum: 0
+        below_min:
+          type: boolean
+          description: True when on_hand_milli is under min_level_milli.
+        tracking:
+          type: boolean
+          description: False for items that are never deducted or counted.
+        supplier_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        barcode:
+          type:
+            - string
+            - "null"
+          description: EAN-8, UPC-A or EAN-13 on the package.
+        used_in:
+          type: array
+          description: Names of the dishes whose recipe uses this item.
+          items:
+            type: string
+        portions:
+          type: array
+          description: How much of this item each size of a dish takes.
+          items:
+            type: object
+            additionalProperties: false
+            required: [dish, quantities_milli]
+            properties:
+              dish: { type: string }
+              quantities_milli: { type: array, minItems: 1, items: { type: integer } }
+        archived_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    StockList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/StockItem"
+    StockItemInput:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - unit
+        - min_level_milli
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        unit:
+          $ref: "#/components/schemas/StockUnit"
+        min_level_milli:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+        tracking:
+          type: boolean
+          default: true
+        supplier_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+    StockItemPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        unit:
+          $ref: "#/components/schemas/StockUnit"
+        min_level_milli:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+        tracking:
+          type: boolean
+        supplier_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+        barcode:
+          type:
+            - string
+            - "null"
+          pattern: ^([0-9]{8}|[0-9]{12,13})$
+          description: EAN-8, UPC-A or EAN-13 with a correct check digit. One item for each code.
+        archived:
+          type: boolean
+    Supplier:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - phone
+        - email
+        - notes
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        phone:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        notes:
+          type:
+            - string
+            - "null"
+        created_at:
+          type: string
+          format: date-time
+    SupplierList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Supplier"
+    SupplierInput:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        phone:
+          type: string
+          pattern: ^\+?[0-9 ]{6,20}$
+          description: Digits and spaces, with an optional leading +.
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        notes:
+          type: string
+          maxLength: 500
+    Health:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              pattern: ^[a-z][a-z0-9_]*$
+              description: Lowercase snake_case error code.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+    Money:
+      type: integer
+      minimum: 0
+      description: Amount in euro cents (integer, never decimals).
+    CursorPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items: {}
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replays the stored response for 24 h. Same key with another body answers 422 idempotency_key_reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+  responses:
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Signed in but not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+openapi: 3.1.0
+info:
+  title: Bar Praza Inventory API
+  version: 0.9.0
+  description: "HTTP contract of the inventory service. Errors use { error: { code, message } } with lowercase codes. Money is integer euro cents. x-access is one of pub, auth, admin:<permission>, hook, sys."
+servers:
+  - url: /api/v1
+tags:
+  - name: inventory
