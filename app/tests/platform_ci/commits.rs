@@ -443,13 +443,18 @@ fn forbidden_files_are_refused_in_any_folder() -> Checked {
         "planted/ñandú/",
         "planted\n::error::folder/",
     ];
+    range.planted.commit("A good message")?;
+    let run = range.check()?;
+    assert_eq!(run.code, Some(0), "no forbidden file: {}", run.text);
     for name in FORBIDDEN_FILES {
         for folder in folders {
-            range.reset()?;
-            range.planted.write(&format!("{folder}{name}"), "")?;
-            range.planted.commit("A good message")?;
+            // The check asks git for the files it knows, so they need no commit.
+            let file = format!("{folder}{name}");
+            range.planted.write(&file, "")?;
+            range.planted.git(&["add", &file])?;
             let what = format!("{folder:?} with {name}");
             assert_forbids(&what, &range.check()?, name);
+            range.planted.git(&["rm", "--quiet", "--force", &file])?;
         }
     }
     Ok(())

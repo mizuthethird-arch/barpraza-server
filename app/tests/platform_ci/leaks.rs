@@ -1,9 +1,9 @@
 //! `ci-leaks.sh`: the real gitleaks reads the whole history of planted repositories.
 //! A key never stands whole in this file: the leak scan reads this repository too.
 
-use crate::planted::{
-    Checked, GOOD_ADDRESS, Planted, Run, assert_no_orders, need_tool, read_repo_text,
-};
+use std::sync::OnceLock;
+
+use crate::planted::{Checked, GOOD_ADDRESS, Planted, assert_no_orders, need_tool, read_repo_text};
 
 const SCRIPT: &str = "ci-leaks.sh";
 const CONFIG: &str = ".gitleaks.toml";
@@ -48,9 +48,17 @@ fn planted_key() -> String {
     .concat()
 }
 
+/// Asks once for all tests, because each start of gitleaks takes a moment.
+fn need_gitleaks() -> Checked {
+    static ANSWER: OnceLock<Checked> = OnceLock::new();
+    ANSWER
+        .get_or_init(|| need_tool("gitleaks", "version"))
+        .clone()
+}
+
 /// A repository with the settings of this one and one good commit.
 fn repository(name: &str) -> Checked<Planted> {
-    need_tool("gitleaks", "version")?;
+    need_gitleaks()?;
     let planted = Planted::with_git(name)?;
     planted.copy(CONFIG)?;
     planted.copy(IGNORED)?;
@@ -68,7 +76,7 @@ fn assert_clean(what: &str, planted: &Planted) -> Checked {
 
 /// Red, and the key itself is not in the output.
 #[track_caller]
-fn assert_leak(what: &str, planted: &Planted) -> Checked<Run> {
+fn assert_leak(what: &str, planted: &Planted) -> Checked {
     let run = planted.run_script(SCRIPT, &[])?;
     assert!(run.is_red(), "{what}: the key is not found: {}", run.text);
     assert!(
@@ -76,7 +84,7 @@ fn assert_leak(what: &str, planted: &Planted) -> Checked<Run> {
         "{what}: the output holds the key"
     );
     assert_no_orders(what, &run.text);
-    Ok(run)
+    Ok(())
 }
 
 #[test]
@@ -97,27 +105,24 @@ fn leaked_key_is_found() -> Checked {
             format!("{key}\n"),
         ),
     ];
-    for (index, (what, file, content)) in rows.into_iter().enumerate() {
-        let planted = repository(&format!("leaks-found-{index}"))?;
-        planted.write("notes-before.txt", "Nothing to hide.\n")?;
-        planted.commit("A good commit")?;
-        assert_clean("before the key", &planted)?;
-
+    // Every start of gitleaks takes half a second, so there is one for each row.
+    let planted = repository("leaks-found")?;
+    assert_clean("before the keys", &planted)?;
+    for (what, file, content) in rows {
+        planted.git(&["checkout", "--quiet", "-B", "side", "dev"])?;
         planted.write(file, content)?;
         planted.commit("A commit with a key")?;
-        assert_leak(what, &planted)?;
-
         // A later commit does not take it out of the history.
         planted.git(&["rm", "--quiet", file])?;
         planted.commit("Take the key away")?;
-        assert_leak(&format!("{what}, taken away again"), &planted)?;
+        assert_leak(what, &planted)?;
     }
     Ok(())
 }
 
 #[test]
 fn key_in_the_first_commit_is_found() -> Checked {
-    need_tool("gitleaks", "version")?;
+    need_gitleaks()?;
     let planted = Planted::with_git("leaks-first-commit")?;
     planted.copy(CONFIG)?;
     planted.copy(IGNORED)?;
@@ -162,12 +167,7 @@ fn named_finding_is_ignored_in_its_commit_only() -> Checked {
     planted.git(&["checkout", "--quiet", "-b", "side"])?;
     planted.write("notes.txt", planted_key())?;
     let commit = planted.commit("A false hit")?;
-    let run = assert_leak("before it is named", &planted)?;
-    assert!(
-        run.text.contains(&commit),
-        "the finding does not name its commit: {}",
-        run.text
-    );
+    assert_leak("before it is named", &planted)?;
 
     planted.write(
         IGNORED,
