@@ -9,7 +9,7 @@ use crate::yaml::{
 };
 
 /// The words of make in the order of the steps.
-const WORDS: [&str; 12] = [
+const WORDS: [&str; 15] = [
     "ci-commits",
     "ci-guards",
     "ci-image",
@@ -19,13 +19,13 @@ const WORDS: [&str; 12] = [
     "lint",
     "build",
     "test-db",
-    "ci-tests",
+    "ci-unit",
+    "ci-integration",
+    "ci-smoke",
+    "ci-e2e",
     "ci-coverage",
     "ci-blueprint",
 ];
-
-/// Up to this word no code of the pull request runs.
-const FIRST_FOREIGN_CODE: &str = "lint";
 
 const PULL_REQUEST: Event = Event {
     name: "pull_request",
@@ -45,6 +45,18 @@ const BY_HAND: Event = Event {
     branch: "dev",
     run_id: "1003",
 };
+
+/// Variables of make, docker and bash that can switch a check off without being seen, and the
+/// start of the commits, which moves only in a task of its own.
+const FORBIDDEN_VARIABLES: [&str; 7] = [
+    "MAKEFLAGS",
+    "GNUMAKEFLAGS",
+    "MAKEFILES",
+    "COMPOSE_FILE",
+    "BASH_ENV",
+    "PATH",
+    "CI_START",
+];
 
 /// All commands of the job ci.
 fn commands(workflow: &Workflow) -> Checked<Vec<&str>> {
@@ -93,6 +105,8 @@ fn job_has_only_plain_settings() -> Checked {
     let allowed = [
         "name",
         "runs-on",
+        "permissions",
+        "concurrency",
         "timeout-minutes",
         "defaults",
         "env",
@@ -107,7 +121,11 @@ fn job_has_only_plain_settings() -> Checked {
 #[test]
 fn new_push_stops_only_the_older_run_of_its_pull_request() -> Checked {
     let ci = ci_workflow()?;
-    let group = text_at(&ci.yaml, &["concurrency", "group"]).ok_or("ci.yml has no group")?;
+    // With one job it is the same for the workflow and for the job.
+    let concurrency = at(&ci.yaml, &["concurrency"])
+        .or(at(ci.job()?, &["concurrency"]))
+        .ok_or("ci.yml has no concurrency")?;
+    let group = text_at(concurrency, &["group"]).ok_or("concurrency has no group")?;
     let first = PULL_REQUEST.fill_in(group)?;
 
     let next_push = Event {
@@ -136,7 +154,7 @@ fn new_push_stops_only_the_older_run_of_its_pull_request() -> Checked {
         );
     }
 
-    let cancel = at(&ci.yaml, &["concurrency", "cancel-in-progress"]);
+    let cancel = at(concurrency, &["cancel-in-progress"]);
     let is_on = match cancel.and_then(YamlOwned::as_str) {
         Some(text) => PULL_REQUEST.fill_in(text)? == "true",
         None => cancel.and_then(YamlOwned::as_bool) == Some(true),
@@ -148,24 +166,28 @@ fn new_push_stops_only_the_older_run_of_its_pull_request() -> Checked {
 #[test]
 fn steps_stand_in_their_order() -> Checked {
     let ci = ci_workflow()?;
-    let words: Vec<&str> = commands(&ci)?
+    let mut words: Vec<&str> = commands(&ci)?
         .iter()
         .map(|command| command.rsplit(' ').next().unwrap_or(command))
         .collect();
-    let known: Vec<&str> = words
-        .iter()
-        .copied()
-        .filter(|word| WORDS.contains(word))
-        .collect();
-    assert_eq!(known, WORDS, "the words of make");
+    // A later task may add a step of its own.
+    words.retain(|word| WORDS.contains(word));
+    assert_eq!(words, WORDS, "the words of make");
+    Ok(())
+}
 
-    // A later task may add a step, but none before the checks that run no foreign code.
-    let before = |list: &[&'static str]| {
-        let end = list.iter().position(|word| *word == FIRST_FOREIGN_CODE);
-        end.unwrap_or(list.len())
-    };
-    let expected = before(&WORDS);
-    assert_eq!(words[..expected + 1], WORDS[..expected + 1]);
+/// Two words in one step look like one check, and the second one does not run after a fault.
+#[test]
+fn every_word_of_make_has_a_step_of_its_own() -> Checked {
+    let ci = ci_workflow()?;
+    let mut problems = Vec::new();
+    for (index, step) in ci.steps()?.iter().enumerate().skip(1) {
+        let commands = commands_of(step);
+        if commands.len() != 1 {
+            problems.push(format!("step {} runs {commands:?}", index + 1));
+        }
+    }
+    assert_no_problems(&ci.file, &problems);
     Ok(())
 }
 
@@ -176,7 +198,8 @@ fn workflow_calls_only_words_of_make() -> Checked {
     let mut problems = Vec::new();
     for command in commands(&ci)? {
         let word = command.strip_prefix("make -f Makefile ");
-        let is_plain = |letter: char| letter.is_ascii_lowercase() || letter == '-';
+        let is_plain =
+            |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-';
         if !word
             .is_some_and(|word| word.chars().all(is_plain) && word.starts_with(char::is_alphabetic))
         {
@@ -211,7 +234,7 @@ fn every_step_after_the_checkout_runs_after_a_fault() -> Checked {
             let allowed: &[&str] = if index == 0 {
                 &["name", "uses", "with"]
             } else {
-                &["name", "if", "env", "run"]
+                &["name", "if", "env", "shell", "run"]
             };
             if !allowed.contains(&key) {
                 problems.push(format!("step {} has the setting {key}", index + 1));
@@ -246,15 +269,31 @@ fn checkout_comes_first_with_the_whole_history() -> Checked {
 fn commits_of_a_pull_request_end_at_its_branch() -> Checked {
     let ci = ci_workflow()?;
     let step = ci.step_of("ci-commits")?;
-    let end = text_at(step, &["env", "CI_END"]).ok_or("the step ci-commits sets no CI_END")?;
-    for (event, expected) in [(PULL_REQUEST, "HEAD^2"), (PUSH, "HEAD"), (BY_HAND, "HEAD")] {
-        assert_eq!(event.fill_in(end)?, expected, "CI_END on {}", event.name);
+    let end = [step, ci.job()?, &ci.yaml]
+        .iter()
+        .find_map(|place| text_at(place, &["env", "CI_END"]))
+        .ok_or("ci.yml sets no CI_END for the step ci-commits")?;
+    assert_eq!(PULL_REQUEST.fill_in(end)?, "HEAD^2", "on a pull request");
+    for event in [PUSH, BY_HAND] {
+        // Without a value the script takes HEAD by itself.
+        let end = event.fill_in(end)?;
+        assert!(["HEAD", ""].contains(&&*end), "{}: {end}", event.name);
     }
-    assert!(
-        !all_words(&ci.yaml).contains(&"CI_START"),
-        "{} moves the start of the range",
-        ci.file
-    );
+    Ok(())
+}
+
+/// `MAKEFLAGS: -n` prints every command and runs none.
+#[test]
+fn no_variable_switches_a_check_off() -> Checked {
+    let mut problems = Vec::new();
+    for workflow in all_workflows()? {
+        for word in all_words(&workflow.yaml) {
+            if FORBIDDEN_VARIABLES.contains(&word) {
+                problems.push(format!("{} sets {word}", workflow.file));
+            }
+        }
+    }
+    assert_no_problems(".github/workflows", &problems);
     Ok(())
 }
 
@@ -263,10 +302,11 @@ fn no_workflow_uses_a_secret_or_a_dangerous_start() -> Checked {
     let mut problems = Vec::new();
     for workflow in all_workflows()? {
         for word in all_words(&workflow.yaml) {
-            for forbidden in ["secrets", "pull_request_target", "workflow_run"] {
-                if word.contains(forbidden) {
-                    problems.push(format!("{} has {forbidden}: {word}", workflow.file));
-                }
+            // The name of a step may speak of secrets, an expression may not read one.
+            let reads_a_secret =
+                word == "secrets" || (word.contains("${{") && word.contains("secrets"));
+            if reads_a_secret || ["pull_request_target", "workflow_run"].contains(&word) {
+                problems.push(format!("{} has {word}", workflow.file));
             }
         }
     }

@@ -117,6 +117,7 @@ fn service_ci_yml_check_job_fails_on_a_moderate_audit_advisory() -> Checked {
 fn service_ci_yml_check_job_writes_the_coverage_table_to_the_step_summary() -> Checked {
     ci_workflow()?.step_of("ci-coverage")?;
     let planted = Planted::new("coverage-summary")?;
+    planted.write("app/Cargo.toml", "")?;
     planted.write("app/src/lib.rs", "fn start() {}\n")?;
     planted.stand_in(
         "make",
@@ -148,17 +149,14 @@ fn unit_yml_starts_on_every_pull_request_on_a_push_to_dev_and_by_hand() -> Check
 #[test]
 fn unit_yml_only_reads_the_repo() -> Checked {
     for workflow in all_workflows()? {
-        let rights = at(&workflow.yaml, &["permissions"])
-            .ok_or_else(|| format!("{} sets no permissions", workflow.file))?;
-        assert_eq!(keys_of(rights), ["contents"], "{}", workflow.file);
-        let contents = text_at(rights, &["contents"]);
-        assert_eq!(contents, Some("read"), "{}", workflow.file);
         for (name, job) in workflow.jobs()? {
-            assert!(
-                at(job, &["permissions"]).is_none(),
-                "{}: the job {name} has rights of its own",
-                workflow.file
-            );
+            // The rights of a job take the place of those of its workflow.
+            let what = format!("{}, job {name}", workflow.file);
+            let rights = at(job, &["permissions"])
+                .or(at(&workflow.yaml, &["permissions"]))
+                .ok_or_else(|| format!("{what}: no permissions"))?;
+            assert_eq!(keys_of(rights), ["contents"], "{what}");
+            assert_eq!(text_at(rights, &["contents"]), Some("read"), "{what}");
         }
     }
     Ok(())
@@ -169,9 +167,12 @@ fn unit_yml_only_reads_the_repo() -> Checked {
 fn unit_yml_uses_bash_on_both_machines_and_has_a_time_limit() -> Checked {
     let ci = ci_workflow()?;
     let job = ci.job()?;
-    let shell = ["defaults", "run", "shell"];
-    let shell = text_at(job, &shell).or_else(|| text_at(&ci.yaml, &shell));
-    assert_eq!(shell, Some("bash"), "the shell of the steps");
+    let default = ["defaults", "run", "shell"];
+    let default = text_at(job, &default).or_else(|| text_at(&ci.yaml, &default));
+    for (index, step) in ci.steps()?.iter().enumerate().skip(1) {
+        let shell = text_at(step, &["shell"]).or(default);
+        assert_eq!(shell, Some("bash"), "the shell of step {}", index + 1);
+    }
     let limit = at(job, &["timeout-minutes"]).and_then(YamlOwned::as_integer);
     assert_eq!(limit, Some(20), "timeout-minutes");
     Ok(())
@@ -216,13 +217,7 @@ fn the_scripts_service_ci_calls_forbids_any_and_non_null_assertions() -> Checked
     assert_eq!(level, Some("deny"), "unwrap_used in Cargo.toml");
 
     ci_workflow()?.step_of("lint")?;
-    let makefile = read_repo_text("Makefile")?;
-    let lint = "cargo clippy --workspace --all-targets --locked -- -D warnings";
-    assert!(
-        makefile.lines().any(|line| line.ends_with(lint)),
-        "the Makefile has no line: {lint}"
-    );
-    Ok(())
+    makefile::check_lint("lint-warnings")
 }
 
 // service-template/test/secrets.test.ts

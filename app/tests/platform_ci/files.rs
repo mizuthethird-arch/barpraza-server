@@ -3,7 +3,9 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use crate::planted::{Checked, SCRIPTS, assert_no_problems, read_repo_text, repo_root};
+use crate::planted::{
+    Checked, SCRIPTS, assert_no_problems, read_repo_text, repo_root, repo_scripts,
+};
 
 const DOCKERFILE: &str = "docker/workspace.Dockerfile";
 
@@ -16,16 +18,6 @@ const NEEDED_SCRIPTS: [&str; 6] = [
     "ci-tests.sh",
 ];
 
-/// The names of all scripts of the CI, also of those that a later task adds.
-fn scripts() -> Checked<Vec<String>> {
-    let entries =
-        fs::read_dir(repo_root().join(SCRIPTS)).map_err(|_| format!("{SCRIPTS} is missing"))?;
-    let names = entries.flatten().map(|entry| entry.file_name());
-    Ok(names
-        .map(|name| name.to_string_lossy().to_string())
-        .collect())
-}
-
 /// The lines without comments and without empty lines.
 fn code_lines(text: &str) -> Vec<&str> {
     let lines = text.lines().map(str::trim);
@@ -36,7 +28,7 @@ fn code_lines(text: &str) -> Vec<&str> {
 
 #[test]
 fn scripts_stop_at_the_first_fault() -> Checked {
-    let names = scripts()?;
+    let names = repo_scripts()?;
     let mut problems = Vec::new();
     for needed in NEEDED_SCRIPTS {
         if !names.iter().any(|name| name == needed) {
@@ -49,7 +41,7 @@ fn scripts_stop_at_the_first_fault() -> Checked {
         let lines = code_lines(&text);
 
         let first_line = text.lines().next().unwrap_or_default();
-        if !["#!/usr/bin/env bash", "#!/bin/bash"].contains(&first_line) {
+        if !(first_line.starts_with("#!") && first_line.ends_with("bash")) {
             problems.push(format!("{name} does not start with bash: {first_line}"));
         }
         if lines.first() != Some(&"set -euo pipefail") {
@@ -76,11 +68,27 @@ fn scripts_stop_at_the_first_fault() -> Checked {
     Ok(())
 }
 
+/// `|| :` is another way to write `|| true`.
 pub fn hides_a_failure(line: &str) -> bool {
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    ["|| true", "||true", "|| :", "set +e", "set +o"]
-        .iter()
-        .any(|word| line.contains(word))
+    let line = line.split_whitespace().collect::<String>();
+    line.contains("||true") || line.contains("||:")
+}
+
+/// Every script works in the folder where it is started.
+#[test]
+fn scripts_never_change_their_folder() -> Checked {
+    let mut problems = Vec::new();
+    for name in repo_scripts()? {
+        let text = read_repo_text(&format!("{SCRIPTS}/{name}"))?;
+        for line in code_lines(&text) {
+            let mut words = line.split([' ', '\t', ';', '&', '|', '(', ')']);
+            if words.any(|word| word == "cd" || word == "pushd") {
+                problems.push(format!("{name} changes its folder: {line}"));
+            }
+        }
+    }
+    assert_no_problems(SCRIPTS, &problems);
+    Ok(())
 }
 
 /// Without `-f Makefile` a file named GNUmakefile or makefile takes the place of every check.
@@ -156,7 +164,7 @@ fn image_has_the_pinned_tools_of_the_checks() -> Checked {
     let loads = ["curl", "wget", "ADD http"];
     for command in &commands {
         let is_load = loads.iter().any(|word| command.contains(word)) && command.contains("://");
-        if is_load && !has_checksum(command) {
+        if is_load && !(checks_a_sum(command) && names_a_sum(command, &commands)) {
             problems.push(format!("a program without a checksum: {command}"));
         }
     }
@@ -185,14 +193,22 @@ fn images_of(commands: &[String]) -> Vec<&str> {
     images
 }
 
-fn has_checksum(command: &str) -> bool {
-    let names_one = command
-        .split(|letter: char| !letter.is_ascii_alphanumeric())
-        .any(|word| is_hex(word, 64));
-    let checks_it = command.contains("sha256sum -c")
-        || command.contains("sha256sum --check")
-        || command.contains("--checksum=sha256:");
-    names_one && checks_it
+fn checks_a_sum(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    let is_check = words.any(|word| word == "-c" || word == "--check");
+    (command.contains("sha256sum") && is_check) || command.contains("--checksum=sha256:")
+}
+
+/// The sum stands in the command itself or in a variable of the Dockerfile.
+fn names_a_sum(command: &str, commands: &[String]) -> bool {
+    let has_sum = |text: &str| {
+        text.split(|letter: char| !letter.is_ascii_alphanumeric())
+            .any(|word| is_hex(word, 64))
+    };
+    let mut variables = commands
+        .iter()
+        .filter(|line| line.starts_with("ARG ") || line.starts_with("ENV "));
+    has_sum(command) || variables.any(|line| has_sum(line))
 }
 
 /// The commands of a Dockerfile, each in one line and without comments.

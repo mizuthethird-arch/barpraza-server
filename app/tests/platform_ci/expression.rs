@@ -27,6 +27,8 @@ impl Event {
             "github.head_ref" => String::new(),
             "github.run_id" => self.run_id.to_string(),
             "github.workflow" => "ci".to_string(),
+            "github.repository" => "owner/planted".to_string(),
+            "github.sha" => "HEAD".to_string(),
             _ => return Err(format!("this test does not know {name}")),
         };
         Ok(value)

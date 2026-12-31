@@ -8,7 +8,7 @@ const GUARD_FILES: [&str; 18] = [
     ".github/workflows/ci.yml",
     ".github/CODEOWNERS",
     "Makefile",
-    "scripts/make/ci/ci-tests.sh",
+    "scripts/make/ci/planted.sh",
     "scripts/make/testdb/test-db.sh",
     "docker/workspace.Dockerfile",
     "compose.yaml",

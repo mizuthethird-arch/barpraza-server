@@ -12,17 +12,22 @@ echo "${0##*/} $*" >> "$CALLS_FILE"
 exit "$EXIT_CODE"
 "#;
 
+const LINT: &str = "cargo clippy --workspace --all-targets --locked -- -D warnings";
+
+/// The words that write a row to the summary from inside the image.
+const WITH_SUMMARY: [&str; 4] = ["ci-unit", "ci-integration", "ci-smoke", "ci-e2e"];
+
 /// The words that run a command in the workspace image.
-const IN_THE_IMAGE: [(&str, &str); 6] = [
+const IN_THE_IMAGE: [(&str, &str); 9] = [
     ("ci-format", "cargo fmt --check"),
     ("ci-leaks", "scripts/make/ci/ci-leaks.sh"),
     ("ci-audit", "scripts/make/ci/ci-audit.sh"),
-    (
-        "lint",
-        "cargo clippy --workspace --all-targets --locked -- -D warnings",
-    ),
+    ("lint", LINT),
     ("build", "cargo build --workspace --locked"),
-    ("ci-tests", "scripts/make/ci/ci-tests.sh"),
+    ("ci-unit", "scripts/make/ci/ci-tests.sh unit"),
+    ("ci-integration", "scripts/make/ci/ci-tests.sh integration"),
+    ("ci-smoke", "scripts/make/ci/ci-tests.sh smoke"),
+    ("ci-e2e", "scripts/make/ci/ci-tests.sh e2e"),
 ];
 
 /// The words that run on the machine itself.
@@ -92,6 +97,13 @@ fn check_words(planted: &Planted) -> Checked {
     Ok(())
 }
 
+/// clippy is told that a warning is an error.
+pub fn check_lint(name: &str) -> Checked {
+    let calls = calls_of(&repository(name)?, &["lint"])?;
+    assert_eq!(calls, [format!("in the image: {LINT}")], "make lint");
+    Ok(())
+}
+
 #[test]
 fn each_word_calls_its_tool_or_script() -> Checked {
     check_words(&repository("make-words")?)
@@ -144,6 +156,67 @@ fn coverage_is_measured_with_the_locked_packages() -> Checked {
     Ok(())
 }
 
+/// A container knows no variable and no file of the machine that it is not given.
+#[test]
+fn container_of_the_tests_gets_the_summary() -> Checked {
+    let planted = repository("make-summary")?;
+    let summary = planted.new_summary()?;
+    let summary = summary.to_string_lossy();
+    let mut problems = Vec::new();
+    for word in WITH_SUMMARY {
+        planted.forget_calls()?;
+        let variables = [("EXIT_CODE", "0"), ("GITHUB_STEP_SUMMARY", &*summary)];
+        planted.make(&[word], &variables)?;
+        let calls = planted.calls()?;
+        let mut options = calls.iter().filter_map(|call| Some(in_workspace(call)?.0));
+        if !options.any(|options| hands_over(options, &summary)) {
+            problems.push(format!(
+                "make {word} needs --env GITHUB_STEP_SUMMARY and a --volume with its file: {calls:?}"
+            ));
+        }
+    }
+    assert_no_problems("Makefile", &problems);
+    Ok(())
+}
+
+/// True when the path in the variable leads to this file, inside the container too.
+fn hands_over(options: &str, file: &str) -> bool {
+    let variable = values_of(options, "--env", "-e")
+        .into_iter()
+        .find_map(|value| value.strip_prefix("GITHUB_STEP_SUMMARY"));
+    let Some(variable) = variable else {
+        return false;
+    };
+    // `--env NAME` takes the value of the machine, `--env NAME=value` sets another one.
+    let inside = variable.strip_prefix('=').unwrap_or(file);
+
+    values_of(options, "--volume", "-v").iter().any(|volume| {
+        // <path of the machine>:<path of the container>, a file or a folder above it.
+        match volume.split(':').collect::<Vec<_>>()[..] {
+            [from, to] | [from, to, "rw"] => {
+                match (file.strip_prefix(from), inside.strip_prefix(to)) {
+                    (Some(rest), Some(rest_inside)) => rest == rest_inside,
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The values of `--option value`, `--option=value` and `-o value`.
+fn values_of<'a>(options: &'a str, long: &str, short: &str) -> Vec<&'a str> {
+    let words: Vec<&str> = options.split_whitespace().collect();
+    let behind = words
+        .windows(2)
+        .filter(|pair| pair[0] == long || pair[0] == short)
+        .map(|pair| pair[1]);
+    let joined = words
+        .iter()
+        .filter_map(|word| word.strip_prefix(long)?.strip_prefix('='));
+    behind.chain(joined).collect()
+}
+
 /// The user of a GitHub machine is not the one of the image, and target/ belongs to the machine.
 #[test]
 fn container_runs_as_the_user_of_the_machine() -> Checked {
@@ -158,18 +231,13 @@ fn container_runs_as_the_user_of_the_machine() -> Checked {
         calls_of(&planted, &[word])?;
         for call in planted.calls()? {
             let options = in_workspace(&call).map_or("", |(options, _)| options);
-            if user_of(options) != Some(user.as_str()) {
+            let users = values_of(options, "--user", "-u");
+            let is_user = |value: &&str| value.split(':').next() == Some(user.as_str());
+            if !users.first().is_some_and(is_user) {
                 problems.push(format!("make {word} has no --user {user}: {call}"));
             }
         }
     }
     assert_no_problems("Makefile", &problems);
     Ok(())
-}
-
-/// The user of `--user 1001`, `--user=1001` or `--user 1001:1001`.
-fn user_of(options: &str) -> Option<&str> {
-    let mut words = options.split([' ', '=']);
-    words.find(|word| *word == "--user" || *word == "-u")?;
-    words.next()?.split(':').next()
 }

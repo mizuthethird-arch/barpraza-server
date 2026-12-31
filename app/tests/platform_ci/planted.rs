@@ -151,6 +151,15 @@ impl Planted {
         )
     }
 
+    /// Takes a planted answer away again.
+    pub fn forget_answer(&self, key: &str) -> Checked {
+        for end in ["txt", "code"] {
+            let file = self.folder.join("answers").join(format!("{key}.{end}"));
+            fs::remove_file(&file).map_err(|error| cannot("remove", &file, &error))?;
+        }
+        Ok(())
+    }
+
     /// One line for each call of a stand-in.
     pub fn calls(&self) -> Checked<Vec<String>> {
         let text = read_text(&self.calls_file())?;
@@ -168,11 +177,20 @@ impl Planted {
     // Runs
 
     /// Runs a script of the CI by its full path in the planted repository.
-    pub fn run_script(&self, name: &str, variables: &[(&str, &str)]) -> Checked<Run> {
+    /// More words may follow its name, such as `ci-tests.sh unit`.
+    pub fn run_script(&self, script: &str, variables: &[(&str, &str)]) -> Checked<Run> {
+        let (name, words) = script.split_once(' ').unwrap_or((script, ""));
         let path = format!("{SCRIPTS}/{name}");
-        self.write_program(&path, &read_repo_text(&path)?)?;
+        read_repo_text(&path)?;
+        // All of them, because one script may read another one that lies beside it.
+        for name in repo_scripts()? {
+            let path = format!("{SCRIPTS}/{name}");
+            self.write_program(&path, &read_repo_text(&path)?)?;
+        }
         let mut command = self.command(self.root().join(&path));
-        command.envs(variables.iter().copied());
+        command
+            .args(words.split_whitespace())
+            .envs(variables.iter().copied());
         start(command).map_err(|error| format!("{path} does not start: {error}"))
     }
 
@@ -183,8 +201,7 @@ impl Planted {
         name: &str,
         variables: &[(&str, &str)],
     ) -> Checked<(Run, String)> {
-        let file = self.folder.join("summary.md");
-        write_file(&file, SUMMARY_BEFORE.as_bytes())?;
+        let file = self.new_summary()?;
         let path = file.to_string_lossy();
         let mut variables = variables.to_vec();
         variables.push(("GITHUB_STEP_SUMMARY", &path));
@@ -197,6 +214,13 @@ impl Planted {
             ));
         };
         Ok((run, added.to_string()))
+    }
+
+    /// The file that GitHub gives to a step for its summary. It lies outside the repository.
+    pub fn new_summary(&self) -> Checked<PathBuf> {
+        let file = self.folder.join("summary.md");
+        write_file(&file, SUMMARY_BEFORE.as_bytes())?;
+        Ok(file)
     }
 
     /// Runs `make -f Makefile` with these words in the planted repository.
@@ -270,6 +294,16 @@ fn old_path() -> String {
 
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// The names of all scripts of the CI, also of those that a later task adds.
+pub fn repo_scripts() -> Checked<Vec<String>> {
+    let entries =
+        fs::read_dir(repo_root().join(SCRIPTS)).map_err(|_| format!("{SCRIPTS} is missing"))?;
+    let names = entries.flatten().map(|entry| entry.file_name());
+    Ok(names
+        .map(|name| name.to_string_lossy().to_string())
+        .collect())
 }
 
 fn temp_folder() -> PathBuf {
