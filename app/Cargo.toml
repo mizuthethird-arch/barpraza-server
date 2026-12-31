@@ -34,7 +34,8 @@ staffing.workspace = true
 venue.workspace = true
 
 [dev-dependencies]
-serde_yaml_ng.workspace = true
+saphyr.workspace = true # reads the workflow and the compose files
+toml.workspace = true # reads .gitleaks.toml and Cargo.toml
 
 [lints]
 workspace = true

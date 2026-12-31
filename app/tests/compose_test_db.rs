@@ -2,7 +2,7 @@
 //! The make test runs in two small copies of the repository. In them `docker` is a script
 //! that only writes down how it was called, so no container starts.
 
-use serde_yaml_ng::Value;
+use saphyr::{LoadableYamlNode, YamlOwned};
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -63,23 +63,21 @@ fn test_database_is_in_memory() {
     let path = repo_root().join(COMPOSE_FILE);
     assert!(path.is_file(), "there is no {COMPOSE_FILE}");
     let compose = read_yaml(&path);
-    let mysql = &compose["services"][SERVICE];
+    let mysql = at(&compose, &["services", SERVICE]);
     let mut problems = Vec::new();
 
-    if compose["name"] != PROJECT {
+    if text_at(&compose, &["name"]) != Some(PROJECT) {
         problems.push(format!("the project name is not {PROJECT}"));
     }
-    let services = compose["services"]
-        .as_mapping()
-        .map_or(0, |list| list.len());
-    if services != 1 || mysql.is_null() {
+    let services = at(&compose, &["services"]).and_then(YamlOwned::as_mapping);
+    if services.map_or(0, |list| list.len()) != 1 || is_empty(mysql) {
         problems.push(format!("{SERVICE} is not the one service"));
     }
-    if mysql["image"] != IMAGE {
+    if text_at(&compose, &["services", SERVICE, "image"]) != Some(IMAGE) {
         problems.push(format!("the image is not {IMAGE}"));
     }
 
-    if !texts(&mysql["tmpfs"])
+    if !texts(get(mysql, "tmpfs"))
         .iter()
         .any(|entry| is_data_in_memory(entry))
     {
@@ -87,7 +85,7 @@ fn test_database_is_in_memory() {
     }
 
     // MySQL reads max_connections and max-connections as the same name.
-    let options: Vec<String> = texts(&mysql["command"])
+    let options: Vec<String> = texts(get(mysql, "command"))
         .iter()
         .flat_map(|part| part.split_whitespace())
         .map(|option| option.replace('_', "-"))
@@ -98,7 +96,7 @@ fn test_database_is_in_memory() {
         }
     }
 
-    let ports = texts(&mysql["ports"]);
+    let ports = texts(get(mysql, "ports"));
     if ports.is_empty() {
         problems.push("no port is published as text".to_string());
     }
@@ -107,7 +105,7 @@ fn test_database_is_in_memory() {
             problems.push(format!("the port {port} is not 127.0.0.1:<port>:3306"));
         }
     }
-    if !mysql["network_mode"].is_null() {
+    if !is_empty(get(mysql, "network_mode")) {
         problems.push("network_mode takes the container out of its own network".to_string());
     }
     assert_no_problems(COMPOSE_FILE, &problems);
@@ -153,9 +151,14 @@ fn worktrees_share_one_test_database() {
 
 #[test]
 fn data_folder_has_no_volume() {
-    let mysql = &read_repo_yaml(COMPOSE_FILE)["services"][SERVICE];
-    assert!(mysql.is_mapping(), "{COMPOSE_FILE} has no {SERVICE}");
-    for volume in mysql["volumes"].as_sequence().into_iter().flatten() {
+    let compose = read_repo_yaml(COMPOSE_FILE);
+    let mysql = at(&compose, &["services", SERVICE]);
+    assert!(
+        mysql.is_some_and(YamlOwned::is_mapping),
+        "{COMPOSE_FILE} has no {SERVICE}"
+    );
+    let volumes = get(mysql, "volumes").and_then(YamlOwned::as_sequence);
+    for volume in volumes.into_iter().flatten() {
         let folder = folder_of(volume);
         assert!(
             !Path::new(folder).starts_with(DATA_FOLDER),
@@ -168,24 +171,24 @@ fn data_folder_has_no_volume() {
 fn workspace_reaches_the_test_database() {
     let compose = read_repo_yaml("compose.yaml");
     let test_compose = read_repo_yaml(COMPOSE_FILE);
-    let workspace = &compose["services"]["workspace"];
-    let mysql = &test_compose["services"][SERVICE];
+    let workspace = at(&compose, &["services", "workspace"]);
+    let mysql = at(&test_compose, &["services", SERVICE]);
 
-    let password = mysql["environment"]["MYSQL_ROOT_PASSWORD"]
-        .as_str()
+    let password = get(get(mysql, "environment"), "MYSQL_ROOT_PASSWORD")
+        .and_then(YamlOwned::as_str)
         .expect("mysql-test has a root password");
     let expected = format!("mysql://root:{password}@{SERVICE}:3306");
-    let url = workspace["environment"]["BP_TEST_MYSQL_URL"].as_str();
+    let url = get(get(workspace, "environment"), "BP_TEST_MYSQL_URL").and_then(YamlOwned::as_str);
     assert_eq!(url, Some(expected.as_str()), "BP_TEST_MYSQL_URL");
 
     for (name, service) in [("workspace", workspace), (SERVICE, mysql)] {
         assert!(
-            texts(&service["networks"]).contains(&"test"),
+            texts(get(service, "networks")).contains(&"test"),
             "{name} is not on the network test"
         );
     }
     for (file, compose) in [("compose.yaml", &compose), (COMPOSE_FILE, &test_compose)] {
-        let network = compose["networks"]["test"]["name"].as_str();
+        let network = text_at(compose, &["networks", "test", "name"]);
         assert_eq!(network, Some(NETWORK), "the network test of {file}");
     }
 }
@@ -201,7 +204,7 @@ fn start_waits_until_mysql_answers() {
 
     // The first start of MySQL has a temporary server, which answers on the socket only.
     let compose = read_repo_yaml(COMPOSE_FILE);
-    let check = texts(&compose["services"][SERVICE]["healthcheck"]["test"]).join(" ");
+    let check = texts(at(&compose, &["services", SERVICE, "healthcheck", "test"])).join(" ");
     assert!(
         check.contains("127.0.0.1"),
         "the health check does not ask 127.0.0.1: {check}"
@@ -265,8 +268,8 @@ fn is_data_in_memory(entry: &str) -> bool {
 }
 
 /// The folder in the container, of `source:/folder`, `/folder` or `target: /folder`.
-fn folder_of(volume: &Value) -> &str {
-    let text = volume.as_str().or(volume["target"].as_str());
+fn folder_of(volume: &YamlOwned) -> &str {
+    let text = volume.as_str().or(text_at(volume, &["target"]));
     let text = text.unwrap_or_else(|| panic!("the volume {volume:?} has no folder"));
     match text.split(':').collect::<Vec<_>>()[..] {
         [_, folder, ..] => folder,
@@ -275,11 +278,11 @@ fn folder_of(volume: &Value) -> &str {
 }
 
 /// Compose takes one text or a list of texts.
-fn texts(value: &Value) -> Vec<&str> {
+fn texts(value: Option<&YamlOwned>) -> Vec<&str> {
     match value {
-        Value::String(text) => vec![text],
-        Value::Sequence(list) => list.iter().filter_map(Value::as_str).collect(),
-        _ => Vec::new(),
+        Some(YamlOwned::Sequence(list)) => list.iter().filter_map(YamlOwned::as_str).collect(),
+        Some(value) => value.as_str().into_iter().collect(),
+        None => Vec::new(),
     }
 }
 
@@ -355,7 +358,7 @@ fn project_of_file(call: &Call) -> Option<String> {
         .or(from_environment)
         .unwrap_or_else(|| "compose.yaml".to_string());
     let compose = read_yaml(&call.folder.join(file));
-    compose["name"].as_str().map(str::to_string)
+    text_at(&compose, &["name"]).map(str::to_string)
 }
 
 /// A folder with the files that make test-db may read, and with a stand-in for docker.
@@ -448,15 +451,38 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn read_repo_yaml(name: &str) -> Value {
+fn read_repo_yaml(name: &str) -> YamlOwned {
     read_yaml(&repo_root().join(name))
 }
 
-fn read_yaml(path: &Path) -> Value {
+fn read_yaml(path: &Path) -> YamlOwned {
     let text = fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("{} cannot be read: {error}", path.display()));
-    serde_yaml_ng::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not valid YAML: {error}", path.display()))
+    let documents = YamlOwned::load_from_str(&text)
+        .unwrap_or_else(|error| panic!("{} is not valid YAML: {error}", path.display()));
+    match <[YamlOwned; 1]>::try_from(documents) {
+        Ok([document]) => document,
+        Err(_) => panic!("{} is not one YAML document", path.display()),
+    }
+}
+
+/// The value behind one key.
+fn get<'a>(value: Option<&'a YamlOwned>, key: &str) -> Option<&'a YamlOwned> {
+    value.and_then(|value| value.as_mapping_get(key))
+}
+
+/// The value behind several keys, one inside the other.
+fn at<'a>(value: &'a YamlOwned, keys: &[&str]) -> Option<&'a YamlOwned> {
+    keys.iter().fold(Some(value), |value, key| get(value, key))
+}
+
+fn text_at<'a>(value: &'a YamlOwned, keys: &[&str]) -> Option<&'a str> {
+    at(value, keys).and_then(YamlOwned::as_str)
+}
+
+/// True when the key is missing or has no value.
+fn is_empty(value: Option<&YamlOwned>) -> bool {
+    value.is_none_or(YamlOwned::is_null)
 }
 
 fn assert_no_problems(subject: &str, problems: &[String]) {
