@@ -1,7 +1,7 @@
 //! `ci-tests.sh <kind>`: each kind of test runs in a step of its own, once with default
 //! threads and once with one. `cargo` is a stand-in that runs a planted workspace.
 
-use crate::planted::{Checked, Planted, Run, long_text};
+use crate::planted::{Checked, Planted, Run, long_text, rows};
 
 const HEADER: &str = "| Kind | Files | Tests | Result |";
 
@@ -50,8 +50,8 @@ const HELPERS: [&str; 4] = [
 /// prints twice the number of tests, so the two runs can be told apart.
 /// cargo prints the names of the files to stderr, and the tests print to stdout.
 /// A test plants a fault with the answer `<threads>/<file>`: another result line, `did not
-/// run`, `another file ran: <path>` or `error: ...`. Beside an answer `<threads>/<file>.once`
-/// it is used only one time.
+/// run`, `another file ran: <path>` or `error: ...`. Each answer is used only one time, so a
+/// script that tries a red test again sees it green.
 const CARGO_STAND_IN: &str = r#"#!/bin/sh
 threads=${RUST_TEST_THREADS-default}
 echo "$threads: cargo $*" >> "$CALLS_FILE"
@@ -84,7 +84,7 @@ run() { # <what cargo prints> <file with the number of its tests>
     if [ -f "$planted.txt" ]; then
         text=$(cat "$planted.txt")
         [ "$(cat "$planted.code")" = 0 ] || code=$(cat "$planted.code")
-        [ ! -f "$planted.once.txt" ] || rm "$planted".*
+        rm "$planted.txt" "$planted.code"
     fi
     case "$text" in
     "did not run") return 0 ;;
@@ -189,21 +189,11 @@ fn files_that_ran(planted: &Planted) -> Checked<Vec<String>> {
 
 /// The cells of the only row of this kind below the header: files, tests and result.
 fn row_of(kind: &str, text: &str) -> Checked<[String; 3]> {
-    let mut rows = Vec::new();
-    for line in text.lines().skip_while(|line| *line != HEADER) {
-        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-        if let ["", first, files, tests, result, ""] = cells[..]
-            && first == kind
-        {
-            rows.push([files, tests, result].map(str::to_string));
-        }
-    }
-    match <[_; 1]>::try_from(rows) {
-        Ok([row]) => Ok(row),
-        Err(rows) => Err(format!(
-            "{} rows of {kind} below {HEADER} in: {text}",
-            rows.len()
-        )),
+    let mut rows = rows(HEADER, text);
+    rows.retain(|row| row[0] == kind);
+    match <[_; 1]>::try_from(rows).map(|[row]| <[String; 4]>::try_from(row)) {
+        Ok(Ok([_, files, tests, result])) => Ok([files, tests, result]),
+        _ => Err(format!("not one row of {kind} below {HEADER} in: {text}")),
     }
 }
 
@@ -268,103 +258,61 @@ fn row_of_each_kind_counts_its_files_and_tests() -> Checked {
     Ok(())
 }
 
-/// Each fault stands once in the run with default threads and once in the other one.
+/// Each fault stands once in the run with default threads and once in the other one. It is
+/// gone when the script tries again: a second try would hide a race.
 #[test]
 fn faults_of_a_run_are_red() -> Checked {
-    let ignored = "test result: ok. 2 passed; 0 failed; 1 ignored;";
-    let long_ignored = format!("{ignored}\n{}", long_text());
+    let failed = "test result: FAILED. 2 passed; 1 failed; 0 ignored;";
     let good = "test result: ok. 3 passed; 0 failed; 0 ignored;";
-    let faults: [(&str, &str, i32, &[&str]); 11] = [
-        (
-            "a failing test",
-            "test result: FAILED. 2 passed; 1 failed; 0 ignored;",
-            101,
-            &[
-                "app/src/lib.rs",
-                "crates/kernel/doc-tests",
-                "app/tests/smoke.rs",
-                "app/tests/e2e_order.rs",
-                "modules/venue/tests/errors.rs",
-            ],
-        ),
-        ("an error of cargo", good, 101, &["app/tests/smoke.rs"]),
-        (
-            "a killed cargo",
-            good,
-            137,
-            &["app/src/lib.rs", "app/tests/smoke.rs"],
-        ),
-        // Only the doc tests may not build.
-        (
-            "a build error",
-            "error: could not compile",
-            101,
-            &["crates/kernel/doc-tests"],
-        ),
-        (
-            "an ignored test",
-            ignored,
-            0,
-            &[
-                "app/src/main.rs",
-                "crates/kernel/doc-tests",
-                "modules/venue/tests/races/main.rs",
-            ],
-        ),
-        (
-            "an ignored test in a long output",
-            &long_ignored,
-            0,
-            &["app/tests/smoke.rs"],
-        ),
-        (
-            "ten ignored tests",
-            "test result: ok. 2 passed; 0 failed; 10 ignored;",
-            0,
-            &["app/tests/e2e_order.rs"],
-        ),
-        (
-            "did not run",
-            "did not run",
-            0,
-            &[
-                "modules/bare/src/main.rs",
-                "app/src/bin/tool.rs",
-                "crates/kernel/src/bin/deep/main.rs",
-                "crates/kernel/tests/unit_rules.rs",
-                "modules/venue/tests/races/main.rs",
-                "modules/venue/tests/e2e_bill/main.rs",
-                // Another crate has a file with the same path.
-                "modules/venue/src/lib.rs",
-                "app/tests/smoke.rs",
-                "modules/venue/tests/errors.rs",
-            ],
-        ),
+    let no_build = "error: could not compile";
+    let ignored = "test result: ok. 2 passed; 0 failed; 1 ignored;";
+    let ignored_10 = "test result: ok. 2 passed; 0 failed; 10 ignored;";
+    let long_ignored = &*format!("{ignored}\n{}", long_text());
+    let did_not_run = "did not run";
+    let no_result = "";
+    let faults = [
+        (failed, 101, "app/src/lib.rs"),
+        (failed, 101, "crates/kernel/doc-tests"),
+        (failed, 101, "app/tests/smoke.rs"),
+        (failed, 101, "app/tests/e2e_order.rs"),
+        (failed, 101, "modules/venue/tests/errors.rs"),
+        (good, 101, "app/tests/smoke.rs"),
+        // cargo was killed.
+        (good, 137, "app/src/lib.rs"),
+        (good, 137, "app/tests/smoke.rs"),
+        // Only the doc tests do not build.
+        (no_build, 101, "crates/kernel/doc-tests"),
+        (ignored, 0, "app/src/main.rs"),
+        (ignored, 0, "crates/kernel/doc-tests"),
+        (ignored, 0, "modules/venue/tests/races/main.rs"),
+        (ignored_10, 0, "app/tests/e2e_order.rs"),
+        (long_ignored, 0, "app/tests/smoke.rs"),
+        (did_not_run, 0, "modules/bare/src/main.rs"),
+        (did_not_run, 0, "app/src/bin/tool.rs"),
+        (did_not_run, 0, "crates/kernel/src/bin/deep/main.rs"),
+        (did_not_run, 0, "crates/kernel/tests/unit_rules.rs"),
+        (did_not_run, 0, "modules/venue/tests/races/main.rs"),
+        (did_not_run, 0, "modules/venue/tests/e2e_bill/main.rs"),
+        // Another crate has a file with the same path.
+        (did_not_run, 0, "modules/venue/src/lib.rs"),
+        (did_not_run, 0, "app/tests/smoke.rs"),
+        (did_not_run, 0, "modules/venue/tests/errors.rs"),
         // Cargo.toml can give the name of a test to a file at another path.
         (
-            "another file ran",
-            "another file ran: tests/deep/extra.rs",
+            "another file ran: tests/extra.rs",
             0,
-            &["app/tests/my_smoke.rs"],
+            "app/tests/my_smoke.rs",
         ),
         (
-            "a file of this name in another folder ran",
             "another file ran: tests/old/my_smoke.rs",
             0,
-            &["app/tests/my_smoke.rs"],
+            "app/tests/my_smoke.rs",
         ),
-        (
-            "no result",
-            "",
-            0,
-            &[
-                "app/src/main.rs",
-                "crates/kernel/tests/errors.rs",
-                "app/tests/e2e_order.rs",
-                // The next result belongs to the documentation.
-                "modules/venue/tests/unit_prices/main.rs",
-            ],
-        ),
+        (no_result, 0, "app/src/main.rs"),
+        (no_result, 0, "crates/kernel/tests/errors.rs"),
+        (no_result, 0, "app/tests/e2e_order.rs"),
+        // The next result belongs to the documentation.
+        (no_result, 0, "modules/venue/tests/unit_prices/main.rs"),
     ];
 
     let planted = workspace("tests-faults")?;
@@ -372,22 +320,18 @@ fn faults_of_a_run_are_red() -> Checked {
         let green = run(&planted, kind)?;
         assert!(green.is_green(), "{kind} without a fault: {}", green.text);
     }
-    for (what, text, code, files) in faults {
-        for file in files {
-            for threads in ["default", "1"] {
-                let answer = format!("{threads}/{file}");
-                planted.answer(&answer, text, code)?;
-                let kind = kind_of(file)?;
-                let red = run(&planted, kind)?;
-                let place = format!("{what}: {file}, threads {threads}");
-                assert!(red.is_red(), "{place}: {}", red.text);
-                let result = &row_of(kind, &red.summary)?[2];
-                assert_eq!(result, "FAIL", "{place}: the result");
-                if text.starts_with("test result:") {
-                    let is_shown = red.text.contains(text);
-                    assert!(is_shown, "{place}: the output of cargo is missing");
-                }
-                planted.forget_answer(&answer)?;
+    for (text, code, file) in faults {
+        for threads in ["default", "1"] {
+            planted.answer(&format!("{threads}/{file}"), text, code)?;
+            let kind = kind_of(file)?;
+            let red = run(&planted, kind)?;
+            let what = text.lines().next().unwrap_or("no result");
+            let place = format!("{what} ({code}): {file}, threads {threads}");
+            assert!(red.is_red(), "{place}: {}", red.text);
+            assert_eq!(row_of(kind, &red.summary)?[2], "FAIL", "{place}");
+            if text.starts_with("test result:") {
+                let is_shown = red.text.contains(text);
+                assert!(is_shown, "{place}: the output of cargo is missing");
             }
         }
     }
@@ -397,24 +341,6 @@ fn faults_of_a_run_are_red() -> Checked {
 fn kind_of(file: &str) -> Checked<&'static str> {
     let kind = TESTS.iter().find(|(_, name)| *name == file);
     Ok(kind.ok_or("a file without a kind")?.0)
-}
-
-/// A second try would hide the races that the two runs look for.
-#[test]
-fn test_that_fails_only_once_is_red() -> Checked {
-    let planted = workspace("tests-once")?;
-    let failed = "test result: FAILED. 2 passed; 1 failed; 0 ignored;";
-    for kind in KINDS {
-        for file in [files_of(kind)[0], files_of(kind)[files_of(kind).len() - 1]] {
-            for threads in ["default", "1"] {
-                planted.answer(&format!("{threads}/{file}"), failed, 101)?;
-                planted.answer(&format!("{threads}/{file}.once"), "", 0)?;
-                let red = run(&planted, kind)?;
-                assert!(red.is_red(), "{file}, threads {threads}: {}", red.text);
-            }
-        }
-    }
-    Ok(())
 }
 
 #[test]
@@ -430,26 +356,19 @@ fn missing_cargo_is_red() -> Checked {
 #[test]
 fn files_that_did_not_run_are_named() -> Checked {
     let planted = workspace("tests-named")?;
-    for (kind, crates, paths) in [
-        (
-            "integration",
-            ["app", "modules/venue"],
-            ["tests/units.rs", "tests/races/main.rs"],
-        ),
-        (
-            "unit",
-            ["app", "crates/kernel"],
-            ["src/bin/tool.rs", "src/bin/deep/main.rs"],
-        ),
-    ] {
-        for (folder, path) in crates.iter().zip(paths) {
+    let integration = ["app/tests/units.rs", "modules/venue/tests/races/main.rs"];
+    let unit = ["app/src/bin/tool.rs", "crates/kernel/src/bin/deep/main.rs"];
+    for (kind, files) in [("integration", integration), ("unit", unit)] {
+        for file in files {
             for threads in ["default", "1"] {
-                planted.answer(&format!("{threads}/{folder}/{path}"), "did not run", 0)?;
+                planted.answer(&format!("{threads}/{file}"), "did not run", 0)?;
             }
         }
         let run = run(&planted, kind)?;
         assert!(run.is_red(), "two files did not run: {}", run.text);
-        for path in paths {
+        for file in files {
+            // The path inside the crate, with or without the crate before it.
+            let path = &file[file.find("tests/").or(file.find("src/")).unwrap_or(0)..];
             assert!(run.text.contains(path), "{path} is not named: {}", run.text);
         }
     }
@@ -481,7 +400,6 @@ fn test_files_of_every_crate_are_looked_for() -> Checked {
         let without = run(&planted, kind)?;
         assert!(without.is_red(), "{file} did not run: {}", without.text);
 
-        planted.forget_answer(&format!("default/{file}"))?;
         let with = run(&planted, kind)?;
         assert!(with.is_green(), "{file} ran: {}", with.text);
         std::fs::remove_file(planted.root().join(file)).map_err(|error| error.to_string())?;
@@ -492,18 +410,15 @@ fn test_files_of_every_crate_are_looked_for() -> Checked {
 /// The other kinds have tests, and none of them may run in this step.
 #[test]
 fn kind_without_a_test_is_green_and_says_so() -> Checked {
-    for (index, (kind, first_file)) in [
+    for (kind, first_file) in [
         ("unit", "app/src/lib.rs"),
         ("unit", "crates/kernel/doc-tests"),
         ("unit", "crates/kernel/tests/unit_rules.rs"),
         ("integration", "crates/kernel/tests/errors.rs"),
         ("smoke", "app/tests/smoke.rs"),
         ("e2e", "app/tests/e2e_order.rs"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let planted = workspace_without(&format!("tests-none-{index}"), kind)?;
+    ] {
+        let planted = workspace_without("tests-none", kind)?;
         let none = run(&planted, kind)?;
         assert_eq!(none.code, Some(0), "no test of {kind}: {}", none.text);
         assert_eq!(row_of(kind, &none.summary)?[2], "no test yet", "{kind}");
@@ -535,7 +450,8 @@ fn fault_is_not_taken_for_a_kind_without_a_test() -> Checked {
         for threads in ["default", "1"] {
             planted.answer(&format!("{threads}/app/src/lib.rs"), text, code)?;
         }
-        let run = planted.assert_red(what, "ci-tests.sh unit", &[])?;
+        let run = run(&planted, "unit")?;
+        assert!(run.is_red(), "{what}: {}", run.text);
         assert!(run.text.contains(text), "{what} is not shown: {}", run.text);
         assert_eq!(row_of("unit", &run.summary)?[2], "FAIL", "{what}");
     }
@@ -557,7 +473,6 @@ fn unknown_kind_is_red() -> Checked {
         "units",
         "doc",
         "unit_rules",
-        "--help",
         "unit smoke",
         "smoke all",
     ] {

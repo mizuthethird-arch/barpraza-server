@@ -20,66 +20,60 @@ use files::{hides_a_failure, is_hex};
 use planted::{Checked, Planted, assert_no_problems, read_repo_text};
 use yaml::{Workflow, all_words, all_workflows, at, ci_workflow, keys_of, text_at};
 
-/// The branches of one start of the workflow, such as `push`. It has no other limit.
-fn branches<'a>(workflow: &'a Workflow, start: &str) -> Checked<Vec<&'a str>> {
-    let start = at(&workflow.yaml, &["on", start])
-        .ok_or_else(|| format!("{} does not start on {start}", workflow.file))?;
-    assert_eq!(keys_of(start), ["branches"], "the limits of {start:?}");
-    let list = at(start, &["branches"]).and_then(YamlOwned::as_sequence);
-    let mut names: Vec<&str> = list
-        .into_iter()
-        .flatten()
-        .filter_map(YamlOwned::as_str)
-        .collect();
-    names.sort();
-    Ok(names)
+/// The workflow starts on each pull request and each push to dev and main, without a filter.
+#[track_caller]
+fn assert_starts_on_dev_and_main(workflow: &Workflow) {
+    for start in ["pull_request", "push"] {
+        let limits = at(&workflow.yaml, &["on", start]);
+        assert_eq!(limits.map(keys_of), Some(vec!["branches"]), "{start}");
+        let list = limits.and_then(|limits| at(limits, &["branches"])?.as_sequence());
+        let list = list.into_iter().flatten();
+        let mut names: Vec<&str> = list.filter_map(YamlOwned::as_str).collect();
+        names.sort();
+        assert_eq!(names, ["dev", "main"], "the branches of {start}");
+    }
 }
 
-fn reads_the_whole_history(workflow: &Workflow) -> Checked<bool> {
-    let first = workflow.steps()?.first();
-    let depth = first.and_then(|step| at(step, &["with", "fetch-depth"]));
-    Ok(depth.and_then(YamlOwned::as_integer) == Some(0))
+fn check_leaks_step() -> Checked {
+    let ci = ci_workflow()?;
+    assert_starts_on_dev_and_main(&ci);
+    ci.step_of("ci-leaks")?;
+    let depth = at(&ci.steps()?[0], &["with", "fetch-depth"]);
+    let depth = depth.and_then(YamlOwned::as_integer);
+    assert_eq!(depth, Some(0), "fetch-depth 0 is the whole history");
+    Ok(())
+}
+
+/// The settings of gitleaks hold the default rules and nothing else.
+fn check_default_rules() -> Checked {
+    let config: toml::Table = read_repo_text(".gitleaks.toml")?
+        .parse()
+        .map_err(|error| format!(".gitleaks.toml is not valid TOML: {error}"))?;
+    let only_default = toml::toml! {
+        [extend]
+        useDefault = true
+    };
+    assert_eq!(config, only_default, ".gitleaks.toml");
+    Ok(())
 }
 
 // platform/test/repo-safety.test.ts
 
 #[test]
 fn secret_safety_rules_runs_gitleaks_on_every_pull_request_and_push_to_dev_and_main() -> Checked {
-    let ci = ci_workflow()?;
-    for start in ["pull_request", "push"] {
-        assert_eq!(branches(&ci, start)?, ["dev", "main"], "{start}");
-    }
-    ci.step_of("ci-leaks")?;
-    assert!(reads_the_whole_history(&ci)?, "fetch-depth is not 0");
-    Ok(())
+    check_leaks_step()
 }
 
 #[test]
 fn secret_safety_rules_has_a_gitleaks_config_that_keeps_the_default_rules() -> Checked {
-    let config = gitleaks_config()?;
-    let default = config
-        .get("extend")
-        .and_then(|extend| extend.get("useDefault"))
-        .and_then(toml::Value::as_bool);
-    assert_eq!(default, Some(true), "useDefault of [extend]");
-    Ok(())
+    check_default_rules()
 }
 
 /// Adapted: no path has an exception, so the file holds nothing but the default rules.
 #[test]
 fn secret_safety_rules_allowlists_only_the_dev_password_hashes_in_rabbitmq_definitions_json()
 -> Checked {
-    let only_default: toml::Table = "[extend]\nuseDefault = true"
-        .parse()
-        .map_err(|error| format!("{error}"))?;
-    assert_eq!(gitleaks_config()?, only_default);
-    Ok(())
-}
-
-fn gitleaks_config() -> Checked<toml::Table> {
-    read_repo_text(".gitleaks.toml")?
-        .parse()
-        .map_err(|error| format!(".gitleaks.toml is not valid TOML: {error}"))
+    check_default_rules()
 }
 
 // platform/test/service-ci-workflow.test.ts
@@ -88,16 +82,13 @@ fn gitleaks_config() -> Checked<toml::Table> {
 fn service_ci_yml_check_job_never_keeps_the_checkout_credentials() -> Checked {
     let mut checkouts = 0;
     for workflow in all_workflows()? {
-        for (name, job) in workflow.jobs()? {
-            let steps = at(job, &["steps"]).and_then(YamlOwned::as_sequence);
-            for step in steps.into_iter().flatten() {
-                let action = text_at(step, &["uses"]).unwrap_or_default();
-                if action.starts_with("actions/checkout@") {
-                    checkouts += 1;
-                    let keeps = at(step, &["with", "persist-credentials"]);
-                    let keeps = keeps.and_then(YamlOwned::as_bool);
-                    assert_eq!(keeps, Some(false), "{}, job {name}", workflow.file);
-                }
+        for step in workflow.steps_and_jobs()? {
+            let action = text_at(step, &["uses"]).unwrap_or_default();
+            if action.starts_with("actions/checkout@") {
+                checkouts += 1;
+                let keeps = at(step, &["with", "persist-credentials"]);
+                let keeps = keeps.and_then(YamlOwned::as_bool);
+                assert_eq!(keeps, Some(false), "persist-credentials: {}", workflow.file);
             }
         }
     }
@@ -202,8 +193,7 @@ fn unit_yml_never_ignores_a_failure() -> Checked {
 #[test]
 fn ci_yml_runs_on_pull_requests_on_pushes_to_dev_and_main_and_by_hand() -> Checked {
     let ci = ci_workflow()?;
-    assert_eq!(branches(&ci, "pull_request")?, ["dev", "main"]);
-    assert_eq!(branches(&ci, "push")?, ["dev", "main"]);
+    assert_starts_on_dev_and_main(&ci);
     let by_hand = at(&ci.yaml, &["on", "workflow_dispatch"]);
     assert!(by_hand.is_some(), "no start by hand");
     Ok(())
@@ -241,10 +231,7 @@ fn secret_safety_git_ignores() -> Checked {
 
 #[test]
 fn secret_safety_runs_gitleaks_on_every_pull_request() -> Checked {
-    let ci = ci_workflow()?;
-    assert_eq!(branches(&ci, "pull_request")?, ["dev", "main"]);
-    ci.step_of("ci-leaks")?;
-    assert!(reads_the_whole_history(&ci)?, "fetch-depth is not 0");
+    check_leaks_step()?;
     leaks::check_call("leaks-every-pull-request")
 }
 
@@ -255,7 +242,9 @@ fn actions_are_pinned_by_commit() -> Checked {
     let mut problems = Vec::new();
     let mut count = 0;
     for workflow in all_workflows()? {
-        let actions = workflow.actions()?;
+        let steps = workflow.steps_and_jobs()?;
+        let actions = steps.iter().filter_map(|step| text_at(step, &["uses"]));
+        let actions: Vec<&str> = actions.collect();
         for action in &actions {
             count += 1;
             let commit = action.rsplit_once('@').map_or("", |(_, commit)| commit);

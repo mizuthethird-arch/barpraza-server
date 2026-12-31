@@ -1,11 +1,9 @@
 //! `ci-leaks.sh`: the real gitleaks reads the whole history of planted repositories.
 //! A key never stands whole in this file: the leak scan reads this repository too.
 
-use std::sync::OnceLock;
-
 use crate::makefile::sorted_words;
 use crate::planted::{
-    ANSWERS, Checked, GOOD_ADDRESS, Planted, assert_no_orders, long_text, need_tool, read_repo_text,
+    ANSWERS, Checked, GOOD_ADDRESS, Planted, assert_no_orders, long_text, read_repo_text,
 };
 
 const SCRIPT: &str = "ci-leaks.sh";
@@ -26,28 +24,11 @@ exec git "$@"
 
 /// Looks like the token of an account and opens nothing.
 fn planted_key() -> String {
-    [
-        "gh",
-        "p_",
-        "R7kQ2mXw9L",
-        "tZ4vBn8HcJ",
-        "5sYd3FgA6p",
-        "UeK1rT",
-    ]
-    .concat()
-}
-
-/// Asks once for all tests, because each start of gitleaks takes a moment.
-fn need_gitleaks() -> Checked {
-    static ANSWER: OnceLock<Checked> = OnceLock::new();
-    ANSWER
-        .get_or_init(|| need_tool("gitleaks", "version"))
-        .clone()
+    ["gh", "p_R7kQ2mXw9LtZ4vBn8HcJ5sYd3FgA6pUeK1rT"].concat()
 }
 
 /// A repository with the settings of this one and one good commit.
 fn repository(name: &str) -> Checked<Planted> {
-    need_gitleaks()?;
     let planted = Planted::with_git(name)?;
     planted.copy(CONFIG)?;
     planted.copy(IGNORED)?;
@@ -107,15 +88,12 @@ fn leaked_key_is_found() -> Checked {
     let allowed = format!("{} # gitleaks:allow\n", planted_key());
     // For git a file with a zero byte is a binary file.
     let binary = format!("\0\u{1}\n{}\n\0", planted_key());
-    for (number, (what, file, text)) in [
+    for (what, file, text) in [
         ("a line that allows its key", "notes.txt", allowed),
         ("a binary file", "picture.dat", binary),
         ("a name that is an order", "n\n::error::x", planted_key()),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let planted = repository(&format!("leaks-found-{number}"))?;
+    ] {
+        let planted = repository("leaks-found")?;
         planted.write(file, text)?;
         planted.commit("A commit with a key")?;
         planted.git(&["rm", "--quiet", file])?;

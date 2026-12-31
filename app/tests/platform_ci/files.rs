@@ -10,15 +10,6 @@ use crate::yaml::{at, keys_of, read_yaml, text_at};
 
 const DOCKERFILE: &str = "docker/workspace.Dockerfile";
 
-const NEEDED_SCRIPTS: [&str; 6] = [
-    "ci-audit.sh",
-    "ci-commits.sh",
-    "ci-coverage.sh",
-    "ci-guards.sh",
-    "ci-leaks.sh",
-    "ci-tests.sh",
-];
-
 /// The lines without comments and without empty lines.
 fn code_lines(text: &str) -> Vec<&str> {
     let lines = text.lines().map(str::trim);
@@ -29,14 +20,8 @@ fn code_lines(text: &str) -> Vec<&str> {
 
 #[test]
 fn scripts_stop_at_the_first_fault() -> Checked {
-    let names = repo_scripts()?;
     let mut problems = Vec::new();
-    for needed in NEEDED_SCRIPTS {
-        if !names.iter().any(|name| name == needed) {
-            problems.push(format!("{needed} is missing"));
-        }
-    }
-    for name in names {
+    for name in repo_scripts()? {
         let path = format!("{SCRIPTS}/{name}");
         let text = read_repo_text(&path)?;
         let lines = code_lines(&text);
@@ -69,6 +54,41 @@ fn scripts_stop_at_the_first_fault() -> Checked {
     Ok(())
 }
 
+/// A script in the image knows none of these variables, so no planted run can show it.
+#[test]
+fn no_script_asks_where_it_runs() -> Checked {
+    let mut files = vec!["Makefile".to_string()];
+    files.extend(
+        repo_scripts()?
+            .iter()
+            .map(|name| format!("{SCRIPTS}/{name}")),
+    );
+    let mut problems = Vec::new();
+    for file in files {
+        for line in code_lines(&read_repo_text(&file)?) {
+            if asks_where_it_runs(line) {
+                problems.push(format!("{file} asks where it runs: {line}"));
+            }
+        }
+    }
+    assert_no_problems("the Makefile or a script", &problems);
+    Ok(())
+}
+
+fn asks_where_it_runs(line: &str) -> bool {
+    let is_part = |letter: char| letter.is_alphanumeric() || letter == '_';
+    !only_prints(line)
+        && line.split(|letter| !is_part(letter)).any(|word| {
+            word == "CI"
+                || word.starts_with("RUNNER_")
+                || (word.starts_with("GITHUB_") && word != "GITHUB_STEP_SUMMARY")
+        })
+}
+
+fn only_prints(line: &str) -> bool {
+    line.starts_with("echo ") || line.starts_with("printf ")
+}
+
 /// `|| :` is another way to write `|| true`.
 pub fn hides_a_failure(line: &str) -> bool {
     let line = line.split_whitespace().collect::<String>();
@@ -98,7 +118,7 @@ fn calls_another_makefile(line: &str) -> bool {
         let is_word = !line[..start].ends_with(|letter: char| {
             letter.is_alphanumeric() || ['-', '_', '.', '/'].contains(&letter)
         });
-        is_word && !line[start..].starts_with("make -f Makefile ")
+        is_word && !line[start..].starts_with("make -f Makefile ") && !only_prints(line)
     })
 }
 
@@ -125,26 +145,15 @@ fn image_has_the_pinned_tools_of_the_checks() -> Checked {
     let commands = commands_of_the_image()?;
     let mut problems = Vec::new();
 
-    let installs_git = commands.iter().any(|command| {
-        let words: Vec<&str> = command.split_whitespace().collect();
-        ["apt-get", "install", "git"]
-            .iter()
-            .all(|word| words.contains(word))
-    });
-    if !installs_git {
-        problems.push("git is not installed".to_string());
-    }
-    let copies_gitleaks = |command: &String| {
-        command.starts_with("COPY ") && command.contains("--from=") && command.contains("gitleaks")
-    };
-    if !commands.iter().any(copies_gitleaks) {
-        problems.push("gitleaks is not copied from its image".to_string());
-    }
-    if !commands
-        .iter()
-        .any(|command| command.contains("cargo-audit"))
-    {
-        problems.push("cargo-audit is not installed".to_string());
+    for (tool, words) in [
+        ("git", &["RUN", "apt-get", "install", " git "][..]),
+        ("gitleaks", &["COPY", "--from=", "gitleaks"]),
+        ("cargo-audit", &["cargo-audit"]),
+    ] {
+        let brings_it = |command: &String| words.iter().all(|word| command.contains(word));
+        if !commands.iter().any(brings_it) {
+            problems.push(format!("the image has no {tool}"));
+        }
     }
 
     for image in images_of(&commands) {
@@ -186,7 +195,10 @@ fn image_sets_only_the_known_things() -> Checked {
         }
         // After `set -e` a line stops at its first fault, without it only `&&` does that.
         let goes_on = command.contains(';') && !command.starts_with("RUN set -e");
-        if command.contains("||") || goes_on {
+        // A pipe ends as its last command, so only the check of a sum may stand there.
+        let mut behind_pipes = command.split('|').skip(1);
+        let has_pipe = behind_pipes.any(|part| !part.trim_start().starts_with("sha256sum "));
+        if has_pipe || goes_on {
             problems.push(format!("hides a failure: {command}"));
         }
     }

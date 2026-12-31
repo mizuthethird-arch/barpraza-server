@@ -3,9 +3,7 @@
 use saphyr::YamlOwned;
 
 use crate::planted::{Checked, assert_no_problems};
-use crate::yaml::{
-    Workflow, all_behind, all_words, all_workflows, at, ci_workflow, commands_of, keys_of, text_at,
-};
+use crate::yaml::{all_behind, all_words, all_workflows, at, ci_workflow, keys_of, text_at};
 
 /// The words of make in the order of the steps, each with the name of its step.
 const STEPS: [(&str, &str); 15] = [
@@ -41,11 +39,6 @@ const STOPS_THE_OLDER_RUN: &str = "${{ github.event_name == 'pull_request' }}";
 const END: &str = "${{ github.event_name == 'pull_request' && 'HEAD^2' || 'HEAD' }}";
 
 const AFTER_A_FAULT: &str = "${{ !cancelled() }}";
-
-/// All commands of the job ci.
-fn commands(workflow: &Workflow) -> Checked<Vec<&str>> {
-    Ok(workflow.steps()?.iter().flat_map(commands_of).collect())
-}
 
 #[test]
 fn one_workflow_has_one_job_named_ci() -> Checked {
@@ -123,48 +116,17 @@ fn new_push_stops_only_the_older_run_of_its_pull_request() -> Checked {
 #[test]
 fn steps_stand_in_their_order_with_their_names() -> Checked {
     let ci = ci_workflow()?;
+    // The whole command: without -f another file could take the place of the Makefile, and
+    // there is no room for a text of others or for `|| true`.
+    let expected = STEPS.map(|(name, word)| (name, format!("make -f Makefile {word}")));
     let mut steps = Vec::new();
     for (index, step) in ci.steps()?.iter().enumerate().skip(1) {
         let name = text_at(step, &["name"])
             .ok_or_else(|| format!("step {} of ci.yml has no name", index + 1))?;
-        let run = text_at(step, &["run"]).unwrap_or_default().trim();
-        steps.push((name, run.strip_prefix("make -f Makefile ").unwrap_or(run)));
+        let run = text_at(step, &["run"]).unwrap_or_default();
+        steps.push((name, run.trim().to_string()));
     }
-    assert_eq!(steps, STEPS, "the names and the words of make");
-    Ok(())
-}
-
-/// Two words in one step look like one check, and the second one does not run after a fault.
-#[test]
-fn every_word_of_make_has_a_step_of_its_own() -> Checked {
-    let ci = ci_workflow()?;
-    let mut problems = Vec::new();
-    for (index, step) in ci.steps()?.iter().enumerate().skip(1) {
-        let commands = commands_of(step);
-        if commands.len() != 1 {
-            problems.push(format!("step {} runs {commands:?}", index + 1));
-        }
-    }
-    assert_no_problems(&ci.file, &problems);
-    Ok(())
-}
-
-/// No text of others and no `|| true` can stand in a line that is only one word of make.
-#[test]
-fn workflow_calls_only_words_of_make() -> Checked {
-    let ci = ci_workflow()?;
-    let mut problems = Vec::new();
-    for command in commands(&ci)? {
-        let word = command.strip_prefix("make -f Makefile ");
-        let is_plain =
-            |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-';
-        if !word
-            .is_some_and(|word| word.chars().all(is_plain) && word.starts_with(char::is_alphabetic))
-        {
-            problems.push(format!("not `make -f Makefile <word>`: {command}"));
-        }
-    }
-    assert_no_problems(&ci.file, &problems);
+    assert_eq!(steps, expected, "the names and commands of the steps");
     Ok(())
 }
 
@@ -173,21 +135,15 @@ fn workflow_calls_only_words_of_make() -> Checked {
 fn every_step_after_the_checkout_runs_after_a_fault() -> Checked {
     let ci = ci_workflow()?;
     let mut problems = Vec::new();
-    for (index, step) in ci.steps()?.iter().enumerate() {
+    for (index, step) in ci.steps()?.iter().enumerate().skip(1) {
         let condition = text_at(step, &["if"]);
-        // The checkout may not have this key at all, see below.
-        if index > 0 && condition != Some(AFTER_A_FAULT) {
+        if condition != Some(AFTER_A_FAULT) {
             problems.push(format!("step {} has the if {condition:?}", index + 1));
         }
-        for key in keys_of(step) {
-            let allowed: &[&str] = if index == 0 {
-                &["name", "uses", "with"]
-            } else {
-                &["name", "if", "env", "shell", "run"]
-            };
-            if !allowed.contains(&key) {
-                problems.push(format!("step {} has the setting {key}", index + 1));
-            }
+        let mut keys = keys_of(step);
+        keys.retain(|key| !["name", "if", "env", "shell", "run"].contains(key));
+        if !keys.is_empty() {
+            problems.push(format!("step {} has the settings {keys:?}", index + 1));
         }
     }
     assert_no_problems(&ci.file, &problems);
@@ -203,6 +159,9 @@ fn checkout_comes_first_with_the_whole_history() -> Checked {
         action.starts_with("actions/checkout@"),
         "the first step is no checkout: {action:?}"
     );
+    let mut keys = keys_of(first);
+    keys.retain(|key| *key != "name");
+    assert_eq!(keys, ["uses", "with"], "the checkout has another setting");
     let with = at(first, &["with"]).ok_or("the checkout has no settings")?;
     let mut keys = keys_of(with);
     keys.sort();

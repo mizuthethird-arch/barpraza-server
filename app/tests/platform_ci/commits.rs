@@ -506,28 +506,31 @@ fn files_with_similar_names_are_accepted() -> Checked {
 
 // The lines the check looks for
 
+/// Without the `|`, which keeps them out of the history of this repository.
+fn joined<const N: usize>(texts: [&str; N]) -> [String; N] {
+    texts.map(|text| text.replace('|', ""))
+}
+
 fn credit_starts() -> [String; 5] {
-    [
-        ["Co-auth", "ored-by:"],
-        ["Generat", "ed with"],
-        ["Generat", "ed by"],
-        ["Claude-", "Session:"],
-        // The robot sign.
-        ["\u{1f916}", ""],
-    ]
-    .map(|parts| parts.concat())
+    let robot = "\u{1f916}";
+    joined([
+        "Co-auth|ored-by:",
+        "Generat|ed with",
+        "Generat|ed by",
+        "Claude-|Session:",
+        robot,
+    ])
 }
 
 fn skip_words() -> [String; 6] {
-    [
-        ["[skip", " ci]"],
-        ["[ci", " skip]"],
-        ["[no", " ci]"],
-        ["[skip", " actions]"],
-        ["[actions", " skip]"],
-        ["skip-", "checks:"],
-    ]
-    .map(|parts| parts.concat())
+    joined([
+        "[skip| ci]",
+        "[ci| skip]",
+        "[no| ci]",
+        "[skip| actions]",
+        "[actions| skip]",
+        "skip-|checks:",
+    ])
 }
 
 // Checks

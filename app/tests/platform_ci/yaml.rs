@@ -77,32 +77,20 @@ impl Workflow {
         let call = format!("make -f Makefile {word}");
         self.steps()?
             .iter()
-            .find(|step| commands_of(step).contains(&call.as_str()))
+            .find(|step| text_at(step, &["run"]).is_some_and(|run| run.trim() == call))
             .ok_or_else(|| format!("no step of {} runs: {call}", self.file))
     }
 
-    /// The actions that the steps and jobs of this workflow use.
-    pub fn actions(&self) -> Checked<Vec<&str>> {
-        let mut actions = Vec::new();
+    /// The steps of all jobs, and the jobs themselves, because a job can use an action too.
+    pub fn steps_and_jobs(&self) -> Checked<Vec<&YamlOwned>> {
+        let mut found = Vec::new();
         for (_, job) in self.jobs()? {
             let steps = at(job, &["steps"]).and_then(YamlOwned::as_sequence);
-            actions.extend(text_at(job, &["uses"]));
-            actions.extend(
-                steps
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|step| text_at(step, &["uses"])),
-            );
+            found.push(job);
+            found.extend(steps.into_iter().flatten());
         }
-        Ok(actions)
+        Ok(found)
     }
-}
-
-/// The lines of the run of one step.
-pub fn commands_of(step: &YamlOwned) -> Vec<&str> {
-    let run = text_at(step, &["run"]).unwrap_or_default();
-    let lines = run.lines().map(str::trim);
-    lines.filter(|line| !line.is_empty()).collect()
 }
 
 /// The value behind several keys, one inside the other.

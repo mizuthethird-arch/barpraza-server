@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
 /// What a test and its helpers give back. The text says what is missing.
@@ -89,7 +89,9 @@ impl Planted {
     /// The name must be used by one test only, so the folders never meet.
     pub fn new(name: &str) -> Checked<Self> {
         let planted = Self {
-            folder: temp_folder().join(name),
+            folder: Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join("platform-ci")
+                .join(name),
         };
         planted.empty_folder("")?;
         for name in ["repository", "home", "stand-ins", "answers"] {
@@ -213,15 +215,6 @@ impl Planted {
         )
     }
 
-    /// Takes a planted answer away again.
-    pub fn forget_answer(&self, key: &str) -> Checked {
-        for end in ["txt", "code"] {
-            let file = self.folder.join("answers").join(format!("{key}.{end}"));
-            fs::remove_file(&file).map_err(|error| cannot("remove", &file, &error))?;
-        }
-        Ok(())
-    }
-
     /// One line for each call of a stand-in.
     pub fn calls(&self) -> Checked<Vec<String>> {
         let text = read_text(&self.calls_file())?;
@@ -338,25 +331,18 @@ impl Planted {
     #[track_caller]
     pub fn assert_red(&self, what: &str, script: &str, variables: &[(&str, &str)]) -> Checked<Run> {
         let run = self.run_script(script, variables)?;
-        assert!(run.is_red(), "{what} is not red: {}", run.text);
         let without = self.run_script_with(script, variables, false)?;
-        assert!(
-            without.is_red(),
-            "{what} is not red without a summary: {}",
-            without.text
-        );
+        assert!(run.is_red(), "{what} is not red: {}", run.text);
+        assert!(without.is_red(), "without a summary {what} is not red");
         Ok(run)
     }
 
     #[track_caller]
     pub fn assert_red_without(&self, tool: &str, script: &str) -> Checked {
         let path = self.path_without(tool)?;
-        self.assert_red(
-            &format!("{tool} is missing, and {script}"),
-            script,
-            &[("PATH", &path)],
-        )?;
-        Ok(())
+        let what = format!("{script} without {tool}");
+        self.assert_red(&what, script, &[("PATH", &path)])
+            .map(|_| ())
     }
 
     /// Lets each single call of git fail, one after the other. The script has to be green
@@ -366,11 +352,7 @@ impl Planted {
         self.stand_in("git", GIT_THAT_FAILS_ONCE)?;
         self.forget_calls()?;
         let run = self.run_script(script, &[("CI_START", start), ("GIT_FAILS", "0")])?;
-        assert!(
-            run.is_green(),
-            "git works and {script} is red: {}",
-            run.text
-        );
+        assert!(run.is_green(), "git works and it is red: {}", run.text);
         let calls = self.calls()?;
         assert!(!calls.is_empty(), "{script} does not call git");
         for (index, call) in calls.iter().enumerate() {
@@ -402,17 +384,6 @@ impl Planted {
     }
 }
 
-/// Fails when a tool that is used for real is not on this machine.
-pub fn need_tool(name: &str, argument: &str) -> Checked {
-    let mut command = Command::new(name);
-    command.arg(argument);
-    match start(command) {
-        Ok(run) if run.is_green() => Ok(()),
-        Ok(run) => Err(format!("{name} {argument} failed: {}", run.text)),
-        Err(error) => Err(format!("{name} is missing: {error}")),
-    }
-}
-
 fn start(mut command: Command) -> io::Result<Run> {
     command
         .stdin(Stdio::null())
@@ -423,17 +394,12 @@ fn start(mut command: Command) -> io::Result<Run> {
         command.spawn()?
     };
     let output = child.wait_with_output()?;
+    let text = [output.stdout, output.stderr].concat();
     Ok(Run {
         code: output.status.code(),
-        text: text_of(&output),
+        text: String::from_utf8_lossy(&text).to_string(),
         summary: String::new(),
     })
-}
-
-fn text_of(output: &Output) -> String {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    format!("{stdout}{stderr}")
 }
 
 fn old_path() -> String {
@@ -463,14 +429,8 @@ pub fn repo_crates() -> Checked<Vec<String>> {
 pub fn repo_scripts() -> Checked<Vec<String>> {
     let entries =
         fs::read_dir(repo_root().join(SCRIPTS)).map_err(|_| format!("{SCRIPTS} is missing"))?;
-    let names = entries.flatten().map(|entry| entry.file_name());
-    Ok(names
-        .map(|name| name.to_string_lossy().to_string())
-        .collect())
-}
-
-fn temp_folder() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join("platform-ci")
+    let name = |entry: fs::DirEntry| entry.file_name().to_string_lossy().to_string();
+    Ok(entries.flatten().map(name).collect())
 }
 
 /// Reads a file of this repository.
@@ -510,6 +470,20 @@ fn cannot(what: &str, path: &Path, error: &io::Error) -> String {
 /// `printf "$text" | grep -q` fails, because printf cannot write the rest.
 pub fn long_text() -> String {
     "one more line of the output\n".repeat(12_000)
+}
+
+/// The cells of the rows below the header of a table, without the sign of percent and without
+/// backticks. Without a summary the output of a tool may stand between two rows.
+pub fn rows(header: &str, text: &str) -> Vec<Vec<String>> {
+    let cell = |cell: &str| cell.replace(['%', '`'], "").trim().to_string();
+    text.lines()
+        .skip_while(|line| *line != header)
+        .skip(1)
+        .filter_map(|line| line.strip_prefix('|')?.strip_suffix('|'))
+        // The line between the header and the rows has only dashes.
+        .filter(|line| line.contains(char::is_alphanumeric))
+        .map(|line| line.split('|').map(cell).collect())
+        .collect()
 }
 
 /// A line of the output that starts with `::` is an order to GitHub.

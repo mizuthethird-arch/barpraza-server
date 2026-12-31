@@ -94,28 +94,32 @@ fn user_of_the_machine(planted: &Planted) -> Checked<String> {
 
 /// What is wrong with the options of a container. Only four are allowed, because others, such
 /// as --detach and --entrypoint, make every check green.
-fn problems_of(options: &str, user: &str, summary: &str) -> Vec<String> {
+fn problems_of(options: &str, user: &str, summary: &str, needs_summary: bool) -> Vec<String> {
     let mut problems = Vec::new();
     let mut has_user = false;
+    // Where the summary lies in the container, by the variable and by the volumes.
+    let mut in_variable = None;
+    let mut in_volumes = Vec::new();
     for (option, value) in options_of(options) {
-        let is_allowed = match option {
-            "--rm" => value.is_empty(),
-            "--user" | "-u" => {
-                has_user = true;
-                value.split(':').next() == Some(user)
+        match (option, value.split_once('=')) {
+            ("--rm", _) => {}
+            ("--user", _) if value.split(':').next() == Some(user) => has_user = true,
+            // A name alone takes the value of the machine.
+            ("--env", None) if value == "GITHUB_STEP_SUMMARY" => in_variable = Some(summary),
+            ("--env", Some(("GITHUB_STEP_SUMMARY", place))) => in_variable = Some(place),
+            ("--env", _) if value == "HOME=/tmp" => {}
+            ("--volume", _) if path_inside(value, summary).is_some() => {
+                in_volumes.extend(path_inside(value, summary));
             }
-            "--env" | "-e" => {
-                value.split('=').next() == Some("GITHUB_STEP_SUMMARY") || value == "HOME=/tmp"
-            }
-            "--volume" | "-v" => path_inside(value, summary).is_some(),
-            _ => false,
-        };
-        if !is_allowed {
-            problems.push(format!("{option} {value} is not allowed"));
+            _ => problems.push(format!("{option} {value} is not allowed")),
         }
     }
     if !has_user {
         problems.push(format!("--user {user} is missing"));
+    }
+    let has_summary = in_volumes.iter().any(|place| Some(&**place) == in_variable);
+    if needs_summary && !has_summary {
+        problems.push("--env GITHUB_STEP_SUMMARY or a --volume with its file is missing".into());
     }
     problems
 }
@@ -123,27 +127,9 @@ fn problems_of(options: &str, user: &str, summary: &str) -> Vec<String> {
 /// Where the summary lies in the container with `--volume <machine>:<container>`, which names
 /// the file or a folder above it.
 fn path_inside(volume: &str, summary: &str) -> Option<String> {
-    let volume = volume.strip_suffix(":rw").unwrap_or(volume);
     let (from, to) = volume.split_once(':')?;
     let rest = summary.strip_prefix(from)?;
     (!summary.is_empty() && !to.contains(':')).then(|| format!("{to}{rest}"))
-}
-
-/// True when the variable in the container leads to the summary of the machine.
-fn hands_over(options: &str, summary: &str) -> bool {
-    let options = options_of(options);
-    let variable = options.iter().find_map(|(_, value)| {
-        let rest = value.strip_prefix("GITHUB_STEP_SUMMARY")?;
-        // `--env NAME` takes the value of the machine, `--env NAME=value` sets another one.
-        Some(rest.strip_prefix('=').unwrap_or(summary))
-    });
-    let Some(inside) = variable else {
-        return false;
-    };
-    options
-        .iter()
-        .filter(|(option, _)| ["--volume", "-v"].contains(option))
-        .any(|(_, value)| path_inside(value, summary).as_deref() == Some(inside))
 }
 
 /// The calls of one word. A call of docker becomes `in the image: <command>`, or it stays as
@@ -161,11 +147,12 @@ fn calls_of(planted: &Planted, words: &[&str], has_summary: bool) -> Checked<Vec
         String::new()
     };
     let user = user_of_the_machine(planted)?;
+    let needs_summary = has_summary && WITH_SUMMARY.contains(&words[0]);
     let short = |call: &String| {
         let Some((options, command)) = in_workspace(call) else {
             return call.trim().to_string();
         };
-        let problems = problems_of(options, &user, &summary);
+        let problems = problems_of(options, &user, &summary, needs_summary);
         if problems.is_empty() {
             format!("in the image: {}", command.trim())
         } else {
@@ -315,24 +302,7 @@ pub fn sorted_words(call: &str) -> Vec<&str> {
 /// A container knows no variable and no file of the machine that it is not given.
 #[test]
 fn container_of_the_tests_gets_the_summary() -> Checked {
-    let planted = repository("make-summary")?;
-    let summary = planted.summary_file();
-    let summary = summary.to_string_lossy();
-    check_words(&planted, true)?;
-
-    let mut problems = Vec::new();
-    for word in WITH_SUMMARY {
-        calls_of(&planted, &[word], true)?;
-        let calls = planted.calls()?;
-        let mut options = calls.iter().filter_map(|call| Some(in_workspace(call)?.0));
-        if !options.any(|options| hands_over(options, &summary)) {
-            problems.push(format!(
-                "make {word} needs --env GITHUB_STEP_SUMMARY and a --volume with its file: {calls:?}"
-            ));
-        }
-    }
-    assert_no_problems("Makefile", &problems);
-    Ok(())
+    check_words(&repository("make-summary")?, true)
 }
 
 /// The Makefile neither hides a variable of the step nor sets the start of the commits.

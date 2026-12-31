@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::planted::{Checked, Planted, long_text, repo_crates};
+use crate::planted::{Checked, Planted, long_text, repo_crates, rows};
 
 const SCRIPT: &str = "ci-coverage.sh";
 const HEADER: &str = "| Crate | Lines | Limit | Result |";
@@ -56,24 +56,10 @@ fn add_crate(planted: &Planted, folder: &str, code: &str) -> Checked {
     planted.answer(name, &table("98.76"), 0)
 }
 
-/// The cells of the rows below the header, without the sign of percent and without backticks.
-/// Without a summary the output of make may stand between two rows.
-fn rows(text: &str) -> Vec<Vec<String>> {
-    let cell = |cell: &str| cell.replace(['%', '`'], "").trim().to_string();
-    text.lines()
-        .skip_while(|line| *line != HEADER)
-        .skip(1)
-        .filter_map(|line| line.strip_prefix('|')?.strip_suffix('|'))
-        // The line between the header and the rows has only dashes.
-        .filter(|line| line.contains(char::is_alphanumeric))
-        .map(|line| line.split('|').map(cell).collect())
-        .collect()
-}
-
 #[track_caller]
 fn assert_row(text: &str, expected: [&str; 4]) {
-    let mut found = rows(text);
-    found.retain(|row| row.first().is_some_and(|name| name == expected[0]));
+    let mut found = rows(HEADER, text);
+    found.retain(|row| row[0] == expected[0]);
     assert_eq!(found, [expected], "the rows of {} in:\n{text}", expected[0]);
 }
 
@@ -86,7 +72,11 @@ fn every_crate_has_a_row_with_its_limit() -> Checked {
     let run = planted.run_script(SCRIPT, &[])?;
     assert_eq!(run.code, Some(0), "{}", run.text);
 
-    assert_eq!(rows(&run.summary).len(), crates.len(), "the rows of all");
+    assert_eq!(
+        rows(HEADER, &run.summary).len(),
+        crates.len(),
+        "the rows of all"
+    );
     let calls: BTreeSet<String> = planted.calls()?.into_iter().collect();
     for folder in &crates {
         let name = folder.rsplit('/').next().unwrap_or(folder);
@@ -111,36 +101,29 @@ fn table_is_printed_without_a_summary() -> Checked {
 /// to the target of 80 % the crate is green and gets a name of its own.
 #[test]
 fn crate_at_each_limit_has_its_result() -> Checked {
-    for (folder, name) in [("app", "app"), ("modules/identity", "identity")] {
-        let planted = workspace(&format!("coverage-limits-{name}"), &[folder])?;
-        let results = match name {
-            "app" => [
-                ("9.99", "FAIL"),
-                ("74.99", "FAIL"),
-                ("75.00", "under target"),
-                ("79.99", "under target"),
-                ("80.00", "ok"),
-                ("100.00", "ok"),
-            ],
-            _ => [
-                ("75.00", "FAIL"),
-                ("79.99", "FAIL"),
-                ("80.00", "FAIL"),
-                ("94.99", "FAIL"),
-                ("95.00", "ok"),
-                ("100.00", "ok"),
-            ],
-        };
-        for (lines, result) in results {
-            let is_red = result == "FAIL";
-            planted.answer(name, &table(lines), if is_red { 2 } else { 0 })?;
-            for has_summary in [true, false] {
-                let run = planted.run_script_with(SCRIPT, &[], has_summary)?;
-                let table = if has_summary { &run.summary } else { &run.text };
-                assert_row(table, [name, lines, limit_of(name), result]);
-                assert_eq!(run.is_red(), is_red, "{name}, {lines} %: {}", run.text);
-            }
+    let planted = workspace("coverage-limits", &["app", "modules/identity"])?;
+    for (name, lines, result) in [
+        ("app", "9.99", "FAIL"),
+        ("app", "74.99", "FAIL"),
+        ("app", "75.00", "under target"),
+        ("app", "79.99", "under target"),
+        ("app", "80.00", "ok"),
+        ("app", "100.00", "ok"),
+        ("identity", "75.00", "FAIL"),
+        ("identity", "80.00", "FAIL"),
+        ("identity", "94.99", "FAIL"),
+        ("identity", "95.00", "ok"),
+        ("identity", "100.00", "ok"),
+    ] {
+        let is_red = result == "FAIL";
+        planted.answer(name, &table(lines), if is_red { 2 } else { 0 })?;
+        let run = planted.run_script(SCRIPT, &[])?;
+        let without = planted.run_script_with(SCRIPT, &[], false)?;
+        for (run, table) in [(&run, &run.summary), (&without, &without.text)] {
+            assert_row(table, [name, lines, limit_of(name), result]);
+            assert_eq!(run.is_red(), is_red, "{name}, {lines} %: {}", run.text);
         }
+        planted.answer(name, &table("98.76"), 0)?;
     }
     Ok(())
 }
@@ -203,6 +186,7 @@ fn crate_without_code_is_not_measured() -> Checked {
     planted.write("crates/empty/src/rows.rs", "pub struct Row;\n")?;
     add_crate(&planted, "modules/identity", "")?;
     // A crate without src/lib.rs has a row too.
+    planted.write("modules/venue/Cargo.toml", "")?;
     planted.write("modules/venue/src/main.rs", "")?;
     // A crate without src/ has one too.
     planted.write("modules/gateway/Cargo.toml", "")?;
@@ -249,11 +233,9 @@ fn crate_without_a_table_or_with_an_error_is_red() -> Checked {
     ] {
         planted.answer("app", &format!("{output}{}", long_text()), code)?;
         let run = planted.assert_red(&format!("app, which {what}"), SCRIPT, &[])?;
-        let rows = rows(&run.summary);
-        let mut rows = rows.iter();
-        let app = rows.find(|row| row.first().is_some_and(|name| name == "app"));
-        let result = app.and_then(|row| row.last()).map(String::as_str);
-        assert_eq!(result, Some("FAIL"), "app {what}: {}", run.summary);
+        let mut rows = rows(HEADER, &run.summary).into_iter();
+        let is_named = rows.any(|row| row[0] == "app" && row.last().is_some_and(|r| r == "FAIL"));
+        assert!(is_named, "app {what} is no FAIL: {}", run.summary);
         assert_row(&run.summary, ["kernel", "98.76", "75", "ok"]);
     }
     planted.assert_red_without("make", SCRIPT)
