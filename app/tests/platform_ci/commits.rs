@@ -185,13 +185,17 @@ fn credit_lines_are_refused() -> Checked {
     let credit = &credit_starts()[0];
     for message in [
         format!("planted\r\n\r\n{credit} planted\r\n").as_bytes(),
-        // \xf1 is a letter in latin1 and no letter at all in UTF-8.
-        &[b"planted \xf1\n\n", credit.as_bytes(), b" planted \xf1\n"].concat(),
         format!("::error::planted\n\n{credit} planted").as_bytes(),
         format!("planted\n\n{credit} planted\n{}", long_text()).as_bytes(),
     ] {
         faults.extend(range.add(message, &["credit-line"])?);
     }
+    // \xf1 is no letter in UTF-8. git repairs such a byte, but not in an encoding it does not know.
+    range
+        .planted
+        .git(&["config", "i18n.commitEncoding", "unknown"])?;
+    let broken = [b"planted \xf1\n\n", credit.as_bytes(), b" planted \xf1\n"].concat();
+    faults.extend(range.add(broken, &["credit-line"])?);
     assert_refused("credit lines", &range.check()?, &faults);
     Ok(())
 }
