@@ -33,5 +33,8 @@ reports.workspace = true
 staffing.workspace = true
 venue.workspace = true
 
+[dev-dependencies]
+serde_yaml_ng.workspace = true
+
 [lints]
 workspace = true
