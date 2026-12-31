@@ -4,7 +4,7 @@ FROM rust:1.101.0-slim-trixie@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a9
 
 # The crate web-push needs pkg-config and libssl-dev to build.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends default-mysql-client make pkg-config libssl-dev \
+    && apt-get install -y --no-install-recommends make pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 RUN rustup component add rustfmt clippy llvm-tools-preview \
