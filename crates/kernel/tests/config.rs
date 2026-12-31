@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use kernel::config::{BaseConfig, TrustProxy, load_config, load_config_from_env, own_value};
 
@@ -191,6 +192,153 @@ fn t037_trust_proxy_rejects() {
     }
 }
 
+// NODE_ENV and LOG_LEVEL take their own words and refuse all others
+#[test]
+fn node_env_and_log_level_take_only_their_words() {
+    for word in ["development", "test", "production"] {
+        let config = loaded(&valid_with(&[("NODE_ENV", word)]));
+        assert_eq!(config.node_env, word);
+    }
+    for word in ["fatal", "error", "warn", "info", "debug", "trace", "silent"] {
+        let config = loaded(&valid_with(&[("LOG_LEVEL", word)]));
+        assert_eq!(config.log_level, word);
+    }
+
+    let refused = [
+        ("NODE_ENV", "staging"),
+        ("NODE_ENV", "Production"),
+        ("NODE_ENV", ""),
+        ("LOG_LEVEL", "verbose"),
+        ("LOG_LEVEL", "INFO"),
+        ("LOG_LEVEL", ""),
+    ];
+    for (name, word) in refused {
+        assert_refused(name, word);
+    }
+}
+
+// DB_CONNECTION_LIMIT is 1 to 100
+#[test]
+fn db_connection_limit_is_1_to_100() {
+    for (text, limit) in [("1", 1), ("100", 100)] {
+        let config = loaded(&valid_with(&[("DB_CONNECTION_LIMIT", text)]));
+        assert_eq!(config.db_connection_limit, limit);
+    }
+    for text in ["0", "101"] {
+        assert_refused("DB_CONNECTION_LIMIT", text);
+    }
+}
+
+// PORT and DB_PORT are 1 to 65535
+#[test]
+fn port_and_db_port_are_1_to_65535() {
+    for (text, port) in [("1", 1), ("65535", 65535)] {
+        let config = loaded(&valid_with(&[("PORT", text), ("DB_PORT", text)]));
+        assert_eq!(config.port, port);
+        assert_eq!(config.db_port, port);
+    }
+    for name in ["PORT", "DB_PORT"] {
+        for text in ["0", "65536"] {
+            assert_refused(name, text);
+        }
+    }
+}
+
+// a secret file loses exactly one line end
+#[test]
+fn a_secret_file_loses_exactly_one_line_end() {
+    let folder = SecretFolder::new("line-end");
+    let rows = [
+        ("key", "key"),
+        ("key\n", "key"),
+        ("key\r\n", "key"),
+        ("key\n\n", "key\n"),
+        ("key\r\n\r\n", "key\r\n"),
+    ];
+    for (content, expected) in rows {
+        let source = valid_with(&[("API_KEY_FILE", &folder.write("key", content))]);
+
+        let key = own_value(&source, "API_KEY").expect("the file can be read");
+
+        assert_eq!(key, expected, "row {content:?}");
+    }
+}
+
+// load_config_from_env reads the environment
+// The test starts itself again in a process of its own, so no other test sees the settings.
+#[test]
+fn load_config_from_env_reads_the_environment() {
+    const IN_CHILD: &str = "KERNEL_CONFIG_TEST_CHILD";
+    if std::env::var_os(IN_CHILD).is_some() {
+        let config = load_config_from_env().expect("the environment has the settings");
+        assert_eq!(config.service_name, "bp-ordering");
+        assert_eq!(config.port, 8080);
+        return;
+    }
+
+    let this_test_program = std::env::current_exe().expect("the program has a path");
+    let output = Command::new(this_test_program)
+        .args(["--exact", "load_config_from_env_reads_the_environment"])
+        .env_clear()
+        .envs(valid_with(&[("PORT", "8080"), (IN_CHILD, "1")]))
+        .output()
+        .expect("the test program can start");
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+// db_user and db_name are not swapped
+#[test]
+fn db_user_and_db_name_are_not_swapped() {
+    let config = loaded(&valid_with(&[("DB_NAME", "shop"), ("DB_USER", "writer")]));
+
+    assert_eq!(config.db_name, "shop");
+    assert_eq!(config.db_user, "writer");
+}
+
+// an empty <NAME>_FILE counts as not set
+#[test]
+fn an_empty_file_setting_counts_as_not_set() {
+    let with_value = valid_with(&[("DB_PASSWORD_FILE", "")]);
+    assert_eq!(loaded(&with_value).db_password, "super-secret-password");
+
+    let mut without_value = valid_without("DB_PASSWORD");
+    without_value.insert("DB_PASSWORD_FILE".to_string(), String::new());
+    assert_eq!(
+        error_text(&without_value),
+        "Invalid environment configuration: DB_PASSWORD (missing)"
+    );
+}
+
+// own_value names an unreadable file
+#[test]
+fn own_value_names_an_unreadable_file() {
+    let folder = SecretFolder::new("own-unreadable");
+    let source = valid_with(&[("API_KEY_FILE", &folder.path_of("missing"))]);
+
+    let error = own_value(&source, "API_KEY").expect_err("there is no file");
+
+    assert_eq!(
+        error.to_string(),
+        "Invalid environment configuration: API_KEY_FILE (unreadable)"
+    );
+}
+
+// TRUST_PROXY accepts a range of one address: /32 for IPv4, /128 for IPv6
+#[test]
+fn trust_proxy_accepts_a_range_of_one_address() {
+    for range in ["10.0.0.1/32", "::1/128"] {
+        let config = loaded(&valid_with(&[("TRUST_PROXY", range)]));
+
+        assert_eq!(
+            config.trust_proxy,
+            TrustProxy::Addresses(vec![range.to_string()])
+        );
+    }
+}
+
 /// A source with every setting that has no default.
 fn valid() -> HashMap<String, String> {
     [
@@ -225,6 +373,16 @@ fn loaded(source: &HashMap<String, String>) -> BaseConfig {
 fn error_text(source: &HashMap<String, String>) -> String {
     let error = load_config(source).err();
     error.expect("the settings are refused").to_string()
+}
+
+/// Checks that this value, and nothing else in the source, is refused.
+fn assert_refused(name: &str, value: &str) {
+    let message = error_text(&valid_with(&[(name, value)]));
+    assert_eq!(
+        refused_names(&message),
+        [name],
+        "{name}={value:?}: {message}"
+    );
 }
 
 /// The names in "Invalid environment configuration: NAME (kind), NAME (kind)".

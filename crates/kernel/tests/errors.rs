@@ -1,6 +1,7 @@
 //! The error codes and the answers that they become.
 
 use std::error::Error;
+use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -16,6 +17,10 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const BODY_LIMIT: usize = 100 * 1024;
+
+/// Held while an error becomes an answer. Without it a test that listens to no log can make
+/// tracing switch off the log line for a test that listens at the same moment.
+static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 // ERROR_CODES > are all lowercase snake_case
 #[test]
@@ -60,7 +65,7 @@ async fn toerrorresponse_maps_an_apperror_to_its_status_and_body() {
 #[test]
 fn toerrorresponse_gives_every_code_a_status_between_400_and_599() {
     for code in all_codes() {
-        let status = AppError::new(*code, "x").into_response().status().as_u16();
+        let status = status_of(*code);
         assert!((400..600).contains(&status), "{code:?} has {status}");
     }
 }
@@ -96,7 +101,7 @@ async fn toerrorresponse_hides_the_details_of_behind_internal() {
     for text in rows {
         let error: Box<dyn Error + Send + Sync> = text.into();
 
-        let (status, body) = read(AppError::internal(error).into_response()).await;
+        let (status, body) = read(answer(AppError::internal(error))).await;
 
         assert_eq!(status, 500, "row {text:?}");
         assert_eq!(
@@ -182,6 +187,35 @@ fn every_code_has_its_status() {
     assert_eq!(actual, expected);
 }
 
+// the log holds every cause of a chain
+#[test]
+fn the_log_holds_every_cause_of_a_chain() {
+    let socket = ChainError::new("socket closed", None);
+    let connection = ChainError::new("connection lost", Some(socket));
+    let query = ChainError::new("query failed", Some(connection));
+
+    let (_, log_lines) = with_log_lines(|| AppError::internal(query).into_response());
+
+    assert_eq!(log_lines.len(), 1, "{log_lines:?}");
+    for cause in ["query failed", "connection lost", "socket closed"] {
+        assert!(log_lines[0].contains(cause), "{cause}: {log_lines:?}");
+    }
+}
+
+// a line break in a cause does not make a second log line
+#[test]
+fn a_line_break_in_a_cause_stays_on_one_log_line() {
+    for line_break in ["\n", "\r\n"] {
+        let cause = format!("first{line_break}second");
+
+        let (_, log_lines) = with_log_lines(|| AppError::internal(cause.into()).into_response());
+
+        assert_eq!(log_lines.len(), 1, "{log_lines:?}");
+        assert!(log_lines[0].contains("first"), "{log_lines:?}");
+        assert!(log_lines[0].contains("second"), "{log_lines:?}");
+    }
+}
+
 /// The list of codes. An empty list would let a loop pass without a check.
 fn all_codes() -> &'static [ErrorCode] {
     assert_ne!(ERROR_CODES.len(), 0, "the list has no code");
@@ -189,7 +223,13 @@ fn all_codes() -> &'static [ErrorCode] {
 }
 
 fn status_of(code: ErrorCode) -> u16 {
-    AppError::new(code, "x").into_response().status().as_u16()
+    answer(AppError::new(code, "x")).status().as_u16()
+}
+
+/// Turns an error that may write a log line into its answer.
+fn answer(error: AppError) -> Response {
+    let _lock = LOG_LOCK.lock().expect("the lock is free");
+    error.into_response()
 }
 
 /// Lowercase words with one underscore between them.
@@ -232,6 +272,7 @@ async fn read_json(body: Result<Json<Value>, JsonRejection>) -> Result<(), AppEr
 
 /// Runs `work` and returns its answer with the lines that it logged.
 fn with_log_lines(work: impl FnOnce() -> Response) -> (Response, Vec<String>) {
+    let _lock = LOG_LOCK.lock().expect("the lock is free");
     let log = Log::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -242,6 +283,32 @@ fn with_log_lines(work: impl FnOnce() -> Response) -> (Response, Vec<String>) {
     let response = tracing::subscriber::with_default(subscriber, work);
 
     (response, log.lines())
+}
+
+/// An error with another error behind it.
+#[derive(Debug)]
+struct ChainError {
+    text: &'static str,
+    source: Option<Box<ChainError>>,
+}
+
+impl ChainError {
+    fn new(text: &'static str, source: Option<Box<ChainError>>) -> Box<Self> {
+        Box::new(Self { text, source })
+    }
+}
+
+impl fmt::Display for ChainError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.text)
+    }
+}
+
+impl Error for ChainError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        let source = self.source.as_deref()?;
+        Some(source)
+    }
 }
 
 /// Keeps the log in memory.

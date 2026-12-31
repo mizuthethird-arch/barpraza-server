@@ -59,6 +59,34 @@ fn module_password_has_no_shared_fallback() {
     assert!(!message.contains("venue-password"), "{message}");
 }
 
+// an empty module password is refused
+#[test]
+fn an_empty_module_password_is_refused() {
+    for content in ["", "\n"] {
+        let empty_file = SecretFile::new("empty-password", content);
+        let source = source(&[("VENUE_DB_PASSWORD_FILE", &empty_file.path())]);
+
+        let message = error_text(&source, "venue", "DB_PASSWORD");
+
+        assert!(message.contains("VENUE_DB_PASSWORD"), "{message}");
+    }
+}
+
+// an unreadable <MODULE>_<NAME>_FILE is an error and never falls back to the shared value
+#[test]
+fn an_unreadable_module_file_never_falls_back() {
+    let missing_path = SecretFile::new("deleted", "").path();
+    for name in ["PORT", "DB_PASSWORD"] {
+        let module_file = format!("VENUE_{name}_FILE");
+        let source = source(&[(name, "shared"), (&module_file, &missing_path)]);
+
+        assert_eq!(
+            error_text(&source, "venue", name),
+            format!("Invalid environment configuration: {module_file} (unreadable)")
+        );
+    }
+}
+
 fn source(settings: &[(&str, &str)]) -> HashMap<String, String> {
     settings
         .iter()
