@@ -1,6 +1,10 @@
 //! The registry of the events: which bodies it accepts and refuses, and what asyncapi.yaml declares.
 //! Every event goes through `contracts::events::parse`.
 
+use std::path::Path;
+use std::process::Command;
+use std::{env, fs};
+
 use contracts::events::{self, EventEnvelope, EventError};
 use serde_json::{Value, json};
 
@@ -254,6 +258,192 @@ fn ticket_settled_is_published_by_ordering_and_consumed_only_by_reports_in_async
     );
 }
 
+// What holds for every event
+
+#[test]
+fn events_refuse_a_bad_uuid_or_date_time() {
+    let rows = [
+        ("/id", "not-a-uuid"),
+        ("/occurred_at", "yesterday"),
+        ("/occurred_at", "2026-12-26"),
+        ("/occurred_at", "2026-12-26T22:00:00"),
+        ("/data/placed_at", "2026-13-26T20:15:00.000Z"),
+    ];
+    for (field, text) in rows {
+        let event = with_value(&ticket_settled(), field, &json!(text));
+        assert_refused("ticket.settled", &event, &format!("{field} is {text}"));
+    }
+}
+
+/// An error can reach a log, and a value or an unknown field name can be personal data.
+#[test]
+fn events_keep_the_body_out_of_the_error() {
+    let email = "ana@example.com";
+    let settled = ticket_settled();
+    let mut unknown_in_envelope = settled.clone();
+    unknown_in_envelope[email] = json!(1);
+    let mut unknown_in_item = settled.clone();
+    unknown_in_item["data"]["items"][0][email] = json!(1);
+
+    let rows = [
+        ("ticket.settled", "the body", json!(email)),
+        (
+            "ticket.settled",
+            "id",
+            with_value(&settled, "/id", &json!(email)),
+        ),
+        (
+            "ticket.settled",
+            "type",
+            with_value(&settled, "/type", &json!(email)),
+        ),
+        (
+            "ticket.settled",
+            "producer",
+            with_value(&settled, "/producer", &json!(email)),
+        ),
+        (
+            "ticket.settled",
+            "occurred_at",
+            with_value(&settled, "/occurred_at", &json!(email)),
+        ),
+        (
+            "ticket.settled",
+            "channel",
+            with_data(&settled, &json!({ "channel": email })),
+        ),
+        (
+            "ticket.settled",
+            "total_cents",
+            with_data(&settled, &json!({ "total_cents": email })),
+        ),
+        (
+            "ticket.settled",
+            "items",
+            with_data(&settled, &json!({ "items": { email: 1 } })),
+        ),
+        ("ticket.settled", "an unknown field", unknown_in_envelope),
+        (
+            "ticket.settled",
+            "an unknown field of data",
+            with_data(&settled, &json!({ email: 1 })),
+        ),
+        (
+            "ticket.settled",
+            "an unknown field of an item",
+            unknown_in_item,
+        ),
+        (
+            "audit.entry",
+            "a key of data.data",
+            audit_entry("venue", json!({ "data": { email: 1 } })),
+        ),
+    ];
+    let mut leaks = Vec::new();
+    for (event_type, place, event) in rows {
+        assert_refused(event_type, &event, place);
+        let error = events::parse(event_type, &event).expect_err("the event is refused");
+        if format!("{error} {error:?}").contains(email) {
+            leaks.push(format!("{event_type}, {place}: {error}"));
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "the error shows the body:\n{}",
+        leaks.join("\n")
+    );
+}
+
+/// asyncapi.yaml of another folder declares an event that no struct belongs to.
+/// The test runs itself again in a child process, because CONTRACTS_DIR belongs to a whole process.
+#[test]
+fn events_refuse_a_type_without_a_struct() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("contracts_without_struct");
+    let is_child = env::var_os("CONTRACTS_DIR").is_some_and(|value| value == folder.as_os_str());
+    if is_child {
+        let result = events::parse(
+            "test.no_struct",
+            &saga_message("test.no_struct", "ordering", &json!({})),
+        );
+        assert!(
+            matches!(result, Err(EventError::NoStruct(_))),
+            "expected NoStruct, got {result:?}"
+        );
+        return;
+    }
+
+    let document = "components: { messages: { test.no_struct: { payload: { type: object } } } }";
+    fs::create_dir_all(&folder).expect("the other folder can be made");
+    fs::write(folder.join("asyncapi.yaml"), document).expect("asyncapi.yaml can be written");
+
+    let child = Command::new(env::current_exe().expect("the test has a path"))
+        .args([
+            "--exact",
+            "events_refuse_a_type_without_a_struct",
+            "--nocapture",
+        ])
+        .env("CONTRACTS_DIR", &folder)
+        .output()
+        .expect("the test starts again");
+    let output = String::from_utf8_lossy(&child.stdout);
+    let problem = String::from_utf8_lossy(&child.stderr);
+    assert!(
+        output.contains("1 passed"),
+        "with another asyncapi.yaml:\n{problem}"
+    );
+}
+
+/// The structs refuse a field that they do not know, so a full body shows that none is missing.
+#[test]
+fn events_accept_every_field_of_the_contract() {
+    let rows = [
+        (
+            "alert.raised",
+            "notify",
+            json!({
+                "kind": "late_order",
+                "roles": ["manager"],
+                "order_id": "ord-1",
+                "number": 12,
+                "minutes": 20,
+                "stock_item_id": "item-1",
+                "rating": 2,
+            }),
+        ),
+        (
+            "alert.raised",
+            "notify",
+            json!({ "kind": "low_stock", "roles": [] }),
+        ),
+        (
+            "erasure.done",
+            "growth",
+            json!({ "request_id": "req-1", "service": "growth" }),
+        ),
+        (
+            "stock.restored",
+            "inventory",
+            json!({ "stock_item_id": "item-1", "variant_ids": ["var-1"] }),
+        ),
+        (
+            "notification.failed",
+            "notify",
+            json!({ "notification_id": "not-1", "channel": "email", "error": "timeout" }),
+        ),
+    ];
+    for (event_type, producer, data) in rows {
+        let event = json!({
+            "id": EVENT_ID,
+            "type": event_type,
+            "occurred_at": "2026-12-14T12:00:00.000Z",
+            "producer": producer,
+            "venue_id": "venue-1",
+            "data": data,
+        });
+        assert_eq!(accept(event_type, &event).data, data, "{event_type}");
+    }
+}
+
 // Checks
 
 fn accept(event_type: &str, event: &Value) -> EventEnvelope {
@@ -349,6 +539,13 @@ fn with_data(event: &Value, changes: &Value) -> Value {
     for (field, value) in changes.as_object().expect("the changes are an object") {
         event["data"][field] = value.clone();
     }
+    event
+}
+
+/// The event with another value in the place that a JSON pointer names.
+fn with_value(event: &Value, pointer: &str, value: &Value) -> Value {
+    let mut event = event.clone();
+    *event.pointer_mut(pointer).expect("the place exists") = value.clone();
     event
 }
 
