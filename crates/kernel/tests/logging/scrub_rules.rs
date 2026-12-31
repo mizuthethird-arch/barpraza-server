@@ -263,6 +263,226 @@ fn a_text_that_only_starts_like_json_does_not_vanish() {
     }
 }
 
+// `Bearer` and `Basic` are not the secret, whatever name stands before them
+#[test]
+fn the_word_after_a_scheme_is_hidden_after_any_name() {
+    let rows = [
+        "token: Bearer §",
+        "x-auth-token: Bearer §",
+        "access_token=Bearer §",
+        "identity: Bearer §",
+        "token: Basic §",
+        "secret=bearer  §",
+        "refused token: Bearer § with 401",
+    ];
+    for row in rows {
+        assert_no_secret(row);
+    }
+}
+
+// a tab or a line end between the name and its value
+#[test]
+fn any_white_space_after_a_name_is_skipped() {
+    let rows = [
+        "password:\t§",
+        "password=\t §",
+        "password:\n§",
+        "api_key:\r\n  '§'",
+        "\"password\":\n\"§\"",
+        "\"password\"\t:\t\"§\", \"name\": \"Ana\"",
+    ];
+    for row in rows {
+        assert_scrubbed(row);
+    }
+}
+
+// several addresses, groups of digits or cookies are one value
+#[test]
+fn a_value_of_many_parts_is_hidden_to_the_end_of_its_line() {
+    let rows = [
+        "x-forwarded-for: §, §",
+        "X-Forwarded-For=§,§, §",
+        "x-real-ip: §, §",
+        "card number: § § § §",
+        "card_number=§ § §",
+        "cardNumber: §-§ §",
+        "cookie: a=§; b=§, c=§",
+        "set-cookie: a=§; Path=/; b=§",
+    ];
+    for row in rows {
+        assert_no_secret(row);
+        assert_no_secret(&format!("[{row}]"));
+        let clean = scrub(&secret_in(&format!("{row}\nGET /menu")));
+        assert!(!clean.contains(SECRET), "{clean}");
+        assert!(clean.ends_with("\nGET /menu"), "{clean}");
+    }
+    assert_no_secret("\"x-forwarded-for\": [\"§\", \"§\"]");
+}
+
+// the port of a host with the name of a secret
+#[test]
+fn a_port_is_no_value() {
+    let rows = [
+        "http://identity:3000/internal/users",
+        "GET http://identity:3000/internal/users failed",
+        "http://identity:3000",
+        "http://token:8080/a?b=c",
+    ];
+    for row in rows {
+        assert_scrubbed(row);
+    }
+    assert_eq!(scrub("pin:1234 is wrong"), "pin:[REDACTED] is wrong");
+    assert_no_secret("mysql://identity:§@db:3306/bar");
+    assert_no_secret("http://identity:§/internal/users");
+}
+
+// 4 to 10 digits in quotes are a one-time code
+#[test]
+fn a_one_time_code_in_a_text_is_hidden() {
+    for code in ["1234", "123456", "1234567890"] {
+        let rows = [
+            format!("code: \"{code}\""),
+            format!("the bank sent {{\"code\":\"{code}\"}}"),
+            format!("Login {{ user: \"ana\", code: \"{code}\" }}"),
+        ];
+        for row in rows {
+            assert_eq!(scrub(&row), row.replace(code, HIDDEN));
+            assert_eq!(log_message(&row), row.replace(code, HIDDEN));
+        }
+        assert_eq!(
+            scrub(&format!("{{\"code\":\"{code}\"}}")),
+            r#"{"code":"[REDACTED]"}"#
+        );
+    }
+
+    let rows = [
+        "code: 111, code=123456",
+        "code: \"123\"",
+        "code: \"12345678901\"",
+        "code: \"not_found\"",
+        "code: \"12a456\"",
+        "code: \"1234 is wrong\"",
+        "\"failed with code: 1234\"",
+        "statusCode: \"2000\"",
+        "the bank sent {\"code\":\"not_found\"}",
+    ];
+    for row in rows {
+        assert_scrubbed(row);
+    }
+}
+
+// the name of a secret as a value, and the secret beside it
+#[test]
+fn a_pair_of_name_and_value_is_hidden() {
+    let rows = [
+        r#"Field { name: "password", value: "§" }"#,
+        r#"{name:"password", value:§}"#,
+        r#"the form had {"name":"x-api-key","value":"§"} twice"#,
+        r#"("password","§")"#,
+        r#"[("x-api-key", "§"), ("bp_session", "§")]"#,
+        r#"insert("jwt", "§") failed"#,
+    ];
+    for row in rows {
+        assert_no_secret(row);
+    }
+
+    let rows = [
+        r#"{"name":"password","value":"§"}"#,
+        r#"[{"name":"X-CSRF-Token","value":"§"},{"name":"Accept","value":"*/*"}]"#,
+        r#"{"form":{"label":"Ana","name":"pin","value":"§"}}"#,
+    ];
+    for row in rows {
+        let clean = scrub(&secret_in(row));
+        assert_eq!(clean, row.replace('§', HIDDEN));
+        assert_eq!(log_message(&secret_in(row)), clean);
+        assert_eq!(log_field(&secret_in(row)).to_string(), clean);
+    }
+    assert_eq!(
+        scrub(r#"{"name":"pin","value":1234}"#),
+        r#"{"name":"pin","value":"[REDACTED]"}"#
+    );
+
+    let rows = [
+        r#"Field { name: "color", value: "red" }"#,
+        r#"Field { name: "password", label: "Ana" }"#,
+        r#"("user.name", "Ana"), ("pin.changed", "yes")"#,
+        r#"Field { name: "Ana" } has the value: "red""#,
+    ];
+    for row in rows {
+        assert_scrubbed(row);
+    }
+}
+
+// a quote inside a password, in JSON inside JSON
+#[test]
+fn an_escaped_quote_does_not_end_a_value() {
+    let password = format!("a\"{SECRET}");
+    let inner = json!({ "password": password, "user": "Ana" }).to_string();
+    let texts = [
+        inner.clone(),
+        json!({ "body": inner }).to_string(),
+        json!({ "body": json!({ "body": inner }).to_string() }).to_string(),
+    ];
+    for text in texts {
+        let clean = scrub(&text);
+        assert!(!clean.contains(SECRET), "{clean}");
+        assert!(clean.contains("Ana"), "{clean}");
+        assert_eq!(log_message(&text), clean);
+    }
+}
+
+// a link inside a link inside a link; what is still encoded after that is hidden too
+#[test]
+fn a_query_is_decoded_three_times() {
+    let rows = [
+        "/a?next=%2Fqr%2F§&b=1",
+        "/a?next=%252Fqr%252F§&b=1",
+        "/a?next=%25252Fqr%25252F§&b=1",
+        "/a?next=%2525252Fqr%2525252F§&b=1",
+        "/a?next=%25252541&b=1",
+    ];
+    for row in rows {
+        assert_eq!(scrub(&secret_in(row)), "/a?next=[REDACTED]&b=1");
+    }
+    let harmless = "/a?next=%252541&b=1";
+    assert_eq!(scrub(harmless), harmless);
+}
+
+// a part of a query that is no name and value
+#[test]
+fn a_query_part_without_an_equals_sign_can_be_a_secret() {
+    let row = "/a?open&%2Fqr%2F§&b=1";
+    assert_eq!(scrub(&secret_in(row)), "/a?open&[REDACTED]&b=1");
+    assert_eq!(scrub("/a?open&%2Fmenu"), "/a?open&%2Fmenu");
+}
+
+// the two words together, with other words around them
+#[test]
+fn an_api_key_is_found_inside_a_longer_name() {
+    let rows = [
+        "stripe-api-key: §",
+        "stripe_api_key_live=§",
+        "stripeApiKeyLive: §",
+        "okapi-key: 4, api-keys: 2, api: 1, key: 2",
+    ];
+    for row in rows {
+        assert_scrubbed(row);
+    }
+}
+
+// a comma stands between name and value only in a list
+#[test]
+fn a_comma_in_a_sentence_announces_no_value() {
+    let rows = [
+        "[\"x-api-key\",\"§\",\"Accept\" and so on",
+        "token, \"Ana\" and password, Bea",
+        "it has no \"token\", \"Ana\" said",
+    ];
+    for row in rows {
+        assert_scrubbed(row);
+    }
+}
+
 // signs of a secret in ordinary words
 #[test]
 fn ordinary_text_with_colons_stays() {
