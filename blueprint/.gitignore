@@ -4,3 +4,5 @@ __pycache__/
 /BRIEF.md
 /fragments/
 /inventory/
+# read from the GitHub issues by sync.py, and kept in the database of the page
+/progress/

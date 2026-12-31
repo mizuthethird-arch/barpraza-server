@@ -231,13 +231,13 @@ fn image_has_the_pinned_tools() {
         problems.push("cargo-llvm-cov is not installed at one full version".to_string());
     }
 
-    let installs_mysql = |step: &Vec<String>| {
-        step.contains(&"apt-get".to_string())
-            && step.contains(&"install".to_string())
-            && step.iter().any(|word| word.contains("mysql-client"))
-    };
-    if !steps.iter().any(installs_mysql) {
-        problems.push("no apt-get install line names a MySQL client".to_string());
+    // Debian only has the client of MariaDB, and that one cannot sign in to MySQL 8.4.
+    for word in steps
+        .iter()
+        .flatten()
+        .filter(|word| is_database_client(word))
+    {
+        problems.push(format!("{word} is installed, the image needs no client"));
     }
     assert_no_problems(DOCKERFILE, &problems);
 }
@@ -424,6 +424,12 @@ fn installs_llvm_cov(step: &[String]) -> bool {
             Some((name, version)) => name == "cargo-llvm-cov" && is_full_version(version),
             None => word == "cargo-llvm-cov" && has_version,
         })
+}
+
+/// Packages such as default-mysql-client, but not libraries such as libmysqlclient-dev.
+fn is_database_client(word: &str) -> bool {
+    let is_database = word.contains("mysql") || word.contains("mariadb");
+    is_database && word.contains("client") && !word.starts_with("lib")
 }
 
 fn is_full_version(text: &str) -> bool {
