@@ -51,3 +51,13 @@ pub fn load_config_from_env() -> Result<BaseConfig, ConfigError> {
 pub fn own_value(_source: &HashMap<String, String>, _name: &str) -> Result<String, ConfigError> {
     Err(ConfigError)
 }
+
+/// Reads one setting of a module: `<MODULE>_<NAME>` first, then `<NAME>`, each also as `_FILE`.
+/// The database password comes only from `<MODULE>_DB_PASSWORD_FILE`.
+pub fn module_value(
+    _source: &HashMap<String, String>,
+    _module: &str,
+    _name: &str,
+) -> Result<String, ConfigError> {
+    Err(ConfigError)
+}
