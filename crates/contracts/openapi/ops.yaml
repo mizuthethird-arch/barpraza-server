@@ -1,0 +1,1140 @@
+paths:
+  /audit-log:
+    get:
+      summary: Who changed what (filter actor, entity, action)
+      operationId: getAuditLog
+      tags:
+        - ops
+      x-access: admin:audit.view
+      parameters:
+        - name: actor
+          in: query
+          required: false
+          description: Only entries of this actor id.
+          schema:
+            type: string
+        - name: entity
+          in: query
+          required: false
+          description: Only entries of this entity, for example venue or session.
+          schema:
+            type: string
+        - name: action
+          in: query
+          required: false
+          description: Only entries of this action, for example venue.pause.
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: Only entries created at or after this time.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Only entries created before this time.
+          schema:
+            type: string
+            format: date-time
+        - name: cursor
+          in: query
+          required: false
+          description: The next_cursor of the previous page.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Rows per page, 1 to 100. Default 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Newest entries first, paged by keyset on (created_at, id).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                  - next_cursor
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditLogEntry"
+                  next_cursor:
+                    type:
+                      - string
+                      - "null"
+        "400":
+          description: A filter or the cursor is not valid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /feature-flags:
+    get:
+      summary: Flags for this venue
+      operationId: getFeatureFlags
+      tags:
+        - ops
+      x-access: auth
+      responses:
+        "200":
+          description: The flags of the caller's venue, cached 60 s. An unknown venue has none.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FeatureFlag"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /feature-flags/{key}:
+    patch:
+      summary: Turn a flag of this venue on or off
+      description: "Changes a flag that exists and writes it in the audit log. The other services see it within a minute. Needs X-CSRF-Token."
+      operationId: patchFeatureFlagsByKey
+      tags:
+        - ops
+      x-access: admin:settings.manage
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 100 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeatureFlagChange"
+      responses:
+        "200":
+          description: The flag after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureFlag"
+        "400":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, the venue has no flag with this key."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /jobs:
+    get:
+      summary: The nightly jobs and how their last run went
+      description: Always every job of the schedule, also one that never ran. The reason of a failure is only in the logs.
+      operationId: getJobs
+      tags:
+        - ops
+      x-access: admin:settings.manage
+      responses:
+        "200":
+          description: The jobs, never cached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /jobs/close-business-day:
+    post:
+      summary: Close the last business day by hand
+      description: Closes the last day whose nightly close at 06:00 Europe/Madrid has passed and writes it in the audit log. A closed day changes nothing. Needs X-CSRF-Token.
+      operationId: postJobsCloseBusinessDay
+      tags:
+        - ops
+      x-access: admin:settings.manage
+      responses:
+        "200":
+          description: The job run, new or already done.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobRun"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Another runner is closing the same day (code job_running).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /ops/exports:
+    post:
+      summary: Store a CSV another service built and get a signed download URL (15 min)
+      operationId: postOpsExports
+      tags:
+        - ops
+      x-access: sys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExportRequest"
+      responses:
+        "201":
+          description: The CSV is in the bp-exports bucket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Export"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /ops/exports/{id}:
+    get:
+      summary: Export status and a new signed download URL (15 min)
+      operationId: getOpsExportsById
+      tags:
+        - ops
+      x-access: admin:reports.view
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The export of the caller's venue.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Export"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No such export in this venue.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /share-links:
+    post:
+      summary: Create a read-only share link. The token is shown once and stored only as a SHA-256 hash.
+      operationId: postShareLinks
+      tags:
+        - ops
+      x-access: admin:stock.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShareLinkRequest"
+      responses:
+        "201":
+          description: The link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShareLink"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /share-links/{token}:
+    get:
+      summary: What a share link points to
+      operationId: getShareLinksByToken
+      tags:
+        - ops
+      x-access: pub
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The kind and id the link shares.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SharedRef"
+        "404":
+          description: Unknown token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: The link expired (code link_expired).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /healthz:
+    get:
+      summary: "Liveness: the process is up"
+      operationId: getHealthz
+      tags:
+        - ops
+      x-access: pub
+      responses:
+        "200":
+          description: Alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /internal/jobs/close-business-day:
+    post:
+      summary: "Nightly: close a Madrid business day once and publish business_day.closed"
+      description: Needs a service token with the jobs.run scope. Not routed by the gateway. Without business_date it closes the day before today in Europe/Madrid. Running it again for a closed day changes nothing.
+      operationId: postInternalJobsCloseBusinessDay
+      tags:
+        - ops
+      x-access: sys
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CloseBusinessDayRequest"
+      responses:
+        "200":
+          description: The job run, new or already done.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobRun"
+        "400":
+          description: Invalid business date (code validation_error).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Another runner is closing the same day (code job_running).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/job-runs:
+    post:
+      summary: How a nightly job of another service went
+      description: Needs a service token with the jobs.run scope. Not routed by the gateway. A second report of the same job and Madrid day replaces the first.
+      operationId: postInternalJobRuns
+      tags:
+        - ops
+      x-access: sys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobRunReport"
+      responses:
+        "204":
+          description: Saved.
+        "400":
+          description: The body does not match the contract, or the end is before the start (code validation_error).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /readyz:
+    get:
+      summary: "Readiness: MySQL and RabbitMQ answer"
+      operationId: getReadyz
+      tags:
+        - ops
+      x-access: pub
+      responses:
+        "200":
+          description: Ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          description: Not ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /api/health-check:
+    get:
+      summary: "Same as /healthz, used by the legacy Docker HEALTHCHECK"
+      operationId: getApiHealthCheck
+      tags:
+        - ops
+      x-access: pub
+      responses:
+        "200":
+          description: Alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /internal/feature-flags:
+    get:
+      summary: The flags of the venue for another service
+      description: "Needs a service token with the flags.read scope. Served at the root of the service and not routed by the gateway."
+      operationId: getInternalFeatureFlags
+      tags:
+        - ops
+      x-access: sys
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureFlags"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /approvals:
+    get:
+      summary: Approvals that wait for a decision
+      operationId: getApprovals
+      tags:
+        - ops
+      x-access: admin:audit.view
+      responses:
+        "200":
+          description: Oldest first. Expired ones are left out.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Request owner approval (cancel / comp)
+      description: Needs X-CSRF-Token.
+      operationId: postApprovals
+      tags:
+        - ops
+      x-access: admin:orders.take
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovalInput"
+      responses:
+        "201":
+          description: The request and who can approve it. It expires after 10 minutes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalRequested"
+        "400":
+          description: validation_error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found: unknown order, or an order of another venue."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "already_requested: the same action on this order already waits. action_refused: the order does not allow it now, details.code says why."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "service_unavailable: identity or ordering cannot be asked now. Nothing was written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /approvals/{id}/decide:
+    post:
+      summary: Approve / reject with owner PIN
+      description: "The floor device sends it: the approver types their own PIN there. A wrong PIN counts towards the lock of identity. Needs X-CSRF-Token."
+      operationId: postApprovalsByIdDecide
+      tags:
+        - ops
+      x-access: admin:orders.take
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 60
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovalDecision"
+      responses:
+        "200":
+          description: Decided. An approved action already ran.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "400":
+          description: validation_error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session, or wrong_pin with attempts_left inside the error object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "csrf, or not_allowed_to_approve: this person cannot do the action."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: not_found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "already_decided, pin_not_set, or action_refused: ordering or payments refused the action, with its code in details."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: approval_expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "423":
+          description: locked, with locked_until inside the error object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "service_unavailable: the action did not run and the approval still waits."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /sync:
+    post:
+      summary: "Replay offline console operations"
+      description: "Applies the operations in the order sent, each id once. A repeated id answers its first result. It stops at the first one that cannot be tried now: that one and the rest answer retry. Needs X-CSRF-Token."
+      operationId: postSync
+      tags:
+        - ops
+      x-access: admin:console.status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncInput"
+      responses:
+        "200":
+          description: "One result for each operation, in the same order."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    SyncInput:
+      type: object
+      additionalProperties: false
+      required: [ops]
+      properties:
+        ops: { type: array, minItems: 1, maxItems: 50, items: { $ref: "#/components/schemas/SyncOp" } }
+    SyncOp:
+      type: object
+      additionalProperties: false
+      required: [id, kind, order_id, to, tapped_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [order_status] }
+        order_id: { type: string, minLength: 1, maxLength: 60 }
+        to: { type: string, enum: [preparing, ready, collected] }
+        tapped_at: { type: string, format: date-time }
+    SyncResult:
+      type: object
+      additionalProperties: false
+      required: [results]
+      properties:
+        results: { type: array, items: { $ref: "#/components/schemas/SyncOpResult" } }
+    SyncOpResult:
+      type: object
+      additionalProperties: false
+      required: [id, result, status]
+      properties:
+        id: { type: string, format: uuid }
+        result: { type: string, enum: [applied, conflict, retry], description: conflict keeps the order as it is. }
+        status: { type: [string, "null"], description: The status of the order after the operation. null when unknown. }
+    ApprovalInput:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - action
+            - order_id
+            - reason
+          properties:
+            action:
+              const: cancel
+            order_id: &a1
+              type: string
+              format: uuid
+            reason:
+              type: string
+              minLength: 1
+              maxLength: 200
+        - type: object
+          additionalProperties: false
+          required:
+            - action
+            - order_id
+            - comp
+          properties:
+            action:
+              const: comp
+            order_id: *a1
+            comp:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - lines
+                    - reason
+                  properties:
+                    kind:
+                      const: lines
+                    lines:
+                      type: array
+                      minItems: 1
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required:
+                          - line_id
+                          - qty
+                        properties:
+                          line_id: *a1
+                          qty:
+                            type: integer
+                            minimum: 1
+                    reason: &a2
+                      type: string
+                      enum:
+                        - regular_customer
+                        - long_wait
+                        - bar_error
+                        - staff
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - percent
+                    - reason
+                  properties:
+                    kind:
+                      const: percent
+                    percent:
+                      type: integer
+                      minimum: 1
+                      maximum: 100
+                    reason: *a2
+                - type: object
+                  additionalProperties: false
+                  required:
+                    - kind
+                    - amount_cents
+                    - reason
+                  properties:
+                    kind:
+                      const: amount
+                    amount_cents:
+                      type: integer
+                      minimum: 1
+                    reason: *a2
+    ApprovalDecision:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - decision
+            - approver_id
+            - pin
+          properties:
+            decision:
+              const: approve
+            approver_id:
+              type: string
+              maxLength: 36
+            pin:
+              type: string
+              pattern: ^\d{4,8}$
+        - type: object
+          additionalProperties: false
+          required:
+            - decision
+          properties:
+            decision:
+              const: reject
+    Approval:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - action
+        - order_id
+        - order_number
+        - detail
+        - status
+        - requested_by_name
+        - decided_by_name
+        - created_at
+        - expires_at
+      properties:
+        id: *a1
+        action:
+          type: string
+          enum:
+            - cancel
+            - comp
+        order_id: *a1
+        order_number:
+          type: string
+        detail:
+          type: string
+          description: What is asked, in Spanish, for the person who approves.
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - rejected
+            - failed
+        requested_by_name:
+          type: string
+        decided_by_name:
+          type:
+            - string
+            - "null"
+        created_at: &a3
+          type: string
+          format: date-time
+        expires_at: *a3
+    ApprovalList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Approval"
+    ApprovalRequested:
+      type: object
+      additionalProperties: false
+      required:
+        - approval
+        - approvers
+      properties:
+        approval:
+          $ref: "#/components/schemas/Approval"
+        approvers:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - name
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+    FeatureFlags:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/FeatureFlag" } }
+    Health:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable
+    AuditLogEntry:
+      type: object
+      required:
+        - id
+        - venue_id
+        - service
+        - actor_kind
+        - actor_id
+        - action
+        - entity
+        - entity_id
+        - data
+        - request_id
+        - created_at
+      properties:
+        id:
+          type: string
+        venue_id:
+          type: string
+        service:
+          type: string
+        actor_kind:
+          type:
+            - string
+            - "null"
+        actor_id:
+          type:
+            - string
+            - "null"
+        action:
+          type: string
+        entity:
+          type:
+            - string
+            - "null"
+        entity_id:
+          type:
+            - string
+            - "null"
+        data:
+          type: object
+          additionalProperties:
+            type: string
+        request_id:
+          type:
+            - string
+            - "null"
+        created_at:
+          type: string
+          format: date-time
+    FeatureFlag:
+      type: object
+      required:
+        - key
+        - enabled
+      properties:
+        key:
+          type: string
+        enabled:
+          type: boolean
+    FeatureFlagChange:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+    ExportRequest:
+      type: object
+      required:
+        - venue_id
+        - kind
+        - requested_by
+        - rows
+      properties:
+        venue_id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - orders
+            - reports
+            - stock
+        requested_by:
+          type: string
+        rows:
+          type: array
+          description: The CSV lines, header first. Every cell is text.
+          items:
+            type: array
+            items:
+              type: string
+    Export:
+      type: object
+      required:
+        - id
+        - kind
+        - status
+        - url
+        - expires_at
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - ready
+            - failed
+        url:
+          type:
+            - string
+            - "null"
+          description: Signed GET URL, valid 15 minutes. null unless the export is ready.
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    ShareLinkRequest:
+      type: object
+      required:
+        - kind
+        - ref_id
+      properties:
+        kind:
+          type: string
+        ref_id:
+          type: string
+        ttl_minutes:
+          type: integer
+          minimum: 1
+          maximum: 10080
+          default: 1440
+    ShareLink:
+      type: object
+      required:
+        - token
+        - expires_at
+      properties:
+        token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    SharedRef:
+      type: object
+      required:
+        - kind
+        - ref_id
+      properties:
+        kind:
+          type: string
+        ref_id:
+          type: string
+    CloseBusinessDayRequest:
+      type: object
+      properties:
+        business_date:
+          type: string
+          format: date
+          description: Business date to close, for example 2026-11-19.
+    JobName:
+      type: string
+      enum: [close-business-day, forecast, weather-sync, cost-refresh, cleanup-unconfirmed-photos]
+    ScheduledJob:
+      type: object
+      additionalProperties: false
+      required: [name, runs_at, status, last_run_at]
+      properties:
+        name:
+          $ref: "#/components/schemas/JobName"
+        runs_at:
+          description: Time of the day in Europe/Madrid.
+          type: string
+          pattern: "^([01]\\d|2[0-3]):[0-5]\\d$"
+        status:
+          description: How the last run went. Null when the job never ran.
+          type: [string, "null"]
+          enum: [running, done, failed, null]
+        last_run_at:
+          description: When the last run ended, or started while it runs.
+          type: [string, "null"]
+          format: date-time
+    JobList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduledJob"
+    JobRunReport:
+      type: object
+      additionalProperties: false
+      required: [name, status, started_at, finished_at]
+      properties:
+        name:
+          type: string
+          enum: [forecast, weather-sync, cost-refresh, cleanup-unconfirmed-photos]
+        status:
+          type: string
+          enum: [done, failed]
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+    JobRun:
+      type: object
+      required:
+        - name
+        - run_key
+        - status
+      properties:
+        name:
+          type: string
+        run_key:
+          type: string
+        status:
+          type: string
+          enum:
+            - running
+            - done
+            - failed
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              pattern: ^[a-z][a-z0-9_]*$
+              description: Lowercase snake_case error code.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+    Money:
+      type: integer
+      minimum: 0
+      description: Amount in euro cents (integer, never decimals).
+    CursorPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items: {}
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replays the stored response for 24 h. Same key with another body answers 422 idempotency_key_reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+  responses:
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Signed in but not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+openapi: 3.1.0
+info:
+  title: Bar Praza Ops API
+  version: 0.6.0
+  description: "HTTP contract of the ops service. Errors use { error: { code, message } } with lowercase codes. Money is integer euro cents. x-access is one of pub, auth, admin:<permission>, hook, sys."
+servers:
+  - url: /api/v1
+tags:
+  - name: ops
