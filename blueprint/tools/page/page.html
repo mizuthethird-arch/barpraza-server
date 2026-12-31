@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bar Praza Server blueprint</title>
+<meta name="claude:search" content="@@SEARCH@@">
+<style>
+@@STYLE@@
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <div class="eyebrow" id="subtitle"></div>
+      <h1 id="title">Bar Praza Server blueprint</h1>
+      <p id="pitch"></p>
+    </div>
+    <div class="hact"><button class="btn" id="theme-toggle">Theme</button></div>
+  </header>
+  <p class="livebar" id="livebar"></p>
+  <nav class="tabs" id="tabs" aria-label="Views"></nav>
+  <main id="views"></main>
+</div>
+<div class="mback" id="modal" hidden></div>
+<div id="live" class="sr" role="status" aria-live="polite"></div>
+<script type="application/json" id="plan-data">@@PLAN@@</script>
+<script>
+(function () {
+'use strict';
+@@SCRIPT@@
+})();
+</script>
+</body>
+</html>

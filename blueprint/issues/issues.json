@@ -1,0 +1,3613 @@
+[
+ {
+  "task": "T001",
+  "title": "T001 · Create the workspace and the container",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: ARCH",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T002",
+  "title": "T002 · Build settings and errors",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T003",
+  "title": "T003 · Build logging and redaction",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T004",
+  "title": "T004 · Build the telemetry export",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T005",
+  "title": "T005 · Build the router base",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T006",
+  "title": "T006 · Build workers that survive a panic",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T007",
+  "title": "T007 · Build shutdown and request guards",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T008",
+  "title": "T008 · Build the limits on heavy work",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T009",
+  "title": "T009 · Build sign-in guards and key set",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T010",
+  "title": "T010 · Read contracts and check events",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T011",
+  "title": "T011 · Check the venue contract",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T012",
+  "title": "T012 · Check the order and payment contracts",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T013",
+  "title": "T013 · Check the people contracts",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T014",
+  "title": "T014 · Check the back office contracts",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T015",
+  "title": "T015 · Check booking, printing and channels",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T016",
+  "title": "T016 · Check the menu, approvals and gaps",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T017",
+  "title": "T017 · Check all contracts at once",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T018",
+  "title": "T018 · Write the ports between modules",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: ARCH",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T019",
+  "title": "T019 · Create the MySQL of the tests",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: DO"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T020",
+  "title": "T020 · Build pools, transactions, migrations",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T021",
+  "title": "T021 · Build the migration command",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T022",
+  "title": "T022 · Build outbox, audit and relay",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T023",
+  "title": "T023 · Build flags, jobs and clock",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T024",
+  "title": "T024 · Build rate limits and safe repeats",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T025",
+  "title": "T025 · Prove the relay comes back",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T026",
+  "title": "T026 · Build the subscribers with retries",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T027",
+  "title": "T027 · Build the order of events",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T028",
+  "title": "T028 · Build the worker without inbox",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T029",
+  "title": "T029 · Create the local stack and its secrets",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: DO",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T030",
+  "title": "T030 · Write the settings of all modules",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: DO"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T031",
+  "title": "T031 · Bring the mock providers over",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: DO"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T032",
+  "title": "T032 · Build the object storage",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T033",
+  "title": "T033 · Build the webhook and order tools",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: DO"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T034",
+  "title": "T034 · Build the test databases",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T035",
+  "title": "T035 · Build tokens and contract checks",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T036",
+  "title": "T036 · Build the running binary for tests",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T037",
+  "title": "T037 · Create the pipeline",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: DO",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T038",
+  "title": "T038 · Enforce the test layers",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T039",
+  "title": "T039 · Check that no old test is lost",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T040",
+  "title": "T040 · Record the results of the old suites",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T041",
+  "title": "T041 · Keep local proofs out of the repo",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: QA"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T042",
+  "title": "T042 · Close the foundation",
+  "labels": [
+   "module: foundation",
+   "phase: P00",
+   "role: PM",
+   "risk: high"
+  ],
+  "milestone": "P00 Foundation"
+ },
+ {
+  "task": "T043",
+  "title": "T043 · Start the gateway module",
+  "labels": [
+   "module: gateway",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T044",
+  "title": "T044 · Port the route table",
+  "labels": [
+   "module: gateway",
+   "phase: P01",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T045",
+  "title": "T045 · Port identity, CSRF and limits",
+  "labels": [
+   "module: gateway",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T046",
+  "title": "T046 · Port streams and upgrades",
+  "labels": [
+   "module: gateway",
+   "phase: P01",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T047",
+  "title": "T047 · Prove the edge is the same",
+  "labels": [
+   "module: gateway",
+   "phase: P01",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T048",
+  "title": "T048 · Set up the identity crate and its tables",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: DATA"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T049",
+  "title": "T049 · Seed the roles and the test accounts",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: DATA"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T050",
+  "title": "T050 · Read and check the settings",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T051",
+  "title": "T051 · Write the pure rules of sign-in",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T336",
+  "title": "T336 · Ask staff for a longer password",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T052",
+  "title": "T052 · Write the rules of the second factor",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T053",
+  "title": "T053 · Check request bodies and shape answers",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T054",
+  "title": "T054 · Sign tokens and write cookies",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T055",
+  "title": "T055 · Limit tries and requests",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T056",
+  "title": "T056 · Write audit entries, mails and account rows",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T057",
+  "title": "T057 · Check the origin and read the request",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T058",
+  "title": "T058 · Build the router and answer errors",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T339",
+  "title": "T339 · Lock the account before its sessions",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T059",
+  "title": "T059 · Open and end sessions",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T060",
+  "title": "T060 · Renew a session with a refresh token",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T337",
+  "title": "T337 · End everything that is open in an account",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T061",
+  "title": "T061 · Guard the routes of identity",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T062",
+  "title": "T062 · Sign staff in with a password",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T063",
+  "title": "T063 · Renew and end a staff session",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T064",
+  "title": "T064 · Check PINs and count wrong ones",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T065",
+  "title": "T065 · Store the token of a remembered device",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T066",
+  "title": "T066 · Remember a device at the sign-in",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T067",
+  "title": "T067 · Confirm risky actions with the PIN",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T068",
+  "title": "T068 · Unlock a tablet with the PIN",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T069",
+  "title": "T069 · Set the own PIN",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T070",
+  "title": "T070 · Hand a tablet over with the PIN",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T071",
+  "title": "T071 · Pair a tablet with a code",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T072",
+  "title": "T072 · List, watch and disconnect devices",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T073",
+  "title": "T073 · Change what a role may do",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T074",
+  "title": "T074 · Invite a colleague",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T075",
+  "title": "T075 · Manage the team",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T076",
+  "title": "T076 · Sign in with a code by mail",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T077",
+  "title": "T077 · Reset a lost password",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T078",
+  "title": "T078 · Register and sign in customers",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T079",
+  "title": "T079 · Renew and end a customer session",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T340",
+  "title": "T340 · Write a session only for a checked account",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T080",
+  "title": "T080 · Reset the lost password of a guest",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T081",
+  "title": "T081 · Show a guest their account and sessions",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T082",
+  "title": "T082 · Change a customer account",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T083",
+  "title": "T083 · Talk to the sign-in provider",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T084",
+  "title": "T084 · Link accounts of the provider",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T085",
+  "title": "T085 · Serve the sign-in with the provider",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T086",
+  "title": "T086 · Check what an authenticator sends",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T087",
+  "title": "T087 · Add codes of an authenticator app",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T088",
+  "title": "T088 · Sign in with a passkey",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T089",
+  "title": "T089 · Keep the last factor of an owner",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T090",
+  "title": "T090 · Ask owners for a second step",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T091",
+  "title": "T091 · Set up the second step of an owner",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T341",
+  "title": "T341 · Hold one order of locks on every way in",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T338",
+  "title": "T338 · Join guest records of a confirmed email",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T092",
+  "title": "T092 · Ask everybody who has an authenticator",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T093",
+  "title": "T093 · Prove what each session may not do",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T094",
+  "title": "T094 · Offer identity to the other modules",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T095",
+  "title": "T095 · Erase a customer account",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T096",
+  "title": "T096 · Delete what is no longer needed",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: BE"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T097",
+  "title": "T097 · Prove that identity matches its contract",
+  "labels": [
+   "module: identity",
+   "phase: P01",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P01 Edge and identity"
+ },
+ {
+  "task": "T098",
+  "title": "T098 · Start the realtime module",
+  "labels": [
+   "module: realtime",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T099",
+  "title": "T099 · Port what each event shows",
+  "labels": [
+   "module: realtime",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T100",
+  "title": "T100 · Port the console stream",
+  "labels": [
+   "module: realtime",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T101",
+  "title": "T101 · Port the display stream",
+  "labels": [
+   "module: realtime",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T102",
+  "title": "T102 · Connect the hub to the bus",
+  "labels": [
+   "module: realtime",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T103",
+  "title": "T103 · Prove the live stream is the same",
+  "labels": [
+   "module: realtime",
+   "phase: P02",
+   "role: QA"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T104",
+  "title": "T104 · Set up the venue crate, tables and seed",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T105",
+  "title": "T105 · Port the business clock",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T106",
+  "title": "T106 · Port the venue status and order pauses",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T107",
+  "title": "T107 · Port weekly hours and special closures",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T108",
+  "title": "T108 · Port settings, order rules and the audit log",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T109",
+  "title": "T109 · Port bar data, amenities, FAQ and the PIN check",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T110",
+  "title": "T110 · Port tables, zones and demo codes",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T111",
+  "title": "T111 · Port the rules other modules read",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T112",
+  "title": "T112 · Port the Google listing sync",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T113",
+  "title": "T113 · Prove that venue matches its contract",
+  "labels": [
+   "module: venue",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T114",
+  "title": "T114 · Set up the catalog crate, tables and seed",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T115",
+  "title": "T115 · Port the pure rules of the carta",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T116",
+  "title": "T116 · Port the dashboard list and availability",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T117",
+  "title": "T117 · Port the writes of categories and dishes",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T118",
+  "title": "T118 · Port the public carta",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T119",
+  "title": "T119 · Port prices, allergens and pairings of a dish",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T120",
+  "title": "T120 · Port dish photos",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T121",
+  "title": "T121 · Port Hoy en la barra",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T122",
+  "title": "T122 · Port translations and accepted descriptions",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T123",
+  "title": "T123 · Port modifier groups",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T124",
+  "title": "T124 · Port combos",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T125",
+  "title": "T125 · Show options and combos on the menu",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T126",
+  "title": "T126 · Port the allergens of options",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T127",
+  "title": "T127 · Filter the menu by the allergens of options",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T128",
+  "title": "T128 · Port the full dish form and the languages",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T129",
+  "title": "T129 · Port prices by time",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T130",
+  "title": "T130 · Port the stock events",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T131",
+  "title": "T131 · Prove that catalog matches its contract",
+  "labels": [
+   "module: catalog",
+   "phase: P02",
+   "role: BE"
+  ],
+  "milestone": "P02 Venue and menu"
+ },
+ {
+  "task": "T132",
+  "title": "T132 · Set up the ordering crate, tables and seed",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T133",
+  "title": "T133 · Port the rules of time and offers",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T134",
+  "title": "T134 · Port the rules of money and choices",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T135",
+  "title": "T135 · Port the pickup slots",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T136",
+  "title": "T136 · Port the copy of the carta",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T137",
+  "title": "T137 · Port the order saga",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T138",
+  "title": "T138 · Port quotes and promo codes",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T139",
+  "title": "T139 · Port placing an order",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T140",
+  "title": "T140 · Port options, combos and offers in orders",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T141",
+  "title": "T141 · Port the moves of an order",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T142",
+  "title": "T142 · Port what payments report",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T143",
+  "title": "T143 · Port the tickets of the staff",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T144",
+  "title": "T144 · Port options and offers on tickets",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T145",
+  "title": "T145 · Port the way to the kitchen",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T146",
+  "title": "T146 · Port the order list of the dashboard",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T147",
+  "title": "T147 · Port the console and the display",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T148",
+  "title": "T148 · Port the live tracking of an order",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T149",
+  "title": "T149 · Port the orders of a customer",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T150",
+  "title": "T150 · Port orders from a table QR",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T151",
+  "title": "T151 · Port the table bill and the calls",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T152",
+  "title": "T152 · Port erasure and retention",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T153",
+  "title": "T153 · Port platform orders and exports",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T154",
+  "title": "T154 · Prove the money rules of ordering",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T155",
+  "title": "T155 · Prove that ordering matches its contract",
+  "labels": [
+   "module: ordering",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T156",
+  "title": "T156 · Set up the payments crate, tables and seed",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T157",
+  "title": "T157 · Port the pure money rules",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T158",
+  "title": "T158 · Port the payment provider and settings",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T159",
+  "title": "T159 · Port taking a payment at the bar",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T160",
+  "title": "T160 · Port splitting the bill",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T161",
+  "title": "T161 · Port giving something for free",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T162",
+  "title": "T162 · Port refunds",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T163",
+  "title": "T163 · Port the till shifts",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T164",
+  "title": "T164 · Port online payments",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T165",
+  "title": "T165 · Port refunds of online payments",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T166",
+  "title": "T166 · Port the saved cards of a customer",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T167",
+  "title": "T167 · Port the money of gift cards",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T168",
+  "title": "T168 · Port history, customer data and erasure",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T169",
+  "title": "T169 · Settle bar and online payment of one order",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T170",
+  "title": "T170 · Prove the money rules of payments",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T171",
+  "title": "T171 · Prove that payments matches its contract",
+  "labels": [
+   "module: payments",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T172",
+  "title": "T172 · Set up the hardware crate, tables and seed",
+  "labels": [
+   "module: hardware",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T173",
+  "title": "T173 · Port the printers of the panel",
+  "labels": [
+   "module: hardware",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T174",
+  "title": "T174 · Port the print queue and its long poll",
+  "labels": [
+   "module: hardware",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T175",
+  "title": "T175 · Port confirmations, retries and the silence warning",
+  "labels": [
+   "module: hardware",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T176",
+  "title": "T176 · Port stations and kitchen screens",
+  "labels": [
+   "module: hardware",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T177",
+  "title": "T177 · Port the subscriber of order events",
+  "labels": [
+   "module: hardware",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T178",
+  "title": "T178 · Port the comanda and the printer connection",
+  "labels": [
+   "module: hardware",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T179",
+  "title": "T179 · Port the loop of the print bridge",
+  "labels": [
+   "module: hardware",
+   "phase: P03",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T180",
+  "title": "T180 · Prove that hardware matches its contract",
+  "labels": [
+   "module: hardware",
+   "phase: P03",
+   "role: BE"
+  ],
+  "milestone": "P03 Orders and money"
+ },
+ {
+  "task": "T181",
+  "title": "T181 · Lay the procurement crate, schema and settings",
+  "labels": [
+   "module: procurement",
+   "phase: P04",
+   "role: DATA"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T182",
+  "title": "T182 · Port the pure rules and the port adapters",
+  "labels": [
+   "module: procurement",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T183",
+  "title": "T183 · Port supplier prices and the cost refresh",
+  "labels": [
+   "module: procurement",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T184",
+  "title": "T184 · Port purchase orders",
+  "labels": [
+   "module: procurement",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T185",
+  "title": "T185 · Port supplier invoices",
+  "labels": [
+   "module: procurement",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T186",
+  "title": "T186 · Prove procurement equals the original",
+  "labels": [
+   "module: procurement",
+   "phase: P04",
+   "role: QA"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T187",
+  "title": "T187 · Lay the customers crate, schema and settings",
+  "labels": [
+   "module: customers",
+   "phase: P04",
+   "role: DATA"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T188",
+  "title": "T188 · Port the customer list and the order consumer",
+  "labels": [
+   "module: customers",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T189",
+  "title": "T189 · Port preferences and consents",
+  "labels": [
+   "module: customers",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T190",
+  "title": "T190 · Port the access and erasure requests",
+  "labels": [
+   "module: customers",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T191",
+  "title": "T191 · Tie an account only by its id or a confirmed email",
+  "labels": [
+   "module: customers",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T192",
+  "title": "T192 · Prove customers equals the original",
+  "labels": [
+   "module: customers",
+   "phase: P04",
+   "role: QA"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T193",
+  "title": "T193 · Lay the notify crate, schema and settings",
+  "labels": [
+   "module: notify",
+   "phase: P04",
+   "role: DATA"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T194",
+  "title": "T194 · Port the texts and the pure rules",
+  "labels": [
+   "module: notify",
+   "phase: P04",
+   "role: BE"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T195",
+  "title": "T195 · Port the mail, SMS, WhatsApp and push senders",
+  "labels": [
+   "module: notify",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T196",
+  "title": "T196 · Port the event consumer and the retry worker",
+  "labels": [
+   "module: notify",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T197",
+  "title": "T197 · Port the web push subscriptions",
+  "labels": [
+   "module: notify",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T198",
+  "title": "T198 · Port the staff alerts",
+  "labels": [
+   "module: notify",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T199",
+  "title": "T199 · Port the WhatsApp and SMS messages",
+  "labels": [
+   "module: notify",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T200",
+  "title": "T200 · Port the messages other modules ask for",
+  "labels": [
+   "module: notify",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T201",
+  "title": "T201 · Prove notify equals the original",
+  "labels": [
+   "module: notify",
+   "phase: P04",
+   "role: QA"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T202",
+  "title": "T202 · Set up the inventory crate, tables and seed",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T203",
+  "title": "T203 · Port barcodes, levels and recipe sums",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T204",
+  "title": "T204 · Port the suppliers",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T205",
+  "title": "T205 · Port the stock items and barcodes",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T206",
+  "title": "T206 · Port the stock movements",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T207",
+  "title": "T207 · Port the recipes and the port",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T208",
+  "title": "T208 · Port the full counts",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T209",
+  "title": "T209 · Port the names of the dishes",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T210",
+  "title": "T210 · Port the stock of orders and purchases",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T211",
+  "title": "T211 · Port the shopping list and its link",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T212",
+  "title": "T212 · Prove that inventory matches its contract",
+  "labels": [
+   "module: inventory",
+   "phase: P04",
+   "role: BE"
+  ],
+  "milestone": "P04 Stock and customers"
+ },
+ {
+  "task": "T213",
+  "title": "T213 · Lay the reports crate, schema and settings",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: DATA"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T214",
+  "title": "T214 · Port the report rules",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T215",
+  "title": "T215 · Port the event consumer and the analytics tables",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T216",
+  "title": "T216 · Port the report of today",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T217",
+  "title": "T217 · Port the reports of a period",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T218",
+  "title": "T218 · Port the margins and the prep list",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T219",
+  "title": "T219 · Port the exports",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T220",
+  "title": "T220 · Port the rebuild job",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T221",
+  "title": "T221 · Port the browser events and errors",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T222",
+  "title": "T222 · Prove reports equals the original",
+  "labels": [
+   "module: reports",
+   "phase: P05",
+   "role: QA"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T223",
+  "title": "T223 · Lay the ops crate, schema and settings",
+  "labels": [
+   "module: ops",
+   "phase: P05",
+   "role: DATA"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T224",
+  "title": "T224 · Port the audit log",
+  "labels": [
+   "module: ops",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T225",
+  "title": "T225 · Port the feature flags",
+  "labels": [
+   "module: ops",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T226",
+  "title": "T226 · Port the exports and the share links",
+  "labels": [
+   "module: ops",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T227",
+  "title": "T227 · Port the close of the day and the job list",
+  "labels": [
+   "module: ops",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T228",
+  "title": "T228 · Port the approvals",
+  "labels": [
+   "module: ops",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T229",
+  "title": "T229 · Port the taps of an offline console",
+  "labels": [
+   "module: ops",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T230",
+  "title": "T230 · Prove ops equals the original",
+  "labels": [
+   "module: ops",
+   "phase: P05",
+   "role: QA"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T231",
+  "title": "T231 · Lay the content crate, schema and settings",
+  "labels": [
+   "module: content",
+   "phase: P05",
+   "role: DATA"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T232",
+  "title": "T232 · Port the agenda",
+  "labels": [
+   "module: content",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T233",
+  "title": "T233 · Port the pages",
+  "labels": [
+   "module: content",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T234",
+  "title": "T234 · Port the announcements",
+  "labels": [
+   "module: content",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T235",
+  "title": "T235 · Port the image uploads",
+  "labels": [
+   "module: content",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T236",
+  "title": "T236 · Port the Instagram posts",
+  "labels": [
+   "module: content",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T237",
+  "title": "T237 · Prove content equals the original",
+  "labels": [
+   "module: content",
+   "phase: P05",
+   "role: QA"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T238",
+  "title": "T238 · Set up the fiscal crate, tables and seed",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T239",
+  "title": "T239 · Port VAT, dates and the record hash",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T240",
+  "title": "T240 · Port the subscriber of sales and closings",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T241",
+  "title": "T241 · Port issuing the invoice of an order",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T242",
+  "title": "T242 · Port the corrective invoice",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T243",
+  "title": "T243 · Port the invoice book",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T244",
+  "title": "T244 · Port the check of the record chain",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T245",
+  "title": "T245 · Port sending the records to the tax office",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T246",
+  "title": "T246 · Port the Z report of a shift and a day",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T247",
+  "title": "T247 · Port the accounting files and targets",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T248",
+  "title": "T248 · Port the accounting export and its clean-up",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T249",
+  "title": "T249 · Prove the money rules of fiscal",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T250",
+  "title": "T250 · Prove that fiscal matches its contract",
+  "labels": [
+   "module: fiscal",
+   "phase: P05",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P05 Reports and records"
+ },
+ {
+  "task": "T251",
+  "title": "T251 · Lay the growth crate, schema and settings",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: DATA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T252",
+  "title": "T252 · Port the stamp card",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T253",
+  "title": "T253 · Port the promo codes",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T254",
+  "title": "T254 · Port the ratings",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: BE"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T255",
+  "title": "T255 · Port the review requests",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: BE"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T256",
+  "title": "T256 · Port selling gift cards",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T257",
+  "title": "T257 · Port paying with a gift card",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T258",
+  "title": "T258 · Settle a gift card redemption once",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T259",
+  "title": "T259 · Port the order events and the erasure",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T260",
+  "title": "T260 · Prove the money rules of growth",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: QA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T261",
+  "title": "T261 · Prove growth equals the original",
+  "labels": [
+   "module: growth",
+   "phase: P06",
+   "role: QA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T262",
+  "title": "T262 · Lay the booking crate, schema and settings",
+  "labels": [
+   "module: booking",
+   "phase: P06",
+   "role: DATA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T263",
+  "title": "T263 · Port hours, capacity and contacts",
+  "labels": [
+   "module: booking",
+   "phase: P06",
+   "role: BE"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T264",
+  "title": "T264 · Port the table QR codes",
+  "labels": [
+   "module: booking",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T265",
+  "title": "T265 · Port the reservations",
+  "labels": [
+   "module: booking",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T266",
+  "title": "T266 · Port the SMS of a reservation",
+  "labels": [
+   "module: booking",
+   "phase: P06",
+   "role: BE"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T267",
+  "title": "T267 · Port the event sign-ups",
+  "labels": [
+   "module: booking",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T268",
+  "title": "T268 · Port the waitlist",
+  "labels": [
+   "module: booking",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T269",
+  "title": "T269 · Prove booking equals the original",
+  "labels": [
+   "module: booking",
+   "phase: P06",
+   "role: QA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T270",
+  "title": "T270 · Lay the staffing crate, schema and settings",
+  "labels": [
+   "module: staffing",
+   "phase: P06",
+   "role: DATA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T271",
+  "title": "T271 · Port the rules of the record",
+  "labels": [
+   "module: staffing",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T272",
+  "title": "T272 · Port clock-in and clock-out",
+  "labels": [
+   "module: staffing",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T273",
+  "title": "T273 · Port corrections, list and export",
+  "labels": [
+   "module: staffing",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T274",
+  "title": "T274 · Port the four-year retention",
+  "labels": [
+   "module: staffing",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T275",
+  "title": "T275 · Port the rota and the calendar feed",
+  "labels": [
+   "module: staffing",
+   "phase: P06",
+   "role: BE"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T276",
+  "title": "T276 · Port the tip pools",
+  "labels": [
+   "module: staffing",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T277",
+  "title": "T277 · Prove the money rules of staffing",
+  "labels": [
+   "module: staffing",
+   "phase: P06",
+   "role: QA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T278",
+  "title": "T278 · Prove staffing equals the original",
+  "labels": [
+   "module: staffing",
+   "phase: P06",
+   "role: QA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T279",
+  "title": "T279 · Lay the channels crate, schema and settings",
+  "labels": [
+   "module: channels",
+   "phase: P06",
+   "role: DATA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T280",
+  "title": "T280 · Port signatures, shapes and the secret box",
+  "labels": [
+   "module: channels",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T281",
+  "title": "T281 · Port the delivery channels",
+  "labels": [
+   "module: channels",
+   "phase: P06",
+   "role: BE"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T282",
+  "title": "T282 · Port the WhatsApp conversations",
+  "labels": [
+   "module: channels",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T283",
+  "title": "T283 · Port the orders of the platforms",
+  "labels": [
+   "module: channels",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T284",
+  "title": "T284 · Port the API keys and the public API",
+  "labels": [
+   "module: channels",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T285",
+  "title": "T285 · Port the outgoing webhooks",
+  "labels": [
+   "module: channels",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T286",
+  "title": "T286 · Port the subscriber",
+  "labels": [
+   "module: channels",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T287",
+  "title": "T287 · Prove channels equals the original",
+  "labels": [
+   "module: channels",
+   "phase: P06",
+   "role: QA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T288",
+  "title": "T288 · Lay the intel crate, schema and settings",
+  "labels": [
+   "module: intel",
+   "phase: P06",
+   "role: DATA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T289",
+  "title": "T289 · Port the forecast rules and the prompt",
+  "labels": [
+   "module: intel",
+   "phase: P06",
+   "role: BE"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T290",
+  "title": "T290 · Port the three providers and the ports",
+  "labels": [
+   "module: intel",
+   "phase: P06",
+   "role: BE"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T291",
+  "title": "T291 · Port the text drafts",
+  "labels": [
+   "module: intel",
+   "phase: P06",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T292",
+  "title": "T292 · Port the forecast",
+  "labels": [
+   "module: intel",
+   "phase: P06",
+   "role: BE"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T293",
+  "title": "T293 · Prove intel equals the original",
+  "labels": [
+   "module: intel",
+   "phase: P06",
+   "role: QA"
+  ],
+  "milestone": "P06 Growth and extras"
+ },
+ {
+  "task": "T294",
+  "title": "T294 · Start and stop the server in order",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: ARCH"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T295",
+  "title": "T295 · Prove the 21 modules are joined",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: ARCH",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T296",
+  "title": "T296 · Put the site in front of the server",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: DO"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T297",
+  "title": "T297 · Run the five nightly jobs in the server",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T298",
+  "title": "T298 · Load the menu and the demo data",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: BE"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T299",
+  "title": "T299 · Prove the order flow end to end",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: BE",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T300",
+  "title": "T300 · Prove every event reaches its reader",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T301",
+  "title": "T301 · Prove early events are not lost",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T302",
+  "title": "T302 · Check the frozen contract",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T303",
+  "title": "T303 · Bring dashboards and alerts over",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: DO"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T304",
+  "title": "T304 · Prove nothing is lost in a failure",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T305",
+  "title": "T305 · Prove export and erasure everywhere",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T306",
+  "title": "T306 · Attack the whole server",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T307",
+  "title": "T307 · Attack data, secrets and the site",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T308",
+  "title": "T308 · Bring the browser runner over",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T309",
+  "title": "T309 · Walk the journeys: public pages",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T310",
+  "title": "T310 · Run the browser specs: public pages",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T311",
+  "title": "T311 · Walk the journeys: orders and tables",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T312",
+  "title": "T312 · Run the browser specs: orders, screens",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T313",
+  "title": "T313 · Walk the journeys: money and stock",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T314",
+  "title": "T314 · Run the browser specs: money and stock",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T315",
+  "title": "T315 · Walk the journeys: staff and customers",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T316",
+  "title": "T316 · Run the browser specs: staff, customers",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T317",
+  "title": "T317 · Prove the Saturday load",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T318",
+  "title": "T318 · Prove the speed of every route",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T319",
+  "title": "T319 · Run the whole system every night",
+  "labels": [
+   "module: integration",
+   "phase: P07",
+   "role: DO"
+  ],
+  "milestone": "P07 Integration and hardening"
+ },
+ {
+  "task": "T320",
+  "title": "T320 · Build the release image",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: DO",
+   "risk: high"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T321",
+  "title": "T321 · Bring the platform commands over",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: DO"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T322",
+  "title": "T322 · Settings and secrets of production",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: SEC",
+   "risk: high"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T323",
+  "title": "T323 · Move the data of the old schemas",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: DATA",
+   "risk: high"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T324",
+  "title": "T324 · Move the numbers of ClickHouse",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: DATA",
+   "risk: high"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T325",
+  "title": "T325 · Back up and restore",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: DO",
+   "risk: high"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T326",
+  "title": "T326 · Watch the private production",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: DO"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T327",
+  "title": "T327 · Bring the documents over",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: DO"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T328",
+  "title": "T328 · Write the comparison tool",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T329",
+  "title": "T329 · Compare old and new side by side",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: QA",
+   "risk: high"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T330",
+  "title": "T330 · Run the bar privately for one day",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: DO",
+   "risk: high"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T331",
+  "title": "T331 · Write the scripts of the switch",
+  "labels": [
+   "module: production",
+   "phase: P08",
+   "role: DO",
+   "risk: high"
+  ],
+  "milestone": "P08 Private production"
+ },
+ {
+  "task": "T332",
+  "title": "T332 · Rehearse the switch and the way back",
+  "labels": [
+   "module: cutover",
+   "phase: P09",
+   "role: DO",
+   "risk: high"
+  ],
+  "milestone": "P09 Cut-over"
+ },
+ {
+  "task": "T333",
+  "title": "T333 · Switch the bar to the new server",
+  "labels": [
+   "module: cutover",
+   "phase: P09",
+   "role: DO",
+   "risk: high"
+  ],
+  "milestone": "P09 Cut-over"
+ },
+ {
+  "task": "T334",
+  "title": "T334 · Take the old containers away",
+  "labels": [
+   "module: cutover",
+   "phase: P09",
+   "role: DO",
+   "risk: high"
+  ],
+  "milestone": "P09 Cut-over"
+ },
+ {
+  "task": "T335",
+  "title": "T335 · Close the old repositories",
+  "labels": [
+   "module: cutover",
+   "phase: P09",
+   "role: PM"
+  ],
+  "milestone": "P09 Cut-over"
+ }
+]

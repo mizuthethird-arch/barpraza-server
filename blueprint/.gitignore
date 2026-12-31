@@ -1,0 +1,6 @@
+__pycache__/
+/sources
+# working files of the plan, kept out of the public repository until the switch
+/BRIEF.md
+/fragments/
+/inventory/
