@@ -6,3 +6,6 @@ publish = false
 
 [dev-dependencies]
 toml.workspace = true
+
+[lints]
+workspace = true

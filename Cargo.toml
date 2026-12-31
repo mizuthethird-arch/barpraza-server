@@ -1,6 +1,37 @@
 [workspace]
 resolver = "3"
-members = ["crates/testkit"]
+members = ["crates/*"]
 
 [workspace.dependencies]
 toml = "1.2.3" # reads the Cargo.toml files in the workspace tests
+
+kernel = { path = "crates/kernel" }
+contracts = { path = "crates/contracts" }
+testkit = { path = "crates/testkit" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+cast_precision_loss = "deny"
+
+# Small test builds: no debug info. The two password hashes are too slow without optimisation.
+[profile.dev]
+debug = false
+strip = "symbols"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.release]
+overflow-checks = true
