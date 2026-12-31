@@ -1,11 +1,11 @@
 //! Loads the openapi documents of the services.
 //! They stand in `openapi/` of this crate, or in `openapi/` of the folder that CONTRACTS_DIR names.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use serde_json::{Map, Value, json};
+use saphyr::{LoadableYamlNode, Scalar, Yaml};
+use serde_json::{Map, Number, Value, json};
 use thiserror::Error;
 
 const METHODS: [&str; 8] = [
@@ -59,8 +59,7 @@ pub(crate) fn contracts_dir() -> PathBuf {
 impl Document {
     /// Reads the text of a document.
     pub fn parse(text: &str) -> Result<Document, OpenapiError> {
-        let raw: Value = serde_yaml_ng::from_str(&rename_repeated_anchors(text))
-            .map_err(|error| OpenapiError::Invalid(error.to_string()))?;
+        let raw = read_yaml(text)?;
         let resolved = resolve(&raw, &raw, &mut Vec::new())?;
         Ok(Document { raw, resolved })
     }
@@ -107,55 +106,36 @@ fn operation(method: &str, path: &str, written: &Value) -> Operation {
     }
 }
 
-/// serde_yaml_ng mixes up aliases when an anchor name is defined twice.
-/// So every later definition, and the aliases that follow it, get a name of their own.
-fn rename_repeated_anchors(text: &str) -> String {
-    let mut definitions = HashMap::new();
-    let lines: Vec<String> = text
-        .split('\n')
-        .map(|line| rename_in_line(line, &mut definitions))
-        .collect();
-    lines.join("\n")
+/// The one document of a YAML text, as JSON.
+fn read_yaml(text: &str) -> Result<Value, OpenapiError> {
+    let invalid = |problem: String| OpenapiError::Invalid(problem);
+    let documents = Yaml::load_from_str(text).map_err(|error| invalid(error.to_string()))?;
+    match documents.as_slice() {
+        [document] if !document.is_null() => to_json(document).map_err(invalid),
+        [_] | [] => Err(invalid("the document is empty".to_string())),
+        _ => Err(invalid("there is more than one document".to_string())),
+    }
 }
 
-/// An anchor or an alias is a word that follows `key:` or the `-` of a list.
-fn rename_in_line(line: &str, definitions: &mut HashMap<String, u32>) -> String {
-    let mut previous = "";
-    let mut words = Vec::new();
-    for word in line.split(' ') {
-        if previous.ends_with(':') || previous == "-" {
-            words.push(rename_word(word, definitions));
-        } else {
-            words.push(word.to_string());
-        }
-        if !word.is_empty() {
-            previous = word;
-        }
-    }
-    words.join(" ")
-}
-
-fn rename_word(word: &str, definitions: &mut HashMap<String, u32>) -> String {
-    let Some(sign) = word.chars().next().filter(|c| matches!(c, '&' | '*')) else {
-        return word.to_string();
-    };
-    let name = word[1..].trim_end();
-    let is_name = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    if !is_name {
-        return word.to_string();
-    }
-
-    let count = definitions.entry(name.to_string()).or_insert(0);
-    if sign == '&' {
-        *count += 1;
-    }
-    if *count > 1 {
-        format!("{sign}{name}-again{count}")
-    } else {
-        word.to_string()
+/// A date without quotes is a text here. A key must be a text, as in JSON.
+fn to_json(yaml: &Yaml) -> Result<Value, String> {
+    match yaml {
+        Yaml::Value(Scalar::Null) => Ok(Value::Null),
+        Yaml::Value(Scalar::Boolean(boolean)) => Ok(Value::from(*boolean)),
+        Yaml::Value(Scalar::Integer(integer)) => Ok(Value::from(*integer)),
+        Yaml::Value(Scalar::FloatingPoint(number)) => Number::from_f64(number.into_inner())
+            .map(Value::Number)
+            .ok_or_else(|| format!("{number} is not a number of JSON")),
+        Yaml::Value(Scalar::String(text)) => Ok(Value::from(text.as_ref())),
+        Yaml::Sequence(items) => items.iter().map(to_json).collect(),
+        Yaml::Mapping(entries) => entries
+            .iter()
+            .map(|(key, value)| {
+                let key = key.as_str().ok_or("a key is not a text")?;
+                Ok((key.to_string(), to_json(value)?))
+            })
+            .collect(),
+        _ => Err("a value has no form in JSON".to_string()),
     }
 }
 
