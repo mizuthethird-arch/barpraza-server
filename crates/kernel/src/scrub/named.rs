@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::fields::is_exact_secret_name;
+use super::fields::{is_exact_secret_name, is_secret_key};
 use super::{ends_word, length_until, scheme_length};
 use crate::redact::{REDACTED, is_secret_name};
 
@@ -25,10 +25,14 @@ pub(super) fn named_value(text: &[u8], at: usize) -> Option<Range<usize>> {
     let escapes = length_until(&text[start..], |byte| byte != b'\\');
     let is_code = name.eq_ignore_ascii_case("code");
     match text.get(start + escapes) {
-        Some(&quote @ (b'"' | b'\'')) => {
-            let value = quoted_value(text, start + escapes + 1, quote, escapes);
-            (!is_code || is_one_time_code(&text[value.clone()])).then_some(value)
+        Some(&quote @ (b'"' | b'\'')) if is_code => {
+            one_time_code(text, start + escapes + 1, quote, escapes)
         }
+        Some(&quote @ (b'"' | b'\'')) => {
+            Some(quoted_value(text, start + escapes + 1, quote, escapes))
+        }
+        // Without quotes a value ends with its line: the next line is not the value.
+        _ if has_line_end(&text[at..start]) => None,
         // A code without quotes tells what went wrong.
         _ if is_code => None,
         _ if text[start..].starts_with(REDACTED.as_bytes()) => None,
@@ -46,14 +50,14 @@ pub(super) fn named_value(text: &[u8], at: usize) -> Option<Range<usize>> {
 /// In `user password: x` the sign is the `:` and the name is `password`.
 fn secret_name_before(text: &[u8], at: usize) -> Option<&str> {
     let is_quote = |byte: &u8| matches!(byte, b'"' | b'\'' | b'\\');
-    let spaced = text[..at].trim_ascii_end();
+    let spaced = without_gap_at_end(&text[..at]);
     let end = spaced.len()
         - spaced
             .iter()
             .rev()
             .take_while(|byte| is_quote(byte))
             .count();
-    let start = name_start(&text[..end]);
+    let start = after_written_escape(text, name_start(&text[..end]), end);
     let name = std::str::from_utf8(&text[start..end]).ok()?;
     if name.is_empty() {
         return None;
@@ -76,6 +80,19 @@ fn secret_name_before(text: &[u8], at: usize) -> Option<&str> {
         return Some(name);
     }
     name_of_two_words(text, start, end)
+}
+
+/// A debug text writes a line end or a tab before a name as `\n`, `\r` or `\t`, so in `\ntoken` the
+/// name begins after the `n`. A name that is secret with that letter stays whole, as in `\token`.
+fn after_written_escape(text: &[u8], start: usize, end: usize) -> usize {
+    let is_escaped =
+        text[..start].ends_with(b"\\") && matches!(text.get(start), Some(b'n' | b'r' | b't'));
+    let is_secret = std::str::from_utf8(&text[start..end]).is_ok_and(is_secret_key);
+    if is_escaped && !is_secret {
+        start + 1
+    } else {
+        start
+    }
 }
 
 /// The secret name in `name: "password", ` before a `value`.
@@ -107,6 +124,7 @@ fn name_of_two_words(text: &[u8], start: usize, end: usize) -> Option<&str> {
         return None;
     }
     let first = name_start(text[..start].strip_suffix(b" ")?);
+    let first = after_written_escape(text, first, end);
     let name = std::str::from_utf8(&text[first..end]).ok()?;
     is_secret_name(name).then_some(name)
 }
@@ -138,8 +156,34 @@ fn gap_length(text: &[u8]) -> usize {
     }
 }
 
-fn is_one_time_code(value: &[u8]) -> bool {
-    (4..=10).contains(&value.len()) && value.iter().all(u8::is_ascii_digit)
+/// The text without the white space that ends it, also as a debug text writes it.
+fn without_gap_at_end(mut text: &[u8]) -> &[u8] {
+    loop {
+        text = text.trim_ascii_end();
+        match text {
+            [rest @ .., b'\\', b'n' | b'r' | b't'] => text = rest,
+            _ => return text,
+        }
+    }
+}
+
+/// Whether a line ends in the text, also as a debug text writes it: `\n`, `\r`.
+fn has_line_end(text: &[u8]) -> bool {
+    text.iter().any(|byte| matches!(byte, b'\n' | b'\r'))
+        || text
+            .windows(2)
+            .any(|pair| matches!(pair, [b'\\', b'n' | b'r']))
+}
+
+/// The digits of a one-time code in quotes: 4 to 10 of them, then the closing quote or the end of
+/// the text. It reads no further than that, so many codes in one text stay fast.
+fn one_time_code(text: &[u8], start: usize, quote: u8, escapes: usize) -> Option<Range<usize>> {
+    let digits = length_until(&text[start..], |byte| !byte.is_ascii_digit());
+    let after = &text[start + digits..];
+    let backslashes = length_until(after, |byte| byte != b'\\');
+    let is_closed = backslashes <= escapes && after.get(backslashes) == Some(&quote);
+    let is_code = (4..=10).contains(&digits) && (is_closed || after.is_empty());
+    is_code.then_some(start..start + digits)
 }
 
 /// Where the name begins that ends the text.
