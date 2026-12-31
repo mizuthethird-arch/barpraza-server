@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use serde_json::{Map, Value};
 
-use crate::redact::{REDACTED, has_secret_word, is_secret_name};
+use crate::redact::{REDACTED, is_secret_name};
 
 /// The secret is the part of a path after one of these, in any case.
 const SECRET_PATHS: [&str; 5] = [
@@ -15,13 +15,58 @@ const SECRET_PATHS: [&str; 5] = [
     "/rota/calendar/",
 ];
 
+/// How often a part of a query is decoded before it is searched.
+const DECODE_ROUNDS: usize = 3;
+
 /// The debug text of these types holds personal data under names that no list knows.
 const HIDDEN_DEBUG_TEXTS: [&str; 2] = ["EventEnvelope {", "AppError {"];
 
-/// Replaces the token after a secret path, the value of a secret query name and the word after
-/// `Bearer` with `[REDACTED]`. All other text stays, but the debug text of an `EventEnvelope` or an
-/// `AppError` is hidden whole: it holds personal data under names that no list knows.
+/// Takes every secret out of a text. A JSON object or list is read, and its secret fields and
+/// list items are hidden. In any other text these are replaced with `[REDACTED]`: the token after
+/// a secret path, the value of a secret query name or of `name: value` and `name=value`, the word
+/// after `Bearer` or `Basic` and the password of a URL. All other text stays, but the debug text of
+/// an `EventEnvelope` or an `AppError` is hidden whole: it holds personal data under names that no
+/// list knows.
 pub fn scrub(text: &str) -> String {
+    match read_json(text) {
+        Some(json) => scrub_value(json).to_string(),
+        None => scrub_text(text),
+    }
+}
+
+/// The text as a JSON object or list, if it is one.
+pub(crate) fn read_json(text: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .filter(|json| json.is_object() || json.is_array())
+}
+
+/// Takes the secrets out of fields and lists, at any depth.
+pub(crate) fn scrub_value(value: Value) -> Value {
+    match value {
+        // A text inside is not read as JSON again, so a text can never make this go deeper.
+        Value::String(text) => Value::from(scrub_text(&text)),
+        Value::Array(items) => Value::Array(scrub_list(items)),
+        Value::Object(entries) => Value::Object(scrub_object(entries)),
+        other => other,
+    }
+}
+
+/// The value of a query parameter as the line shows it: decoded, or hidden.
+pub(crate) fn scrub_query_value(name: &str, value: &str) -> String {
+    if is_secret_query_name(name) || hides_a_secret(value.as_bytes()) {
+        REDACTED.to_string()
+    } else {
+        percent_decoded(value)
+    }
+}
+
+fn is_secret_query_name(name: &str) -> bool {
+    name.to_lowercase().ends_with("token") || is_secret_key(name)
+}
+
+/// One pass over a text that is not read as JSON.
+fn scrub_text(text: &str) -> String {
     if HIDDEN_DEBUG_TEXTS.iter().any(|start| text.contains(start)) {
         return REDACTED.to_string();
     }
@@ -29,7 +74,7 @@ pub fn scrub(text: &str) -> String {
     let mut clean = String::with_capacity(text.len());
     let mut copied = 0;
     let mut at = 0;
-    // One pass. A secret starts and ends beside an ASCII sign, so the text can be cut there.
+    // A secret starts and ends beside an ASCII sign, so the text can be cut there.
     while at < bytes.len() {
         if let Some(secret) = secret_at(bytes, at) {
             clean.push_str(&text[copied..secret.start]);
@@ -42,22 +87,6 @@ pub fn scrub(text: &str) -> String {
     }
     clean.push_str(&text[copied..]);
     clean
-}
-
-/// Takes the secrets out of a whole log line, at any depth.
-pub(crate) fn scrub_value(value: Value) -> Value {
-    match value {
-        Value::String(text) if might_hold_secret_fields(&text) => Value::from(REDACTED),
-        Value::String(text) => Value::from(scrub(&text)),
-        Value::Array(items) => Value::Array(scrub_list(items)),
-        Value::Object(entries) => Value::Object(scrub_object(entries)),
-        other => other,
-    }
-}
-
-/// Whether a query parameter with this name holds a secret.
-pub(crate) fn is_secret_query_name(name: &str) -> bool {
-    name.to_lowercase().ends_with("token") || is_secret_key(name)
 }
 
 /// The text with every `%41` read as `A` and every `+` as a space, as a server reads a query.
@@ -99,7 +128,7 @@ fn scrub_object(entries: Map<String, Value>) -> Map<String, Value> {
         } else {
             scrub_value(value)
         };
-        (scrub(&key), value)
+        (scrub_text(&key), value)
     };
     entries.into_iter().map(scrub_entry).collect()
 }
@@ -109,7 +138,7 @@ fn scrub_list(items: Vec<Value>) -> Vec<Value> {
     let mut after_secret_name = false;
     let scrub_item = |item: Value| {
         let hide = after_secret_name;
-        after_secret_name = item.as_str().is_some_and(is_secret_key);
+        after_secret_name = item.as_str().is_some_and(is_exact_secret_name);
         if hide {
             Value::from(REDACTED)
         } else {
@@ -119,31 +148,28 @@ fn scrub_list(items: Vec<Value>) -> Vec<Value> {
     items.into_iter().map(scrub_item).collect()
 }
 
-/// JSON that was not read as fields, or a debug text such as `Login { password: "x" }`: no rule
-/// can tell its values apart, so the text is hidden whole.
-fn might_hold_secret_fields(text: &str) -> bool {
-    looks_like_json(text) || (text.contains('{') && has_secret_word(text))
-}
-
-/// A text that starts like a JSON object or list, whole or cut off.
-fn looks_like_json(text: &str) -> bool {
-    let mut signs = text.chars().filter(|sign| !sign.is_whitespace());
-    matches!(
-        (signs.next(), signs.next()),
-        (Some('{' | '['), Some('"' | '{' | '['))
-    )
+/// A name and nothing else: `x-api-key`, but not `invalid token` or `pin.changed`.
+fn is_exact_secret_name(text: &str) -> bool {
+    let is_name = |sign: char| sign.is_alphanumeric() || sign == '-' || sign == '_';
+    text.chars().all(is_name) && is_secret_key(text)
 }
 
 /// Where the secret is that the sign at `at` announces.
 fn secret_at(text: &[u8], at: usize) -> Option<Range<usize>> {
     let rest = &text[at..];
     let secret = match rest[0] {
-        b'/' => path_secret(rest),
-        b'?' | b'&' | b'#' => query_secret(rest),
-        b'b' | b'B' => bearer_secret(rest),
+        b'/' => shifted(path_secret(rest), at),
+        b'?' | b'&' | b'#' => shifted(query_secret(rest), at),
+        b'b' | b'B' => shifted(scheme_secret(rest), at),
+        b':' if rest.starts_with(b"://") => shifted(url_password(rest), at),
+        b':' | b'=' | b',' => named_value(text, at),
         _ => None,
-    }?;
-    (!secret.is_empty()).then(|| at + secret.start..at + secret.end)
+    };
+    secret.filter(|secret| !secret.is_empty())
+}
+
+fn shifted(range: Option<Range<usize>>, by: usize) -> Option<Range<usize>> {
+    range.map(|range| by + range.start..by + range.end)
 }
 
 /// The token in `/qr/token`.
@@ -157,46 +183,162 @@ fn path_secret(text: &[u8]) -> Option<Range<usize>> {
     Some(start..start + length)
 }
 
-/// The value in `?token=value`. Also a value that hides a secret path behind `%2F`.
+/// The value in `?token=value`, or a part of a query that hides a secret behind `%2F`.
 fn query_secret(text: &[u8]) -> Option<Range<usize>> {
-    let name_end = 1 + length_until(&text[1..], |byte| byte == b'=' || ends_query_part(byte));
-    if text.get(name_end) != Some(&b'=') {
-        return None;
-    }
-    let start = name_end + 1;
-    let name = percent_decoded(&String::from_utf8_lossy(&text[1..name_end]));
-    let is_secret = is_secret_query_name(&name);
-    let ends_value = if is_secret {
-        ends_query_value
-    } else {
-        ends_query_part
+    let end = 1 + length_until(&text[1..], ends_query_part);
+    let Some(equals) = text[..end].iter().position(|&byte| byte == b'=') else {
+        return hides_a_secret(&text[1..end]).then_some(1..end);
     };
-    let end = start + length_until(&text[start..], ends_value);
-    (is_secret || hides_a_secret_path(&text[start..end])).then_some(start..end)
+    let start = equals + 1;
+    let name = percent_decoded(&String::from_utf8_lossy(&text[1..equals]));
+    if is_secret_query_name(&name) {
+        let length = length_until(&text[start..], ends_query_value);
+        return Some(start..start + length);
+    }
+    hides_a_secret(&text[start..end]).then_some(start..end)
 }
 
-fn hides_a_secret_path(value: &[u8]) -> bool {
-    if !value.contains(&b'%') {
+/// Whether an encoded text has a secret once it is decoded.
+fn hides_a_secret(encoded: &[u8]) -> bool {
+    if !encoded.iter().any(|&byte| byte == b'%' || byte == b'+') {
         return false;
     }
-    let decoded = percent_decoded(&String::from_utf8_lossy(value));
-    let decoded = decoded.as_bytes();
-    (0..decoded.len()).any(|at| path_secret(&decoded[at..]).is_some())
+    let mut decoded = String::from_utf8_lossy(encoded).into_owned();
+    // A link inside a link is encoded twice.
+    for _ in 0..DECODE_ROUNDS {
+        decoded = percent_decoded(&decoded);
+    }
+    let bytes = decoded.as_bytes();
+    // What is still encoded after that is not ordinary, so it is hidden.
+    let is_still_encoded = (0..bytes.len()).any(|at| escaped_byte(&bytes[at..]).is_some());
+    is_still_encoded || (0..bytes.len()).any(|at| secret_at(bytes, at).is_some())
 }
 
-/// The token in `Bearer token`.
-fn bearer_secret(text: &[u8]) -> Option<Range<usize>> {
-    const BEARER: &str = "bearer";
-    if !starts_with_word(text, BEARER) {
-        return None;
-    }
-    let spaces = length_until(&text[BEARER.len()..], |byte| !byte.is_ascii_whitespace());
+/// The token in `Bearer token` or `Basic token`.
+fn scheme_secret(text: &[u8]) -> Option<Range<usize>> {
+    let scheme = ["bearer", "basic"]
+        .iter()
+        .find(|scheme| starts_with_word(text, scheme))?;
+    let spaces = length_until(&text[scheme.len()..], |byte| !byte.is_ascii_whitespace());
     if spaces == 0 {
         return None;
     }
-    let start = BEARER.len() + spaces;
+    let start = scheme.len() + spaces;
     let length = length_until(&text[start..], ends_bearer_token);
     Some(start..start + length)
+}
+
+/// The password in `scheme://user:password@host`.
+fn url_password(text: &[u8]) -> Option<Range<usize>> {
+    let start = "://".len();
+    let end = start + length_until(&text[start..], ends_path_token);
+    let host_sign = start + text[start..end].iter().rposition(|&byte| byte == b'@')?;
+    let colon = start
+        + text[start..host_sign]
+            .iter()
+            .position(|&byte| byte == b':')?;
+    Some(colon + 1..host_sign)
+}
+
+/// The value in `password: value`, `"pin":"value"`, `token=value` or `["x-api-key","value"`.
+fn named_value(text: &[u8], at: usize) -> Option<Range<usize>> {
+    let name = secret_name_before(text, at)?;
+    let mut start = at + 1;
+    if text[at..].starts_with(b"=>") {
+        start += 1;
+    }
+    start += length_until(&text[start..], |byte| byte != b' ');
+    // The debug text of bytes puts a `b` before the quote.
+    if matches!(text.get(start..start + 2), Some([b'b', b'"' | b'\\'])) {
+        start += 1;
+    }
+    let escapes = length_until(&text[start..], |byte| byte != b'\\');
+    match text.get(start + escapes) {
+        Some(&quote @ (b'"' | b'\'')) => {
+            Some(quoted_value(text, start + escapes + 1, quote, escapes))
+        }
+        _ if text[start..].starts_with(REDACTED.as_bytes()) => None,
+        _ if is_header_of_many_words(name) => {
+            let length = length_until(&text[start..], |byte| byte == b'\n');
+            Some(start..start + length)
+        }
+        _ => Some(plain_value(text, start)),
+    }
+}
+
+/// The name before the sign at `at`, if it is secret. A `,` only counts after a name in a list.
+fn secret_name_before(text: &[u8], at: usize) -> Option<&str> {
+    let is_quote = |byte: &u8| matches!(byte, b'"' | b'\'' | b'\\');
+    let spaced = text[..at].trim_ascii_end();
+    let end = spaced.len()
+        - spaced
+            .iter()
+            .rev()
+            .take_while(|byte| is_quote(byte))
+            .count();
+    let start = name_start(&text[..end]);
+    let name = std::str::from_utf8(&text[start..end]).ok()?;
+    if name.is_empty() {
+        return None;
+    }
+    if text[at] == b',' {
+        let before = &text[..start];
+        let quotes = before
+            .iter()
+            .rev()
+            .take_while(|byte| is_quote(byte))
+            .count();
+        let in_a_list = quotes > 0 && before[..before.len() - quotes].ends_with(b"[");
+        return (in_a_list && is_exact_secret_name(name)).then_some(name);
+    }
+    (is_secret_name(name) || ends_a_name_of_two_words(text, start, name)).then_some(name)
+}
+
+/// `card number` and `api key`, written with a space.
+fn ends_a_name_of_two_words(text: &[u8], start: usize, name: &str) -> bool {
+    if !(name.eq_ignore_ascii_case("number") || name.eq_ignore_ascii_case("key")) {
+        return false;
+    }
+    let Some(before) = text[..start].strip_suffix(b" ") else {
+        return false;
+    };
+    let first = String::from_utf8_lossy(&before[name_start(before)..]);
+    is_secret_name(&format!("{first} {name}"))
+}
+
+/// Where the name begins that ends the text.
+fn name_start(text: &[u8]) -> usize {
+    let is_name = |byte: &&u8| byte.is_ascii_alphanumeric() || b"_-.".contains(byte);
+    text.len() - text.iter().rev().take_while(is_name).count()
+}
+
+/// The text up to the quote that closes it. A quote with more `\` before it is part of the value.
+fn quoted_value(text: &[u8], start: usize, quote: u8, escapes: usize) -> Range<usize> {
+    let mut backslashes = 0;
+    for (at, &byte) in text.iter().enumerate().skip(start) {
+        if byte == quote && backslashes <= escapes {
+            return start..at - backslashes;
+        }
+        backslashes = if byte == b'\\' { backslashes + 1 } else { 0 };
+    }
+    start..text.len()
+}
+
+/// A value without quotes. When it opens a structure, as in `Some(..)` or `Token { .. }`, all the
+/// rest is hidden.
+fn plain_value(text: &[u8], start: usize) -> Range<usize> {
+    let end = start + length_until(&text[start..], ends_plain_value);
+    let next = text[end..].trim_ascii_start().first();
+    if matches!(next, Some(b'(' | b'{' | b'[')) {
+        return start..text.len();
+    }
+    start..end
+}
+
+/// `Cookie: a=1; b=2` and `Authorization: Basic x` go on to the end of the line.
+fn is_header_of_many_words(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with("cookie") || name.ends_with("authorization")
 }
 
 fn starts_with_word(text: &[u8], word: &str) -> bool {
@@ -229,4 +371,8 @@ fn ends_query_part(byte: u8) -> bool {
 
 fn ends_bearer_token(byte: u8) -> bool {
     ends_word(byte) || b",;".contains(&byte)
+}
+
+fn ends_plain_value(byte: u8) -> bool {
+    ends_word(byte) || b",;&)}]({[".contains(&byte)
 }

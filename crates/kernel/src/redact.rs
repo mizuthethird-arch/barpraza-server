@@ -6,10 +6,17 @@ use serde_json::Value;
 pub(crate) const REDACTED: &str = "[REDACTED]";
 
 /// A name with one of these words is secret. `code` is not here: the log lines keep `statusCode`.
-const SECRET_WORDS: [&str; 9] = [
+const SECRET_WORDS: [&str; 16] = [
     "password",
+    "passwd",
+    "pwd",
     "pin",
     "token",
+    "jwt",
+    "otp",
+    "cvv",
+    "cvc",
+    "apikey",
     "cookie",
     "authorization",
     "csrf",
@@ -18,8 +25,11 @@ const SECRET_WORDS: [&str; 9] = [
     "secret",
 ];
 
-/// Secret only as the whole name, written here with `-` between its words.
-const SECRET_NAMES: [&str; 3] = ["x-api-key", "x-forwarded-for", "x-real-ip"];
+/// Secret when these words stand together in a name, written here with `-` between them.
+const SECRET_PAIRS: [&str; 3] = ["api-key", "card-number", "bp-session"];
+
+/// Secret only as the whole name.
+const SECRET_NAMES: [&str; 2] = ["x-forwarded-for", "x-real-ip"];
 
 /// Returns a copy of `details` in which the value of every secret key is `[REDACTED]`.
 pub fn redact(details: &Value) -> Value {
@@ -35,16 +45,11 @@ pub fn redact(details: &Value) -> Value {
 
 fn redact_entry(key: &str, value: &Value) -> Value {
     // In an audit entry every name with the word `code` is secret.
-    if has_secret_word(key) {
+    if is_secret_name(key) || words(key).iter().any(|word| word == "code") {
         Value::from(REDACTED)
     } else {
         redact(value)
     }
-}
-
-/// Whether a name, or a whole text, has any secret word, `code` too.
-pub(crate) fn has_secret_word(text: &str) -> bool {
-    is_secret_name(text) || words(text).iter().any(|word| word == "code")
 }
 
 /// Whether the value under this name is a secret wherever it is written.
@@ -53,7 +58,12 @@ pub(crate) fn is_secret_name(name: &str) -> bool {
     let has_secret_word = words
         .iter()
         .any(|word| SECRET_WORDS.contains(&word.as_str()));
-    has_secret_word || SECRET_NAMES.contains(&words.join("-").as_str())
+    let joined = words.join("-");
+    let padded = format!("-{joined}-");
+    let has_secret_pair = SECRET_PAIRS
+        .iter()
+        .any(|pair| padded.contains(&format!("-{pair}-")));
+    has_secret_word || has_secret_pair || SECRET_NAMES.contains(&joined.as_str())
 }
 
 /// The words of a name in lower case: `step2Pin`, `user.pin` and `PINCode` have the word `pin`.
