@@ -19,6 +19,15 @@ const TARGETS: [&str; 7] = [
     "lint",
 ];
 
+/// The crates outside modules/.
+const OTHER_CRATES: [&str; 4] = ["app", "kernel", "contracts", "testkit"];
+
+/// The crates that handle logins, money and taxes: 95 % of their lines, all others 80 %.
+const STRICT_CRATES: [&str; 4] = ["identity", "gateway", "payments", "fiscal"];
+
+/// Stands in for the script that starts the test database.
+const TEST_DB_SCRIPT: &str = "#!/bin/sh\necho test-db >> \"$CALLS_FILE\"\n";
+
 /// The files that a make test copies. A local .env never leaves its place.
 const COPIED_FILES: [&str; 3] = ["Makefile", "rust-toolchain.toml", "Cargo.toml"];
 
@@ -182,7 +191,245 @@ fn make_runs_added_scripts() {
     assert_no_problems("Makefile", &problems);
 }
 
+#[test]
+fn image_has_the_pinned_tools() {
+    let commands = join_continued_lines(&read_text(DOCKERFILE));
+    let steps: Vec<Vec<String>> = commands.iter().flat_map(|line| steps_of(line)).collect();
+    let mut problems = Vec::new();
+
+    let channel = toolchain_channel();
+    let images = base_images(&commands);
+    if !images.iter().any(|image| is_rust(image, &channel)) {
+        problems.push(format!(
+            "no image is rust:{channel}, the version of rust-toolchain.toml. Images: {images:?}"
+        ));
+    }
+
+    let threads: Vec<&str> = commands
+        .iter()
+        .filter(|line| line.starts_with("ENV "))
+        .flat_map(|line| line.split_whitespace())
+        .filter(|word| word.starts_with("RUST_TEST_THREADS"))
+        .collect();
+    if threads != ["RUST_TEST_THREADS=1"] {
+        problems.push(format!(
+            "ENV RUST_TEST_THREADS=1 is not there. Found: {threads:?}"
+        ));
+    }
+
+    let user = final_user(&commands).unwrap_or("").to_string();
+    let creates_user = |step: &Vec<String>| {
+        step.contains(&"useradd".to_string())
+            && step.contains(&user)
+            && (has_option(step, "--uid", "1000") || has_option(step, "-u", "1000"))
+    };
+    if !steps.iter().any(creates_user) {
+        problems.push(format!("no useradd gives the user {user:?} the uid 1000"));
+    }
+
+    if !steps.iter().any(|step| installs_llvm_cov(step)) {
+        problems.push("cargo-llvm-cov is not installed at one full version".to_string());
+    }
+
+    let installs_mysql = |step: &Vec<String>| {
+        step.contains(&"apt-get".to_string())
+            && step.contains(&"install".to_string())
+            && step.iter().any(|word| word.contains("mysql-client"))
+    };
+    if !steps.iter().any(installs_mysql) {
+        problems.push("no apt-get install line names a MySQL client".to_string());
+    }
+    assert_no_problems(DOCKERFILE, &problems);
+}
+
+/// `docker compose up` starts the services without a profile, and the workspace is a tool.
+#[test]
+fn workspace_service_is_only_a_tool() {
+    let service = compose_service(&read_text("compose.yaml"), "workspace");
+    let mut problems = Vec::new();
+
+    if service.is_empty() {
+        problems.push("there is no service workspace".to_string());
+    }
+    if !service.contains(&"profiles: [tools]".to_string()) {
+        problems.push("workspace has no line: profiles: [tools]".to_string());
+    }
+    for line in &service {
+        let user = line.strip_prefix("user:").map(str::trim);
+        let name = user.and_then(|user| user.split(':').next());
+        if name == Some("root") || name == Some("0") {
+            problems.push(format!("workspace runs as root: {line}"));
+        }
+    }
+    assert_no_problems("compose.yaml", &problems);
+}
+
+#[test]
+fn coverage_has_a_limit_for_each_crate() {
+    let copy = RepoCopy::new("coverage");
+    let mut problems = Vec::new();
+
+    for name in all_crates() {
+        let limit = if STRICT_CRATES.contains(&name.as_str()) {
+            "95"
+        } else {
+            "80"
+        };
+        let calls = copy.calls_of("coverage", &name);
+        let is_right = |call: &String| {
+            let words = words_of(call);
+            runs_in_workspace(call)
+                && words.contains(&"llvm-cov".to_string())
+                && has_option(&words, "-p", &name)
+                && has_option(&words, "--fail-under-lines", limit)
+        };
+        if calls.len() != 1 || !calls.iter().all(is_right) {
+            problems.push(format!(
+                "make coverage m={name} does not ask for {limit} % of the lines: {calls:?}"
+            ));
+        }
+    }
+    assert_no_problems("Makefile", &problems);
+}
+
+#[test]
+fn unit_and_integration_split_the_test_files() {
+    let copy = RepoCopy::new("test-files");
+    let mut problems = Vec::new();
+
+    for (name, folder) in [
+        ("identity", "modules/identity"),
+        ("kernel", "crates/kernel"),
+        ("app", "app"),
+    ] {
+        for file in [
+            "unit_rules.rs",
+            "unit_prices/main.rs",
+            "routes.rs",
+            "races/main.rs",
+            "smoke.rs",
+            // Shared code of the test files, not a test file.
+            "common/mod.rs",
+        ] {
+            copy.write(&format!("{folder}/tests/{file}"), "");
+        }
+        for (target, expected) in [
+            ("unit", ["unit_prices", "unit_rules"]),
+            ("integration", ["races", "routes"]),
+        ] {
+            let calls = copy.calls_of(target, name);
+            let in_crate = |call: &String| has_option(&words_of(call), "-p", name);
+            let mut files: Vec<String> = calls.iter().flat_map(|call| test_files(call)).collect();
+            files.sort();
+            if files != expected || !calls.iter().all(in_crate) {
+                problems.push(format!(
+                    "make {target} m={name} does not run exactly {expected:?}: {calls:?}"
+                ));
+            }
+        }
+    }
+    assert_no_problems("Makefile", &problems);
+}
+
+#[test]
+fn test_database_starts_first() {
+    let copy = RepoCopy::new("test-db");
+    copy.write("modules/identity/tests/unit_sample.rs", "");
+    copy.write("modules/identity/tests/sample.rs", "");
+    let mut problems = Vec::new();
+
+    for script in ["scripts/make/test-db.sh", "scripts/make/testdb/test-db.sh"] {
+        copy.write_script(script, TEST_DB_SCRIPT);
+        for target in ["unit", "integration", "coverage"] {
+            let calls = copy.calls_of(target, "identity");
+            let starts_first = calls.first().is_some_and(|call| call == "test-db");
+            if !starts_first || !calls.iter().any(|call| runs_in_workspace(call)) {
+                problems.push(format!(
+                    "make {target} does not run {script} and then the tests: {calls:?}"
+                ));
+            }
+        }
+        copy.remove(script);
+    }
+    assert_no_problems("Makefile", &problems);
+}
+
+// Crates and calls
+
+fn all_crates() -> Vec<String> {
+    let modules = fs::read_dir(repo_root().join("modules"))
+        .unwrap_or_else(|error| panic!("modules/ cannot be read: {error}"));
+    let mut names: Vec<String> = modules
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    names.extend(OTHER_CRATES.map(str::to_string));
+    names
+}
+
+/// The words of a command. `--option=value` counts as two words, like `--option value`.
+fn words_of(command: &str) -> Vec<String> {
+    command
+        .split([' ', '\t', '='])
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn has_option(words: &[String], option: &str, value: &str) -> bool {
+    words.windows(2).any(|pair| pair == [option, value])
+}
+
+/// The names behind --test in a call of cargo.
+fn test_files(call: &str) -> Vec<String> {
+    words_of(call)
+        .windows(2)
+        .filter(|pair| pair[0] == "--test")
+        .map(|pair| pair[1].clone())
+        .collect()
+}
+
 // Dockerfile
+
+/// The commands of one RUN line, each as its words.
+fn steps_of(line: &str) -> Vec<Vec<String>> {
+    line.split(['&', ';']).map(words_of).collect()
+}
+
+fn is_rust(image: &str, version: &str) -> bool {
+    let tag = image.split('@').next().unwrap_or(image);
+    let tag = tag.rsplit('/').next().unwrap_or(tag);
+    tag.split('-').next() == Some(&format!("rust:{version}"))
+}
+
+fn toolchain_channel() -> String {
+    let file: toml::Table = read_text("rust-toolchain.toml")
+        .parse()
+        .unwrap_or_else(|error| panic!("rust-toolchain.toml is not valid TOML: {error}"));
+    file.get("toolchain")
+        .and_then(|toolchain| toolchain.get("channel"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or_else(|| panic!("rust-toolchain.toml has no channel under [toolchain]"))
+        .to_string()
+}
+
+/// `cargo install cargo-llvm-cov --version 1.2.3` or `cargo install cargo-llvm-cov@1.2.3`.
+fn installs_llvm_cov(step: &[String]) -> bool {
+    let has_version = step
+        .windows(2)
+        .any(|pair| pair[0] == "--version" && is_full_version(&pair[1]));
+    let is_install = has_option(step, "cargo", "install");
+    is_install
+        && step.iter().any(|word| match word.split_once('@') {
+            Some((name, version)) => name == "cargo-llvm-cov" && is_full_version(version),
+            None => word == "cargo-llvm-cov" && has_version,
+        })
+}
+
+fn is_full_version(text: &str) -> bool {
+    let numbers: Vec<&str> = text.split('.').collect();
+    numbers.len() == 3 && numbers.iter().all(|number| number.parse::<u32>().is_ok())
+}
 
 /// The images from outside. A FROM line can also name an earlier stage of the same file.
 fn base_images(commands: &[String]) -> Vec<String> {
@@ -213,10 +460,8 @@ fn is_pinned(image: &str) -> bool {
         return false;
     };
     let version = tag.split('-').next().unwrap_or(tag);
-    let numbers: Vec<&str> = version.split('.').collect();
 
-    numbers.len() == 3
-        && numbers.iter().all(|number| number.parse::<u32>().is_ok())
+    is_full_version(version)
         && digest.len() == 64
         && digest.chars().all(|letter| letter.is_ascii_hexdigit())
 }
@@ -267,6 +512,20 @@ fn check_settings(file: &str, lines: &[String], problems: &mut Vec<String>) {
             problems.push(format!("{file} moves target/ with {setting}"));
         }
     }
+}
+
+/// The lines of one service in compose.yaml, without indent, quotes and comments.
+fn compose_service(text: &str, name: &str) -> Vec<String> {
+    let header = format!("  {name}:");
+    join_continued_lines(text)
+        .iter()
+        .map(|line| line.split(" #").next().unwrap_or(line).trim_end())
+        .skip_while(|line| *line != "services:")
+        .skip_while(|line| *line != header)
+        .skip(1)
+        .take_while(|line| line.is_empty() || line.starts_with("    "))
+        .map(|line| line.trim().replace(['"', '\''], ""))
+        .collect()
 }
 
 fn compose_files() -> Vec<String> {
@@ -351,6 +610,17 @@ impl RepoCopy {
             .stdin(Stdio::null())
             .output()
             .unwrap_or_else(|error| panic!("make does not start: {error}"))
+    }
+
+    /// What one target calls for one crate.
+    fn calls_of(&self, target: &str, name: &str) -> Vec<String> {
+        self.forget_calls();
+        self.make(&[target, &format!("m={name}")]);
+        self.calls()
+    }
+
+    fn remove(&self, path: &str) {
+        fs::remove_file(self.root.join(path)).expect("the file can be removed");
     }
 
     fn calls_file(&self) -> PathBuf {
