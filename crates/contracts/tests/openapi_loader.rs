@@ -1,4 +1,4 @@
-//! The loader of the openapi documents: references, repeated anchors, operations and the folder.
+//! The loader of the openapi documents: references, repeated anchors, operations, answers and the folder.
 
 use std::path::Path;
 use std::process::Command;
@@ -82,6 +82,25 @@ paths:
       responses:
         "200":
           description: Fine.
+"#;
+
+const WITH_NULLABLE: &str = r#"
+paths:
+  /guest:
+    get:
+      responses:
+        "200":
+          description: The guest.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  note:
+                    type: string
+                    nullable: true
 "#;
 
 #[test]
@@ -184,10 +203,140 @@ fn loader_reads_another_folder() {
     );
 }
 
+/// With x defined twice, a text that only looks like an anchor or an alias stays as it is written.
+#[test]
+fn loader_keeps_texts_that_look_like_anchors() {
+    let rows = [
+        ("plain", "salt - *x - &x pepper", "salt - *x - &x pepper"),
+        ("double quotes", r#""key: *x - &x""#, "key: *x - &x"),
+        ("single quotes", "'key: &x - *x'", "key: &x - *x"),
+        ("literal block", "|-\n  key: *x\n  - &x", "key: *x\n- &x"),
+        ("folded block", ">-\n  key: *x\n  or: &x", "key: *x or: &x"),
+    ];
+    for (name, written, expected) in rows {
+        let text = format!("a: &x 1\nb: &x 2\ntext: {written}\n");
+        assert_eq!(value_in(&text, "text"), Ok(json!(expected)), "{name}");
+    }
+}
+
+#[test]
+fn loader_finds_the_later_anchor_wherever_the_alias_stands() {
+    let twice = "a: &x 1\nb: &x 2\n";
+    let rows = [
+        ("a list in brackets", "c: [*x, *x]", json!([2, 2])),
+        ("an object in braces", "c: {k: *x}", json!({ "k": 2 })),
+        ("a list with dashes", "c:\n  - *x", json!([2])),
+        ("a line of its own", "c:\n  *x", json!(2)),
+        ("after a comment", "# d: &x 3\nc: *x # e: &x 4", json!(2)),
+        ("both in brackets", "c: [&x 3, &x 4, *x]", json!([3, 4, 4])),
+    ];
+    for (name, written, expected) in rows {
+        let text = format!("{twice}{written}\n");
+        assert_eq!(value_in(&text, "c"), Ok(expected), "{name}");
+    }
+}
+
+#[test]
+fn loader_keeps_the_first_anchor_until_the_second() {
+    let text = "a: &x 1\nb: [*x]\nc: &x 2\nd: [*x]\n";
+    assert_eq!(value_in(text, "b"), Ok(json!([1])));
+    assert_eq!(value_in(text, "d"), Ok(json!([2])));
+}
+
+#[test]
+fn loader_refuses_an_empty_document() {
+    for text in ["", "\n", "# only a comment\n", "---\n"] {
+        assert!(Document::parse(text).is_err(), "{text:?} is accepted");
+    }
+}
+
+#[test]
+fn loader_refuses_references_without_a_target_in_the_file() {
+    let rows = [
+        ("itself", r##"a: { $ref: "#/a" }"##),
+        (
+            "a circle of two",
+            r##"{ a: { $ref: "#/b" }, b: { $ref: "#/a" } }"##,
+        ),
+        (
+            "a circle through a property",
+            r##"a: { properties: { parent: { $ref: "#/a" } } }"##,
+        ),
+        ("nothing", r##"a: { $ref: "#/nothing" }"##),
+        (
+            "a file",
+            r#"{ a: { $ref: "other.yaml#/b" }, b: { type: string } }"#,
+        ),
+        (
+            "a URL",
+            r#"{ a: { $ref: "https://example.com/a.yaml#/b" }, b: { type: string } }"#,
+        ),
+    ];
+    for (name, text) in rows {
+        let result = Document::parse(text);
+        assert!(result.is_err(), "a reference to {name} is accepted");
+    }
+}
+
+#[test]
+fn loader_keeps_the_keys_beside_a_reference() {
+    let document = parse(
+        r##"
+a:
+  $ref: "#/b"
+  description: of a
+  title: only in a
+b:
+  type: string
+  description: of b
+"##,
+    );
+    assert_eq!(
+        document.resolved["a"],
+        json!({ "type": "string", "description": "of a", "title": "only in a" })
+    );
+}
+
+#[test]
+fn loader_gives_the_schema_of_an_answer() {
+    let document = parse(WITH_REFERENCES);
+    let operations = document.operations();
+    assert_eq!(
+        document.schema_of(&operations[0], "200"),
+        Some(json!({ "type": "object", "properties": { "id": { "type": "string" } } }))
+    );
+    assert_eq!(document.schema_of(&operations[0], "404"), None);
+}
+
+#[test]
+fn loader_lets_a_nullable_field_be_null() {
+    let document = parse(WITH_NULLABLE);
+    let operations = document.operations();
+    let schema = document
+        .schema_of(&operations[0], "200")
+        .expect("the answer has a schema");
+
+    let rows = [
+        (json!({ "name": "Ana", "note": "x" }), true),
+        (json!({ "name": "Ana", "note": null }), true),
+        (json!({ "name": "Ana", "note": 1 }), false),
+        (json!({ "name": null, "note": "x" }), false),
+    ];
+    for (body, is_valid) in rows {
+        assert_eq!(jsonschema::is_valid(&schema, &body), is_valid, "{body}");
+    }
+}
+
 // Helpers
 
 fn parse(text: &str) -> Document {
     Document::parse(text).expect("the text is a valid document")
+}
+
+/// The value of one key of the document, or why the document does not load.
+fn value_in(text: &str, key: &str) -> Result<Value, String> {
+    let document = Document::parse(text).map_err(|error| error.to_string())?;
+    Ok(document.raw[key].clone())
 }
 
 fn load(service: &str) -> Document {
