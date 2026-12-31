@@ -1,0 +1,37 @@
+[package]
+name = "app"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "barpraza-server"
+path = "src/main.rs"
+
+[dependencies]
+kernel.workspace = true
+contracts.workspace = true
+booking.workspace = true
+catalog.workspace = true
+channels.workspace = true
+content.workspace = true
+customers.workspace = true
+fiscal.workspace = true
+gateway.workspace = true
+growth.workspace = true
+hardware.workspace = true
+identity.workspace = true
+intel.workspace = true
+inventory.workspace = true
+notify.workspace = true
+ops.workspace = true
+ordering.workspace = true
+payments.workspace = true
+procurement.workspace = true
+realtime.workspace = true
+reports.workspace = true
+staffing.workspace = true
+venue.workspace = true
+
+[lints]
+workspace = true

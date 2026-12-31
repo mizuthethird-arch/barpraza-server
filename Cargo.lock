@@ -3,8 +3,82 @@
 version = 4
 
 [[package]]
+name = "app"
+version = "0.0.0"
+dependencies = [
+ "booking",
+ "catalog",
+ "channels",
+ "content",
+ "contracts",
+ "customers",
+ "fiscal",
+ "gateway",
+ "growth",
+ "hardware",
+ "identity",
+ "intel",
+ "inventory",
+ "kernel",
+ "notify",
+ "ops",
+ "ordering",
+ "payments",
+ "procurement",
+ "realtime",
+ "reports",
+ "staffing",
+ "venue",
+]
+
+[[package]]
+name = "booking"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "catalog"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "channels"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "content"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
 name = "contracts"
 version = "0.0.0"
+
+[[package]]
+name = "customers"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
 
 [[package]]
 name = "equivalent"
@@ -13,10 +87,55 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "fiscal"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "gateway"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "growth"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "hardware"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+
+[[package]]
+name = "identity"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
 
 [[package]]
 name = "indexmap"
@@ -29,8 +148,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "intel"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "inventory"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
 name = "kernel"
 version = "0.0.0"
+
+[[package]]
+name = "notify"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "ops"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "ordering"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "payments"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
 
 [[package]]
 name = "proc-macro2"
@@ -42,12 +215,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "procurement"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "realtime"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
+
+[[package]]
+name = "reports"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
 ]
 
 [[package]]
@@ -77,6 +277,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "staffing"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
 ]
 
 [[package]]
@@ -141,6 +350,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "venue"
+version = "0.0.0"
+dependencies = [
+ "contracts",
+ "kernel",
+ "testkit",
+]
 
 [[package]]
 name = "winnow"
