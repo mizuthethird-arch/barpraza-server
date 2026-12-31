@@ -191,6 +191,69 @@ fn test_builds_are_small() {
     assert_no_problems(&problems);
 }
 
+#[test]
+fn resolver_is_the_newest() {
+    let mut problems = Vec::new();
+    let resolver = ["workspace", "resolver"];
+    check_value(
+        &read_manifest("Cargo.toml"),
+        &resolver,
+        Value::from("3"),
+        &mut problems,
+    );
+    assert_no_problems(&problems);
+}
+
+#[test]
+fn app_depends_on_every_module() {
+    let root = read_manifest("Cargo.toml");
+    let app = read_manifest("app/Cargo.toml");
+    let found = path_dependencies(&root, &app, "dependencies");
+
+    let problems: Vec<String> = MODULES
+        .iter()
+        .filter(|module| !found.contains(**module))
+        .map(|module| format!("app does not depend on {module}"))
+        .collect();
+    assert_no_problems(&problems);
+}
+
+#[test]
+fn kernel_and_contracts_depend_on_no_module() {
+    let root = read_manifest("Cargo.toml");
+    let mut problems = Vec::new();
+    for name in ["kernel", "contracts"] {
+        let manifest = read_manifest(&format!("crates/{name}/Cargo.toml"));
+        for section in DEPENDENCY_SECTIONS {
+            for dependency in path_dependencies(&root, &manifest, section) {
+                if MODULES.contains(&dependency.as_str()) {
+                    problems.push(format!("{name} has the module {dependency} in {section}"));
+                }
+            }
+        }
+    }
+    assert_no_problems(&problems);
+}
+
+/// The test files of app can only reach code in a library, not code in main.rs.
+#[test]
+fn app_has_a_library() {
+    let mut problems = Vec::new();
+
+    let library = "app/src/lib.rs";
+    if !repo_root().join(library).is_file() {
+        problems.push(format!("{library} is missing"));
+    } else if !declared_modules(&read_text(library)).contains(&"pub mod modules;".to_string()) {
+        problems.push(format!("{library} has no line: pub mod modules;"));
+    }
+    for line in declared_modules(&read_text("app/src/main.rs")) {
+        problems.push(format!(
+            "app/src/main.rs has `{line}`, it belongs in lib.rs"
+        ));
+    }
+    assert_no_problems(&problems);
+}
+
 // Members
 
 fn expected_members() -> Vec<String> {
@@ -252,6 +315,18 @@ fn has_binary(manifest: &Table, name: &str) -> bool {
         .into_iter()
         .flatten()
         .any(|binary| binary.get("name") == Some(&Value::from(name)))
+}
+
+/// The lines that declare a module, such as `mod cli;` or `pub mod cli;`.
+fn declared_modules(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.starts_with("mod ") || (line.starts_with("pub") && line.contains(" mod "))
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 // Dependencies

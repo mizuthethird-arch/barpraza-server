@@ -33,6 +33,25 @@ fn toolchain_is_exact() {
 }
 
 #[test]
+fn toolchain_has_its_components() {
+    let file: Table = read_root_file("rust-toolchain.toml")
+        .parse()
+        .unwrap_or_else(|error| panic!("rust-toolchain.toml is not valid TOML: {error}"));
+    let components = file
+        .get("toolchain")
+        .and_then(|toolchain| toolchain.get("components"))
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("rust-toolchain.toml has no components under [toolchain]"));
+
+    for name in ["rustfmt", "clippy"] {
+        assert!(
+            components.contains(&Value::from(name)),
+            "rust-toolchain.toml does not name the component {name}"
+        );
+    }
+}
+
+#[test]
 fn git_ignores_builds_and_secrets() {
     let file = read_root_file(".gitignore");
     let lines: Vec<&str> = file.lines().map(str::trim_end).collect();
