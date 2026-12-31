@@ -473,7 +473,8 @@ fn get<'a>(value: Option<&'a YamlOwned>, key: &str) -> Option<&'a YamlOwned> {
 
 /// The value behind several keys, one inside the other.
 fn at<'a>(value: &'a YamlOwned, keys: &[&str]) -> Option<&'a YamlOwned> {
-    keys.iter().fold(Some(value), |value, key| get(value, key))
+    keys.iter()
+        .try_fold(value, |value, key| value.as_mapping_get(key))
 }
 
 fn text_at<'a>(value: &'a YamlOwned, keys: &[&str]) -> Option<&'a str> {
