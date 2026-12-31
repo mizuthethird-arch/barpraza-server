@@ -4,13 +4,14 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 
-use crate::planted::{Checked, Planted, SCRIPTS, assert_no_problems};
+use crate::coverage::limit_of;
+use crate::planted::{Checked, Planted, SCRIPTS, assert_no_problems, repo_crates};
 
-/// Writes down its call, with its own name. The program in FAILS ends with a failure.
+/// Writes down its call, with its own name. The program in FAILS ends with the number in CODE.
 const STAND_IN: &str = r#"#!/bin/sh
 name=${0##*/}
 echo "$name $*" >> "$CALLS_FILE"
-[ "$name" != "$FAILS" ] || exit 3
+[ "$name" != "$FAILS" ] || exit "$CODE"
 "#;
 
 /// Writes down the variables of the CI that reach a script.
@@ -146,26 +147,25 @@ fn hands_over(options: &str, summary: &str) -> bool {
 }
 
 /// The calls of one word. A call of docker becomes `in the image: <command>`, or it stays as
-/// it is, with what is wrong with its options.
-fn calls_of(planted: &Planted, words: &[&str], summary: &str) -> Checked<Vec<String>> {
+/// it is, with what is wrong with its options. GitHub always gives a file for the summary, a
+/// developer has none.
+fn calls_of(planted: &Planted, words: &[&str], has_summary: bool) -> Checked<Vec<String>> {
     planted.forget_calls()?;
-    let variables = [("GITHUB_STEP_SUMMARY", summary)];
-    // GitHub always sets the variable, a developer does not.
-    let variables = if summary.is_empty() {
-        &[][..]
-    } else {
-        &variables
-    };
-    let run = planted.make(words, variables)?;
+    let run = planted.make(words, &[], has_summary)?;
     if !run.is_green() {
         return Ok(vec![format!("make failed: {}", run.text)]);
     }
+    let summary = if has_summary {
+        planted.summary_file().to_string_lossy().to_string()
+    } else {
+        String::new()
+    };
     let user = user_of_the_machine(planted)?;
     let short = |call: &String| {
         let Some((options, command)) = in_workspace(call) else {
             return call.trim().to_string();
         };
-        let problems = problems_of(options, &user, summary);
+        let problems = problems_of(options, &user, &summary);
         if problems.is_empty() {
             format!("in the image: {}", command.trim())
         } else {
@@ -181,10 +181,10 @@ fn all_words() -> Vec<(&'static str, String)> {
     in_the_image.into_iter().chain(on_the_machine).collect()
 }
 
-fn check_words(planted: &Planted, summary: &str) -> Checked {
+fn check_words(planted: &Planted, has_summary: bool) -> Checked {
     let mut problems = Vec::new();
     for (word, expected) in all_words() {
-        let calls = calls_of(planted, &[word], summary)?;
+        let calls = calls_of(planted, &[word], has_summary)?;
         if calls != [expected.as_str()] {
             problems.push(format!("make {word} calls {calls:?}, not {expected}"));
         }
@@ -195,14 +195,14 @@ fn check_words(planted: &Planted, summary: &str) -> Checked {
 
 /// clippy is told that a warning is an error.
 pub fn check_lint(name: &str) -> Checked {
-    let calls = calls_of(&repository(name)?, &["lint"], "")?;
+    let calls = calls_of(&repository(name)?, &["lint"], true)?;
     assert_eq!(calls, [format!("in the image: {LINT}")], "make lint");
     Ok(())
 }
 
 #[test]
 fn each_word_calls_its_tool_or_script() -> Checked {
-    check_words(&repository("make-words")?, "")
+    check_words(&repository("make-words")?, false)
 }
 
 /// A file with the name of a word makes it "up to date", and its check does not run.
@@ -214,12 +214,22 @@ fn files_with_the_name_of_a_word_change_nothing() -> Checked {
         planted.write(word, "")?;
     }
     planted.write("coverage", "")?;
-    check_words(&planted, "")?;
-    let calls = calls_of(&planted, &["coverage", "m=app"], "")?;
+    check_words(&planted, true)?;
+    let calls = calls_of(&planted, &["coverage", "m=app"], true)?;
     assert_eq!(calls.len(), 2, "make coverage beside its file: {calls:?}");
     Ok(())
 }
 
+/// The program that a word starts, such as `docker` or `ci-commits.sh`.
+fn program_of(call: &str) -> &str {
+    if call.starts_with("in the image: ") {
+        "docker"
+    } else {
+        call.split(' ').next().unwrap_or(call)
+    }
+}
+
+/// 137 is the number of a program that was killed.
 #[test]
 fn failure_of_a_call_is_red() -> Checked {
     let planted = repository("make-failures")?;
@@ -227,44 +237,68 @@ fn failure_of_a_call_is_red() -> Checked {
     words.push(("coverage", "in the image: cargo llvm-cov".to_string()));
     let mut problems = Vec::new();
     for (word, call) in words {
-        let program = match call.split_once(' ') {
-            Some(("in", _)) => "docker",
-            Some((program, _)) => program,
-            None => &call,
-        };
-        planted.forget_calls()?;
-        let run = planted.make(&[word, "m=app"], &[("FAILS", program)])?;
-        let was_called = planted
-            .calls()?
-            .iter()
-            .any(|call| call.starts_with(program));
-        if !run.is_red() || !was_called {
-            problems.push(format!(
-                "make {word} does not end with the failure of {program}: {}",
-                run.text
-            ));
+        let program = program_of(&call);
+        for (has_summary, code) in [(true, "1"), (true, "137"), (false, "1"), (false, "137")] {
+            planted.forget_calls()?;
+            let fails = [("FAILS", program), ("CODE", code)];
+            let run = planted.make(&[word, "m=app"], &fails, has_summary)?;
+            let calls = planted.calls()?;
+            let was_called = calls.iter().any(|call| call.starts_with(program));
+            if !run.is_red() || !was_called {
+                problems.push(format!(
+                    "make {word} is not red when {program} ends with {code}, summary: {has_summary}: {}",
+                    run.text
+                ));
+            }
         }
     }
     assert_no_problems("Makefile", &problems);
     Ok(())
 }
 
-/// The whole call: another option can leave out files or tests, or hide a red test.
-/// Cargo.lock decides about the packages, not the day of the run.
+#[test]
+fn missing_program_is_red() -> Checked {
+    let planted = repository("make-missing")?;
+    let mut problems = Vec::new();
+    for tool in ["docker", "python3"] {
+        let path = planted.path_without(tool)?;
+        for (word, _) in all_words()
+            .iter()
+            .filter(|(_, call)| program_of(call) == tool)
+        {
+            for has_summary in [true, false] {
+                let run = planted.make(&[word], &[("PATH", &path)], has_summary)?;
+                if !run.is_red() {
+                    problems.push(format!("make {word} is not red without {tool}"));
+                }
+            }
+        }
+    }
+    assert_no_problems("Makefile", &problems);
+    Ok(())
+}
+
+/// The whole call for every crate: another option can leave out files or tests, or hide a red
+/// test. Cargo.lock decides about the packages, not the day of the run.
 #[test]
 fn coverage_leaves_nothing_out() -> Checked {
     let planted = repository("make-coverage")?;
-    for (name, limit) in [("app", "80"), ("identity", "95")] {
-        let calls = calls_of(&planted, &["coverage", &format!("m={name}")], "")?;
-        let call = calls.last().map_or("", String::as_str);
+    let mut problems = Vec::new();
+    for folder in repo_crates()? {
+        planted.write(&format!("{folder}/Cargo.toml"), "")?;
+        let name = folder.rsplit('/').next().unwrap_or(&folder);
+        let limit = limit_of(name);
         let expected =
             format!("in the image: cargo llvm-cov --locked -p {name} --fail-under-lines {limit}");
-        assert_eq!(
-            sorted_words(call),
-            sorted_words(&expected),
-            "make coverage m={name} calls {calls:?}, not {expected}, in any order"
-        );
+        let calls = calls_of(&planted, &["coverage", &format!("m={name}")], true)?;
+        let call = calls.last().map_or("", String::as_str);
+        if sorted_words(call) != sorted_words(&expected) {
+            problems.push(format!(
+                "make coverage m={name} calls {calls:?}, not {expected}"
+            ));
+        }
     }
+    assert_no_problems("Makefile", &problems);
     Ok(())
 }
 
@@ -282,13 +316,13 @@ pub fn sorted_words(call: &str) -> Vec<&str> {
 #[test]
 fn container_of_the_tests_gets_the_summary() -> Checked {
     let planted = repository("make-summary")?;
-    let summary = planted.new_summary()?;
+    let summary = planted.summary_file();
     let summary = summary.to_string_lossy();
-    check_words(&planted, &summary)?;
+    check_words(&planted, true)?;
 
     let mut problems = Vec::new();
     for word in WITH_SUMMARY {
-        calls_of(&planted, &[word], &summary)?;
+        calls_of(&planted, &[word], true)?;
         let calls = planted.calls()?;
         let mut options = calls.iter().filter_map(|call| Some(in_workspace(call)?.0));
         if !options.any(|options| hands_over(options, &summary)) {
@@ -305,13 +339,12 @@ fn container_of_the_tests_gets_the_summary() -> Checked {
 #[test]
 fn scripts_on_the_machine_get_the_variables_of_the_step() -> Checked {
     let planted = repository("make-variables")?;
-    let summary = planted.new_summary()?;
+    let summary = planted.summary_file();
     let summary = summary.to_string_lossy();
     for word in ["ci-commits", "ci-guards", "ci-coverage"] {
         planted.write_program(&format!("{SCRIPTS}/{word}.sh"), SHOWS_VARIABLES)?;
         planted.forget_calls()?;
-        let variables = [("CI_END", "HEAD^2"), ("GITHUB_STEP_SUMMARY", &*summary)];
-        planted.make(&[word], &variables)?;
+        planted.make(&[word], &[("CI_END", "HEAD^2")], true)?;
         assert_eq!(
             planted.calls()?,
             [format!("none HEAD^2 {summary}")],

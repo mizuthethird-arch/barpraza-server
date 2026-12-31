@@ -4,34 +4,22 @@
 use std::sync::OnceLock;
 
 use crate::makefile::sorted_words;
-use crate::planted::{Checked, GOOD_ADDRESS, Planted, assert_no_orders, need_tool, read_repo_text};
+use crate::planted::{
+    ANSWERS, Checked, GOOD_ADDRESS, Planted, assert_no_orders, long_text, need_tool, read_repo_text,
+};
 
 const SCRIPT: &str = "ci-leaks.sh";
 const CONFIG: &str = ".gitleaks.toml";
 const IGNORED: &str = ".gitleaksignore";
 
-/// Prints what the real gitleaks prints after a git error in the middle: some commits, and 0.
-const GITLEAKS_AFTER_GIT_ERROR: &str = r#"#!/bin/sh
-echo "7:56PM ERR [git] fatal: a planted git error" >&2
-echo "7:56PM ERR error=\"stderr is not empty\"" >&2
-echo "7:56PM INF 5 commits scanned." >&2
-echo "7:56PM INF no leaks found" >&2
-"#;
-
-/// The same without the error.
-const GITLEAKS_WITHOUT_ERROR: &str = r#"#!/bin/sh
-echo "7:56PM INF 5 commits scanned." >&2
-echo "7:56PM INF no leaks found" >&2
-"#;
+/// What the real gitleaks prints after a scan without a finding.
+const NO_LEAKS: &str = "7:56PM INF 5 commits scanned.\n7:56PM INF no leaks found\n";
 
 /// A git that cannot read the history.
 const GIT_WITHOUT_LOG: &str = r#"#!/bin/sh
 PATH=${PATH#*:}
 case " $* " in
-*" log "*)
-    echo "fatal: a planted git error" >&2
-    exit 128
-    ;;
+*" log "*) echo "fatal: a planted git error" >&2; exit 128 ;;
 esac
 exec git "$@"
 "#;
@@ -78,8 +66,7 @@ fn assert_clean(what: &str, planted: &Planted) -> Checked {
 /// Red, and the key itself is not in the output.
 #[track_caller]
 fn assert_leak(what: &str, planted: &Planted) -> Checked {
-    let run = planted.run_script(SCRIPT, &[])?;
-    assert!(run.is_red(), "{what}: the key is not found: {}", run.text);
+    let run = planted.assert_red(what, SCRIPT, &[])?;
     assert!(
         !run.text.contains(&planted_key()),
         "{what}: the output holds the key"
@@ -88,13 +75,6 @@ fn assert_leak(what: &str, planted: &Planted) -> Checked {
     Ok(())
 }
 
-/// Writes down its call and finds nothing.
-const GITLEAKS_WRITES_ITS_CALL: &str = r#"#!/bin/sh
-echo "gitleaks $*" >> "$CALLS_FILE"
-echo "7:56PM INF 5 commits scanned." >&2
-echo "7:56PM INF no leaks found" >&2
-"#;
-
 /// The whole call: another option can leave out commits, files or rules. The options may stand
 /// in any order.
 pub fn check_call(name: &str) -> Checked {
@@ -102,7 +82,8 @@ pub fn check_call(name: &str) -> Checked {
     planted.copy(CONFIG)?;
     planted.copy(IGNORED)?;
     planted.commit("Start")?;
-    planted.stand_in("gitleaks", GITLEAKS_WRITES_ITS_CALL)?;
+    planted.stand_in("gitleaks", ANSWERS)?;
+    planted.answer("gitleaks", NO_LEAKS, 0)?;
     assert_clean("a scan without a finding", &planted)?;
 
     let calls = planted.calls()?;
@@ -113,21 +94,35 @@ pub fn check_call(name: &str) -> Checked {
                     --log-opts --remerge-diff --text HEAD";
     let mut words = sorted_words(call);
     // They only change how the output looks. `.` is the folder and 100 percent is all of a key.
-    let free = ["--verbose", "-v", "--no-banner", "--no-color", ".", "100"];
+    // --verbose is not among them: it prints the names of files as they are.
+    let free = ["--no-banner", "--no-color", ".", "100"];
     words.retain(|word| !free.contains(word));
     assert_eq!(words, sorted_words(expected), "the words of: {call}");
     Ok(())
 }
 
-/// The line allows its key, and a later commit takes it away: both do not help.
+/// A later commit takes each key away again, and that does not help.
 #[test]
 fn leaked_key_is_found() -> Checked {
-    let planted = repository("leaks-found")?;
-    planted.write("notes.txt", format!("{} # gitleaks:allow\n", planted_key()))?;
-    planted.commit("A commit with a key")?;
-    planted.git(&["rm", "--quiet", "notes.txt"])?;
-    planted.commit("Take the key away")?;
-    assert_leak("a line that allows its key", &planted)
+    let allowed = format!("{} # gitleaks:allow\n", planted_key());
+    // For git a file with a zero byte is a binary file.
+    let binary = format!("\0\u{1}\n{}\n\0", planted_key());
+    for (number, (what, file, text)) in [
+        ("a line that allows its key", "notes.txt", allowed),
+        ("a binary file", "picture.dat", binary),
+        ("a name that is an order", "n\n::error::x", planted_key()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let planted = repository(&format!("leaks-found-{number}"))?;
+        planted.write(file, text)?;
+        planted.commit("A commit with a key")?;
+        planted.git(&["rm", "--quiet", file])?;
+        planted.commit("Take the key away")?;
+        assert_leak(what, &planted)?;
+    }
+    Ok(())
 }
 
 /// On a pull request HEAD is a merge. The key stands in a commit of the branch, or only in
@@ -200,14 +195,13 @@ fn scan_of_0_commits_is_red() -> Checked {
     planted.git(&["rm", "--quiet", "--cached", "-r", "."])?;
     let no_changes = ["commit", "--quiet", "--allow-empty", "--message", "Empty"];
     planted.git_as(GOOD_ADDRESS, GOOD_ADDRESS, &no_changes)?;
-    let run = planted.run_script(SCRIPT, &[])?;
-    assert!(run.is_red(), "a history without a change: {}", run.text);
+    planted.assert_red("a history without a change", SCRIPT, &[])?;
 
     // `10 commits scanned` holds the text `0 commits scanned`.
     planted.git(&["checkout", "--quiet", "--force", "dev"])?;
     for number in 2..=10 {
         planted.write("number.txt", format!("{number}\n"))?;
-        planted.commit(&format!("Commit {number}"))?;
+        planted.commit(format!("Commit {number}"))?;
     }
     assert_clean("10 commits", &planted)
 }
@@ -215,21 +209,47 @@ fn scan_of_0_commits_is_red() -> Checked {
 #[test]
 fn git_error_is_red() -> Checked {
     let planted = repository("leaks-git-error")?;
+    planted.assert_red_without("git", SCRIPT)?;
     planted.stand_in("git", GIT_WITHOUT_LOG)?;
-    let run = planted.run_script(SCRIPT, &[])?;
-    assert!(run.is_red(), "git cannot read the history: {}", run.text);
-
-    let planted = repository("leaks-late-git-error")?;
-    planted.stand_in("gitleaks", GITLEAKS_WITHOUT_ERROR)?;
-    assert_clean("gitleaks without an error", &planted)?;
-    planted.stand_in("gitleaks", GITLEAKS_AFTER_GIT_ERROR)?;
-    let run = planted.run_script(SCRIPT, &[])?;
-    assert!(run.is_red(), "an error after some commits: {}", run.text);
+    planted.assert_red("a git without a history", SCRIPT, &[])?;
 
     let no_repository = Planted::new("leaks-no-repository")?;
     no_repository.copy(CONFIG)?;
     no_repository.copy(IGNORED)?;
-    let run = no_repository.run_script(SCRIPT, &[])?;
-    assert!(run.is_red(), "a folder without git: {}", run.text);
+    no_repository.assert_red("a folder without git", SCRIPT, &[])?;
     Ok(())
+}
+
+/// The real gitleaks ends with 0 after a git error and after a scan of nothing.
+#[test]
+fn only_a_whole_scan_is_green() -> Checked {
+    let planted = repository("leaks-answers")?;
+    planted.stand_in("gitleaks", ANSWERS)?;
+    for text in [NO_LEAKS.to_string(), format!("{NO_LEAKS}{}", long_text())] {
+        planted.answer("gitleaks", &text, 0)?;
+        assert_clean("a scan without a finding", &planted)?;
+    }
+
+    let git_error = "7:56PM ERR [git] fatal: a planted git error\n\
+                     7:56PM ERR error=\"stderr is not empty\"\n";
+    for (what, text, code) in [
+        (
+            "an error and some commits",
+            &*format!("{git_error}{NO_LEAKS}"),
+            0,
+        ),
+        ("an error and no commit", git_error, 0),
+        ("a finding", NO_LEAKS, 1),
+        ("another number", NO_LEAKS, 2),
+        ("a killed gitleaks", NO_LEAKS, 137),
+        ("no line with the commits", "7:56PM INF no leaks found\n", 0),
+        ("0 commits", "7:56PM INF 0 commits scanned.\n", 0),
+        ("no output", "", 0),
+    ] {
+        for text in [text.to_string(), format!("{text}{}", long_text())] {
+            planted.answer("gitleaks", &text, code)?;
+            planted.assert_red(what, SCRIPT, &[])?;
+        }
+    }
+    planted.assert_red_without("gitleaks", SCRIPT)
 }

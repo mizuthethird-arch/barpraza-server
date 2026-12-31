@@ -5,7 +5,6 @@
 mod audit;
 mod commits;
 mod coverage;
-mod expression;
 mod files;
 mod guards;
 mod leaks;
@@ -123,12 +122,13 @@ fn service_ci_yml_check_job_writes_the_coverage_table_to_the_step_summary() -> C
         "make",
         "#!/bin/sh\necho 'TOTAL 9 0 91.00% 9 0 92.00% 9 0 93.00%'\n",
     )?;
-    let (run, summary) = planted.run_with_summary("ci-coverage.sh", &[])?;
+    let run = planted.run_script("ci-coverage.sh", &[])?;
     assert_eq!(run.code, Some(0), "{}", run.text);
     let header = "| Crate | Lines | Limit | Result |";
     assert!(
-        summary.lines().any(|line| line == header),
-        "the summary has no line {header}: {summary}"
+        run.summary.lines().any(|line| line == header),
+        "the summary has no line {header}: {}",
+        run.summary
     );
     Ok(())
 }

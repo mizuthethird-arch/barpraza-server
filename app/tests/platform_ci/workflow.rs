@@ -2,7 +2,6 @@
 
 use saphyr::YamlOwned;
 
-use crate::expression::Event;
 use crate::planted::{Checked, assert_no_problems};
 use crate::yaml::{
     Workflow, all_behind, all_words, all_workflows, at, ci_workflow, commands_of, keys_of, text_at,
@@ -27,28 +26,21 @@ const STEPS: [(&str, &str); 15] = [
     ("Tests of the blueprint tools", "ci-blueprint"),
 ];
 
-const PULL_REQUEST: Event = Event {
-    name: "pull_request",
-    pull_request: "7",
-    branch: "feature/a",
-    run_id: "1001",
-};
-const PUSH: Event = Event {
-    name: "push",
-    pull_request: "",
-    branch: "dev",
-    run_id: "1002",
-};
-const PUSH_TO_MAIN: Event = Event {
-    branch: "main",
-    ..PUSH
-};
-const BY_HAND: Event = Event {
-    name: "workflow_dispatch",
-    pull_request: "",
-    branch: "dev",
-    run_id: "1003",
-};
+// The expressions of the workflow, word for word.
+
+/// A run by hand must not stand in for the check of a pull request.
+const NAME: &str = "${{ github.event_name == 'workflow_dispatch' && 'ci by hand' || 'ci' }}";
+
+/// A pull request has one group for all its runs, every other run has its own.
+const GROUP: &str = "${{ github.event_name == 'pull_request' && \
+                     format('pull-{0}', github.event.number) || github.run_id }}";
+
+const STOPS_THE_OLDER_RUN: &str = "${{ github.event_name == 'pull_request' }}";
+
+/// On a pull request HEAD is the test merge of GitHub, so the check ends at its second parent.
+const END: &str = "${{ github.event_name == 'pull_request' && 'HEAD^2' || 'HEAD' }}";
+
+const AFTER_A_FAULT: &str = "${{ !cancelled() }}";
 
 /// All commands of the job ci.
 fn commands(workflow: &Workflow) -> Checked<Vec<&str>> {
@@ -79,14 +71,10 @@ fn one_workflow_has_one_job_named_ci() -> Checked {
     Ok(())
 }
 
-/// A run by hand must not stand in for the check of a pull request.
 #[test]
 fn run_by_hand_has_another_name() -> Checked {
     let ci = ci_workflow()?;
-    let name = text_at(ci.job()?, &["name"]).ok_or("the job ci has no name")?;
-    for (event, expected) in [(PULL_REQUEST, "ci"), (PUSH, "ci"), (BY_HAND, "ci by hand")] {
-        assert_eq!(event.fill_in(name)?, expected, "the name on {}", event.name);
-    }
+    assert_eq!(text_at(ci.job()?, &["name"]), Some(NAME), "the name of ci");
     Ok(())
 }
 
@@ -124,58 +112,24 @@ fn new_push_stops_only_the_older_run_of_its_pull_request() -> Checked {
     let [concurrency] = all[..] else {
         return Err(format!("ci.yml has {} concurrency, not one", all.len()));
     };
-    let group = text_at(concurrency, &["group"]).ok_or("concurrency has no group")?;
-    let first = PULL_REQUEST.fill_in(group)?;
-
-    let next_push = Event {
-        run_id: "2001",
-        ..PULL_REQUEST
-    };
-    assert_eq!(next_push.fill_in(group)?, first, "the same pull request");
-    // Two people can use the same name for a branch.
-    let other = Event {
-        pull_request: "8",
-        run_id: "2002",
-        ..PULL_REQUEST
-    };
-    assert_ne!(other.fill_in(group)?, first, "another pull request");
-
-    for event in [PUSH, PUSH_TO_MAIN, BY_HAND] {
-        let next = Event {
-            run_id: "2003",
-            ..event
-        };
-        assert_ne!(
-            event.fill_in(group)?,
-            next.fill_in(group)?,
-            "two runs of {} on {} share a group",
-            event.name,
-            event.branch
-        );
-    }
-
-    let cancel = at(concurrency, &["cancel-in-progress"]);
-    let is_on = match cancel.and_then(YamlOwned::as_str) {
-        Some(text) => PULL_REQUEST.fill_in(text)? == "true",
-        None => cancel.and_then(YamlOwned::as_bool) == Some(true),
-    };
-    assert!(is_on, "the older run is not stopped");
+    assert_eq!(text_at(concurrency, &["group"]), Some(GROUP), "group");
+    let cancel = text_at(concurrency, &["cancel-in-progress"]);
+    assert_eq!(cancel, Some(STOPS_THE_OLDER_RUN), "cancel-in-progress");
     Ok(())
 }
 
+/// Every step and no other: a step `make fmt` before the format check would repair the format.
+/// A later task that adds a step adds it to STEPS too.
 #[test]
 fn steps_stand_in_their_order_with_their_names() -> Checked {
     let ci = ci_workflow()?;
     let mut steps = Vec::new();
-    for (index, step) in ci.steps()?.iter().enumerate() {
+    for (index, step) in ci.steps()?.iter().enumerate().skip(1) {
         let name = text_at(step, &["name"])
             .ok_or_else(|| format!("step {} of ci.yml has no name", index + 1))?;
-        for command in commands_of(step) {
-            steps.push((name, command.rsplit(' ').next().unwrap_or(command)));
-        }
+        let run = text_at(step, &["run"]).unwrap_or_default().trim();
+        steps.push((name, run.strip_prefix("make -f Makefile ").unwrap_or(run)));
     }
-    // A later task may add a step of its own.
-    steps.retain(|(_, word)| STEPS.iter().any(|(_, known)| known == word));
     assert_eq!(steps, STEPS, "the names and the words of make");
     Ok(())
 }
@@ -220,18 +174,9 @@ fn every_step_after_the_checkout_runs_after_a_fault() -> Checked {
     let ci = ci_workflow()?;
     let mut problems = Vec::new();
     for (index, step) in ci.steps()?.iter().enumerate() {
-        let condition = text_at(step, &["if"]).map(|text| {
-            let text = text.trim();
-            let inner = text.strip_prefix("${{").and_then(|t| t.strip_suffix("}}"));
-            inner.unwrap_or(text).trim()
-        });
-        let expected = if index == 0 {
-            None
-        } else {
-            Some("!cancelled()")
-        };
-        let has_if = keys_of(step).contains(&"if");
-        if condition != expected || has_if != expected.is_some() {
+        let condition = text_at(step, &["if"]);
+        // The checkout may not have this key at all, see below.
+        if index > 0 && condition != Some(AFTER_A_FAULT) {
             problems.push(format!("step {} has the if {condition:?}", index + 1));
         }
         for key in keys_of(step) {
@@ -268,21 +213,11 @@ fn checkout_comes_first_with_the_whole_history() -> Checked {
     Ok(())
 }
 
-/// On a pull request HEAD is the test merge of GitHub, so the check ends at its second parent.
 #[test]
 fn commits_of_a_pull_request_end_at_its_branch() -> Checked {
     let ci = ci_workflow()?;
-    let step = ci.step_of("ci-commits")?;
-    let end = [step, ci.job()?, &ci.yaml]
-        .iter()
-        .find_map(|place| text_at(place, &["env", "CI_END"]))
-        .ok_or("ci.yml sets no CI_END for the step ci-commits")?;
-    assert_eq!(PULL_REQUEST.fill_in(end)?, "HEAD^2", "on a pull request");
-    for event in [PUSH, BY_HAND] {
-        // Without a value the script takes HEAD by itself.
-        let end = event.fill_in(end)?;
-        assert!(["HEAD", ""].contains(&&*end), "{}: {end}", event.name);
-    }
+    let end = text_at(ci.step_of("ci-commits")?, &["env", "CI_END"]);
+    assert_eq!(end, Some(END), "CI_END of the step ci-commits");
     Ok(())
 }
 

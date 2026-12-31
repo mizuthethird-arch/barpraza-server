@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -21,11 +21,52 @@ pub const GOOD_ADDRESS: &str = "dev@users.noreply.github.com";
 /// at the same moment would keep it open, so nothing starts while a program is written.
 static PROGRAMS: Mutex<()> = Mutex::new(());
 
-/// How a script or a word of make ended, with all it printed.
+/// What GitHub tells every step. No check may ask where it runs, so nothing changes with them.
+const VARIABLES_OF_GITHUB: [(&str, &str); 8] = [
+    ("CI", "true"),
+    ("GITHUB_ACTIONS", "true"),
+    ("GITHUB_EVENT_NAME", "pull_request"),
+    ("GITHUB_REF", "refs/pull/7/merge"),
+    ("GITHUB_WORKFLOW", "ci"),
+    ("RUNNER_ENVIRONMENT", "github-hosted"),
+    ("RUNNER_OS", "Linux"),
+    ("LANG", "C.UTF-8"),
+];
+
+/// Files with which one step changes all later ones. No check may write to them.
+const FILES_OF_GITHUB: [&str; 3] = ["GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT"];
+
+/// A step before this one wrote it, and it has to stay.
+const SUMMARY_BEFORE: &str = "The summary of an earlier step.\n";
+
+/// Prints the planted answer and ends with its code, under the name of any program.
+pub const ANSWERS: &str = r#"#!/bin/sh
+name=${0##*/}
+echo "$name $*" >> "$CALLS_FILE"
+cat "$ANSWERS/$name.txt" >&2
+exit "$(cat "$ANSWERS/$name.code")"
+"#;
+
+/// Writes down each call and ends as the real git, but the call with the number in GIT_FAILS
+/// fails after it printed everything. A folder can be made only once, so two calls at the same
+/// moment never get the same number.
+const GIT_THAT_FAILS_ONCE: &str = r#"#!/bin/sh
+PATH=${PATH#*:}
+printf '%s\n' "$(echo "git $*" | tr '\n' ' ')" >> "$CALLS_FILE"
+number=1
+while ! mkdir "$NUMBERS/$number" 2>/dev/null; do number=$((number + 1)); done
+git "$@"
+code=$?
+[ "$number" != "$GIT_FAILS" ] || { echo "fatal: a planted git error" >&2; exit 128; }
+exit "$code"
+"#;
+
+/// How a script or a word of make ended, with all it printed and what it added to the summary.
 #[derive(Debug)]
 pub struct Run {
     pub code: Option<i32>,
     pub text: String,
+    pub summary: String,
 }
 
 impl Run {
@@ -47,14 +88,12 @@ pub struct Planted {
 impl Planted {
     /// The name must be used by one test only, so the folders never meet.
     pub fn new(name: &str) -> Checked<Self> {
-        let folder = temp_folder().join(name);
-        if folder.exists() {
-            fs::remove_dir_all(&folder).map_err(|error| cannot("remove", &folder, &error))?;
-        }
-        let planted = Self { folder };
+        let planted = Self {
+            folder: temp_folder().join(name),
+        };
+        planted.empty_folder("")?;
         for name in ["repository", "home", "stand-ins", "answers"] {
-            let path = planted.folder.join(name);
-            fs::create_dir_all(&path).map_err(|error| cannot("create", &path, &error))?;
+            planted.empty_folder(name)?;
         }
         planted.forget_calls()?;
         Ok(planted)
@@ -65,6 +104,15 @@ impl Planted {
         let planted = Self::new(name)?;
         planted.git(&["init", "--quiet", "--initial-branch=dev"])?;
         Ok(planted)
+    }
+
+    fn empty_folder(&self, name: &str) -> Checked<PathBuf> {
+        let folder = self.folder.join(name);
+        if folder.exists() {
+            fs::remove_dir_all(&folder).map_err(|error| cannot("remove", &folder, &error))?;
+        }
+        fs::create_dir_all(&folder).map_err(|error| cannot("create", &folder, &error))?;
+        Ok(folder)
     }
 
     pub fn root(&self) -> PathBuf {
@@ -113,13 +161,27 @@ impl Planted {
     }
 
     /// Commits all files as they are and gives the 40 digits of the commit.
-    pub fn commit(&self, message: &str) -> Checked<String> {
+    pub fn commit(&self, message: impl AsRef<[u8]>) -> Checked<String> {
         self.commit_as(GOOD_ADDRESS, GOOD_ADDRESS, message)
     }
 
-    pub fn commit_as(&self, author: &str, committer: &str, message: &str) -> Checked<String> {
+    /// The message comes from a file, so it may be long and may hold any byte.
+    pub fn commit_as(
+        &self,
+        author: &str,
+        committer: &str,
+        message: impl AsRef<[u8]>,
+    ) -> Checked<String> {
         self.git(&["add", "--all"])?;
-        let commit = ["commit", "--quiet", "--allow-empty", "--message", message];
+        let file = self.folder.join("message.txt");
+        write_file(&file, message.as_ref())?;
+        let file = format!("--file={}", file.display());
+        let as_it_is = [
+            "--cleanup=verbatim",
+            "--allow-empty-message",
+            "--allow-empty",
+        ];
+        let commit = [&["commit", "--quiet", &file], &as_it_is[..]].concat();
         self.git_as(author, committer, &commit)?;
         self.head()
     }
@@ -176,9 +238,19 @@ impl Planted {
 
     // Runs
 
-    /// Runs a script of the CI by its full path in the planted repository.
+    /// Runs a script of the CI as GitHub does it, with a file for the summary.
     /// More words may follow its name, such as `ci-tests.sh unit`.
     pub fn run_script(&self, script: &str, variables: &[(&str, &str)]) -> Checked<Run> {
+        self.run_script_with(script, variables, true)
+    }
+
+    /// Runs a script by its full path in the planted repository, with or without a summary.
+    pub fn run_script_with(
+        &self,
+        script: &str,
+        variables: &[(&str, &str)],
+        has_summary: bool,
+    ) -> Checked<Run> {
         let (name, words) = script.split_once(' ').unwrap_or((script, ""));
         let path = format!("{SCRIPTS}/{name}");
         read_repo_text(&path)?;
@@ -191,46 +263,123 @@ impl Planted {
         command
             .args(words.split_whitespace())
             .envs(variables.iter().copied());
-        start(command).map_err(|error| format!("{path} does not start: {error}"))
-    }
-
-    /// Runs a script that writes to the summary, and gives the run and the new summary.
-    /// The summary has a line already, because a step before this one wrote it.
-    pub fn run_with_summary(
-        &self,
-        name: &str,
-        variables: &[(&str, &str)],
-    ) -> Checked<(Run, String)> {
-        let file = self.new_summary()?;
-        let path = file.to_string_lossy();
-        let mut variables = variables.to_vec();
-        variables.push(("GITHUB_STEP_SUMMARY", &path));
-        let run = self.run_script(name, &variables)?;
-
-        let text = read_text(&file)?;
-        let Some(added) = text.strip_prefix(SUMMARY_BEFORE) else {
-            return Err(format!(
-                "{name} removes the summary of the steps before: {text}"
-            ));
-        };
-        Ok((run, added.to_string()))
-    }
-
-    /// The file that GitHub gives to a step for its summary. It lies outside the repository.
-    pub fn new_summary(&self) -> Checked<PathBuf> {
-        let file = self.folder.join("summary.md");
-        write_file(&file, SUMMARY_BEFORE.as_bytes())?;
-        Ok(file)
+        self.run(command, script, has_summary)
     }
 
     /// Runs `make -f Makefile` with these words in the planted repository.
-    pub fn make(&self, words: &[&str], variables: &[(&str, &str)]) -> Checked<Run> {
+    pub fn make(
+        &self,
+        words: &[&str],
+        variables: &[(&str, &str)],
+        has_summary: bool,
+    ) -> Checked<Run> {
         let mut command = self.command("make");
         command
             .args(["-f", "Makefile"])
             .args(words)
             .envs(variables.iter().copied());
-        start(command).map_err(|error| format!("make is missing: {error}"))
+        self.run(command, &format!("make {}", words.join(" ")), has_summary)
+    }
+
+    fn run(&self, mut command: Command, what: &str, has_summary: bool) -> Checked<Run> {
+        let summary = self.summary_file();
+        write_file(&summary, SUMMARY_BEFORE.as_bytes())?;
+        if has_summary {
+            command.env("GITHUB_STEP_SUMMARY", &summary);
+        }
+        for name in FILES_OF_GITHUB {
+            write_file(&self.folder.join(name), b"")?;
+            command.env(name, self.folder.join(name));
+        }
+        // The calls of a stand-in are counted from 1 in each run.
+        self.empty_folder("numbers")?;
+        let mut run = start(command).map_err(|error| format!("{what} does not start: {error}"))?;
+
+        for name in FILES_OF_GITHUB {
+            let text = read_text(&self.folder.join(name))?;
+            if !text.is_empty() {
+                return Err(format!("{what} writes to {name}: {text}"));
+            }
+        }
+        let text = read_text(&summary)?;
+        run.summary = text
+            .strip_prefix(SUMMARY_BEFORE)
+            .ok_or_else(|| format!("{what} removes the summary of the steps before: {text}"))?
+            .to_string();
+        Ok(run)
+    }
+
+    /// The file that GitHub gives to a step for its summary. It lies outside the repository.
+    pub fn summary_file(&self) -> PathBuf {
+        self.folder.join("summary.md")
+    }
+
+    /// The PATH of a machine without this tool: a folder with a link to every other program.
+    pub fn path_without(&self, tool: &str) -> Checked<String> {
+        let folder = self.empty_folder(&format!("without-{tool}"))?;
+        let mut places = vec![self.folder.join("stand-ins")];
+        places.extend(std::env::split_paths(&old_path()));
+        for place in places {
+            for program in fs::read_dir(place).into_iter().flatten().flatten() {
+                let link = folder.join(program.file_name());
+                // The first program of a name wins, as in the PATH.
+                if program.file_name() != tool && link.symlink_metadata().is_err() {
+                    symlink(program.path(), &link)
+                        .map_err(|error| cannot("link", &link, &error))?;
+                }
+            }
+        }
+        Ok(folder.to_string_lossy().to_string())
+    }
+
+    // Checks
+
+    /// Red with a summary and without one. Gives the run with it.
+    #[track_caller]
+    pub fn assert_red(&self, what: &str, script: &str, variables: &[(&str, &str)]) -> Checked<Run> {
+        let run = self.run_script(script, variables)?;
+        assert!(run.is_red(), "{what} is not red: {}", run.text);
+        let without = self.run_script_with(script, variables, false)?;
+        assert!(
+            without.is_red(),
+            "{what} is not red without a summary: {}",
+            without.text
+        );
+        Ok(run)
+    }
+
+    #[track_caller]
+    pub fn assert_red_without(&self, tool: &str, script: &str) -> Checked {
+        let path = self.path_without(tool)?;
+        self.assert_red(
+            &format!("{tool} is missing, and {script}"),
+            script,
+            &[("PATH", &path)],
+        )?;
+        Ok(())
+    }
+
+    /// Lets each single call of git fail, one after the other. The script has to be green
+    /// before that, so it gets to its last call.
+    #[track_caller]
+    pub fn assert_each_call_of_git_counts(&self, script: &str, start: &str) -> Checked {
+        self.stand_in("git", GIT_THAT_FAILS_ONCE)?;
+        self.forget_calls()?;
+        let run = self.run_script(script, &[("CI_START", start), ("GIT_FAILS", "0")])?;
+        assert!(
+            run.is_green(),
+            "git works and {script} is red: {}",
+            run.text
+        );
+        let calls = self.calls()?;
+        assert!(!calls.is_empty(), "{script} does not call git");
+        for (index, call) in calls.iter().enumerate() {
+            let number = (index + 1).to_string();
+            let what = format!("call {number} of git failed ({call}), and {script}");
+            let variables = [("CI_START", start), ("GIT_FAILS", &number)];
+            self.assert_red(&what, script, &variables)?;
+        }
+        Ok(())
     }
 
     /// A command in the planted repository that knows nothing of the machine but its PATH.
@@ -241,17 +390,17 @@ impl Planted {
             .current_dir(self.root())
             .env_clear()
             .env("PATH", format!("{}:{}", stand_ins.display(), old_path()))
+            .envs(VARIABLES_OF_GITHUB)
             .env("HOME", self.folder.join("home"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             // A planted folder without git must not find the repository around it.
             .env("GIT_CEILING_DIRECTORIES", &self.folder)
             .env("CALLS_FILE", self.calls_file())
-            .env("ANSWERS", self.folder.join("answers"));
+            .env("ANSWERS", self.folder.join("answers"))
+            .env("NUMBERS", self.folder.join("numbers"));
         command
     }
 }
-
-const SUMMARY_BEFORE: &str = "The summary of an earlier step.\n";
 
 /// Fails when a tool that is used for real is not on this machine.
 pub fn need_tool(name: &str, argument: &str) -> Checked {
@@ -277,6 +426,7 @@ fn start(mut command: Command) -> io::Result<Run> {
     Ok(Run {
         code: output.status.code(),
         text: text_of(&output),
+        summary: String::new(),
     })
 }
 
@@ -354,7 +504,13 @@ fn cannot(what: &str, path: &Path, error: &io::Error) -> String {
     format!("cannot {what} {}: {error}", path.display())
 }
 
-// Checks
+// Texts and checks
+
+/// More text than a pipe holds. A search that ends at its hit loses the hit in it:
+/// `printf "$text" | grep -q` fails, because printf cannot write the rest.
+pub fn long_text() -> String {
+    "one more line of the output\n".repeat(12_000)
+}
 
 /// A line of the output that starts with `::` is an order to GitHub.
 #[track_caller]

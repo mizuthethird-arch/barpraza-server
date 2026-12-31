@@ -1,10 +1,13 @@
 //! `ci-guards.sh`: the summary lists each guard file that the pull request changes.
 
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
 use crate::planted::{Checked, Planted, Run, assert_no_orders};
 
 const SCRIPT: &str = "ci-guards.sh";
 
-const GUARD_FILES: [&str; 18] = [
+const GUARD_FILES: [&str; 19] = [
     ".github/workflows/ci.yml",
     ".github/CODEOWNERS",
     "Makefile",
@@ -13,6 +16,7 @@ const GUARD_FILES: [&str; 18] = [
     "docker/workspace.Dockerfile",
     "compose.yaml",
     "compose.test.yaml",
+    "compose.added.yaml",
     "rust-toolchain.toml",
     ".gitleaks.toml",
     ".gitleaksignore",
@@ -25,7 +29,7 @@ const GUARD_FILES: [&str; 18] = [
     "crates/kernel/build.rs",
 ];
 
-const OTHER_FILES: [&str; 10] = [
+const OTHER_FILES: [&str; 11] = [
     "README.md",
     "Cargo.lock",
     "app/src/main.rs",
@@ -35,6 +39,7 @@ const OTHER_FILES: [&str; 10] = [
     "crates/kernel/src/rebuild.rs",
     "modules/venue/Cargo.toml.md",
     "dockerfiles.md",
+    "blueprint/compose.yaml",
     "scripts/other.sh",
 ];
 
@@ -54,12 +59,15 @@ fn write_all(planted: &Planted, text: &str) -> Checked {
     Ok(())
 }
 
-/// The number of lines that name exactly this file.
-fn lines_with(text: &str, file: &str) -> usize {
-    let ends = [' ', '\t', '`', '"', '\'', '|', ',', ':', '(', ')', '*'];
-    text.lines()
-        .filter(|line| line.split(ends).any(|word| word == file))
-        .count()
+/// Runs the script on GitHub, which is green whatever it finds.
+#[track_caller]
+fn run_green(planted: &Planted) -> Checked<Run> {
+    // The range of the commits is another one, so it changes nothing here.
+    let range = [("CI_START", "HEAD^2"), ("CI_END", "HEAD^1")];
+    let run = planted.run_script(SCRIPT, &range)?;
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert_no_orders("the output", &run.text);
+    Ok(run)
 }
 
 #[track_caller]
@@ -67,7 +75,8 @@ fn assert_lists(what: &str, text: &str, files: &[&str]) {
     let mut problems = Vec::new();
     for file in GUARD_FILES.iter().chain(&OTHER_FILES) {
         let expected = usize::from(files.contains(file));
-        let found = lines_with(text, file);
+        let name = format!("`{file}`");
+        let found = text.lines().filter(|line| line.contains(&name)).count();
         if found != expected {
             problems.push(format!("{file} stands in {found} lines, not {expected}"));
         }
@@ -84,12 +93,10 @@ fn changed_guard_files_are_listed() -> Checked {
     let planted = repository("guards-listed")?;
     write_all(&planted, "After\n")?;
     planted.commit("Change every file")?;
+    let run = run_green(&planted)?;
+    assert_lists("the summary", &run.summary, &GUARD_FILES);
 
-    let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
-    assert_eq!(run.code, Some(0), "{}", run.text);
-    assert_lists("the summary", &summary, &GUARD_FILES);
-
-    let run = planted.run_script(SCRIPT, &[])?;
+    let run = planted.run_script_with(SCRIPT, &[], false)?;
     assert_eq!(run.code, Some(0), "{}", run.text);
     assert_lists("the output without a summary", &run.text, &GUARD_FILES);
     Ok(())
@@ -100,20 +107,17 @@ fn only_changed_guard_files_are_listed() -> Checked {
     let planted = repository("guards-some")?;
     planted.write("app/src/main.rs", "After\n")?;
     planted.commit("Change no guard file")?;
-    let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
-    assert_eq!(run.code, Some(0), "{}", run.text);
-    assert_lists("no guard file", &summary, &[]);
-    assert!(!says_nothing_to_compare(&run, &summary), "{summary}");
+    let run = run_green(&planted)?;
+    assert_lists("no guard file", &run.summary, &[]);
+    assert!(!says_nothing_to_compare(&run), "{}", run.summary);
 
-    // The commits before the last one are not looked at, whatever the range of the commits is.
+    // The commits before the last one are not looked at.
     planted.write("Makefile", "After\n")?;
     planted.commit("Change one guard file")?;
     // An open change of the checkout is not part of the pull request.
     planted.write("Cargo.toml", "Open\n")?;
-    let range = [("CI_START", "HEAD^2"), ("CI_END", "HEAD^1")];
-    let (run, summary) = planted.run_with_summary(SCRIPT, &range)?;
-    assert_eq!(run.code, Some(0), "{}", run.text);
-    assert_lists("one guard file", &summary, &["Makefile"]);
+    let run = run_green(&planted)?;
+    assert_lists("one guard file", &run.summary, &["Makefile"]);
     Ok(())
 }
 
@@ -123,10 +127,24 @@ fn removed_and_renamed_guard_files_are_listed() -> Checked {
     planted.git(&["rm", "--quiet", ".gitleaks.toml"])?;
     planted.git(&["mv", "scripts/make/testdb/test-db.sh", "scripts/moved.sh"])?;
     planted.commit("Move files")?;
-    let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
-    assert_eq!(run.code, Some(0), "{}", run.text);
     let gone = [".gitleaks.toml", "scripts/make/testdb/test-db.sh"];
-    assert_lists("removed and renamed", &summary, &gone);
+    assert_lists("removed", &run_green(&planted)?.summary, &gone);
+    Ok(())
+}
+
+/// The text of the file stays as it is.
+#[test]
+fn guard_file_with_another_type_or_mode_is_listed() -> Checked {
+    let planted = repository("guards-types")?;
+    let failed = |error: std::io::Error| error.to_string();
+    let makefile = planted.root().join("Makefile");
+    fs::remove_file(&makefile).map_err(failed)?;
+    symlink("README.md", &makefile).map_err(failed)?;
+    let script = planted.root().join("scripts/make/ci/planted.sh");
+    fs::set_permissions(script, fs::Permissions::from_mode(0o755)).map_err(failed)?;
+    planted.commit("Change a type and a mode")?;
+    let changed = ["Makefile", "scripts/make/ci/planted.sh"];
+    assert_lists("a link and a mode", &run_green(&planted)?.summary, &changed);
     Ok(())
 }
 
@@ -143,54 +161,68 @@ fn changes_of_dev_are_not_listed() -> Checked {
     planted.write("Makefile", "After\n")?;
     planted.commit("Change the Makefile on dev")?;
     planted.merge("pull-request", "Merge")?;
-
-    let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
-    assert_eq!(run.code, Some(0), "{}", run.text);
-    assert_lists("a pull request", &summary, &["Cargo.toml"]);
+    let run = run_green(&planted)?;
+    assert_lists("a pull request", &run.summary, &["Cargo.toml"]);
     Ok(())
 }
 
+/// A name can be an order to GitHub, or hide the lines behind it in the summary.
 #[test]
 fn file_names_are_no_orders() -> Checked {
     let planted = repository("guards-orders")?;
     planted.write("::error::planted/Cargo.toml", "")?;
     planted.write("docker/planted\n::error::name", "")?;
     planted.write("docker/planted-ñandú", "")?;
+    planted.write("<!--planted/build.rs", "")?;
+    planted.write("docker/planted-`|<b>", "")?;
     planted.commit("Add files with odd names")?;
 
-    let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
-    assert_eq!(run.code, Some(0), "{}", run.text);
-    assert_no_orders("the output", &run.text);
-    let printed = planted.run_script(SCRIPT, &[])?;
+    let printed = planted.run_script_with(SCRIPT, &[], false)?;
     assert_eq!(printed.code, Some(0), "{}", printed.text);
     assert_no_orders("the output without a summary", &printed.text);
-
-    for text in [summary, printed.text] {
+    for text in [run_green(&planted)?.summary, printed.text] {
         let lines = text.lines().filter(|line| line.contains("planted")).count();
-        assert_eq!(lines, 3, "one line for each file: {text}");
+        assert_eq!(lines, 5, "one line for each file: {text}");
+        for name in [
+            "!--planted/build.rs",
+            "docker/planted-b>",
+            "docker/planted-ñandú",
+        ] {
+            let name = format!("`{name}`");
+            assert!(text.contains(&name), "{name} is missing: {text}");
+        }
     }
     Ok(())
 }
 
-/// The list is a help for the reviewer, so it is never red. An empty list would look as if no
-/// guard file had changed.
+/// An empty list would look as if no guard file had changed.
 #[test]
 fn first_commit_has_nothing_to_compare() -> Checked {
     let planted = repository("guards-first-commit")?;
-    let (run, summary) = planted.run_with_summary(SCRIPT, &[])?;
-    let printed = planted.run_script(SCRIPT, &[])?;
-    for (run, summary) in [(run, summary), (printed, String::new())] {
-        assert_eq!(run.code, Some(0), "{}", run.text);
+    let printed = planted.run_script_with(SCRIPT, &[], false)?;
+    assert_eq!(printed.code, Some(0), "{}", printed.text);
+    for run in [run_green(&planted)?, printed] {
         assert!(
-            says_nothing_to_compare(&run, &summary),
-            "`nothing to compare` is missing: {}{summary}",
-            run.text
+            says_nothing_to_compare(&run),
+            "`nothing to compare` is missing: {run:?}"
         );
     }
     Ok(())
 }
 
-fn says_nothing_to_compare(run: &Run, summary: &str) -> bool {
+fn says_nothing_to_compare(run: &Run) -> bool {
     let sentence = "nothing to compare";
-    run.text.contains(sentence) || summary.contains(sentence)
+    run.text.contains(sentence) || run.summary.contains(sentence)
+}
+
+/// Neither an empty list nor `nothing to compare` may stand for a git that failed.
+#[test]
+fn failing_git_is_red() -> Checked {
+    let planted = repository("guards-git-fails")?;
+    planted.write("Makefile", "After\n")?;
+    planted.commit("Change one guard file")?;
+    planted.assert_red_without("git", SCRIPT)?;
+    planted.assert_each_call_of_git_counts(SCRIPT, "")?;
+    Planted::new("guards-no-repository")?.assert_red("a folder without git", SCRIPT, &[])?;
+    Ok(())
 }
