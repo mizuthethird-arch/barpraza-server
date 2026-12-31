@@ -9,6 +9,14 @@ services:
     volumes:
       - .:/workspace
       - cargo-registry:/usr/local/cargo/registry
+    # `test` is the network of the MySQL of the tests (compose.test.yaml).
+    networks: [default, test]
+    environment:
+      BP_TEST_MYSQL_URL: mysql://root:barpraza-test@mysql-test:3306
 
 volumes:
   cargo-registry:
+
+networks:
+  test:
+    name: barpraza-test
