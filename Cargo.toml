@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = ["app", "crates/*", "modules/*"]
+
+[workspace.dependencies]
+toml = "1.2.3" # reads the Cargo.toml files in the workspace tests
+
+kernel = { path = "crates/kernel" }
+contracts = { path = "crates/contracts" }
+testkit = { path = "crates/testkit" }
+
+booking = { path = "modules/booking" }
+catalog = { path = "modules/catalog" }
+channels = { path = "modules/channels" }
+content = { path = "modules/content" }
+customers = { path = "modules/customers" }
+fiscal = { path = "modules/fiscal" }
+gateway = { path = "modules/gateway" }
+growth = { path = "modules/growth" }
+hardware = { path = "modules/hardware" }
+identity = { path = "modules/identity" }
+intel = { path = "modules/intel" }
+inventory = { path = "modules/inventory" }
+notify = { path = "modules/notify" }
+ops = { path = "modules/ops" }
+ordering = { path = "modules/ordering" }
+payments = { path = "modules/payments" }
+procurement = { path = "modules/procurement" }
+realtime = { path = "modules/realtime" }
+reports = { path = "modules/reports" }
+staffing = { path = "modules/staffing" }
+venue = { path = "modules/venue" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+cast_precision_loss = "deny"
+
+# Small test builds: no debug info. The two password hashes are too slow without optimisation.
+[profile.dev]
+debug = false
+strip = "symbols"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.release]
+overflow-checks = true
