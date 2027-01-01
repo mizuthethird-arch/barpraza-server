@@ -7,7 +7,7 @@ mod relay_tools;
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{TestDb, run, texts};
@@ -18,11 +18,11 @@ use kernel::messaging::outbox::create_outbox;
 use opentelemetry::Context;
 use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
 use relay_tools::{COPIED, PUBLISHED, Stage, UNPUBLISHED, break_bus, mend_bus, stage, wait_for};
-use tokio::io::copy_bidirectional;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 const ONE_QUEUE: &[(&str, &[&str])] = &[("venue.status", &["ops.events"])];
 const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -95,12 +95,48 @@ async fn relay_when_mysql_drops_stops_while_mysql_is_down() {
     // Nobody listens any more: the pool tries again until its 5 seconds are over.
     drop(proxy);
 
+    let started = Instant::now();
     let relay = stage.start_with(pool, bus, ONE_QUEUE);
     stage.wait_for_lines(1).await;
-    let stopped = timeout(Duration::from_secs(8), relay.stop()).await;
+    relay.stop().await;
 
-    assert!(stopped.is_ok(), "the relay waits longer than its pool");
+    // The batch waits 5 seconds. The clean-up would wait 5 more, so it must not run.
+    let time = started.elapsed();
+    assert!(time < Duration::from_secs(8), "{time:?}");
     assert_eq!(stage.log().len(), 1, "{:#?}", stage.log());
+}
+
+#[tokio::test]
+async fn nothing_is_marked_when_the_bus_has_no_commit() {
+    let stage = stage(file!(), "no_commit").await;
+    let proxy = Proxy::start(&stage.bus_db).await;
+    let pool = create_pool(&stage.db.config(4));
+    let bus = create_bus_pool(&proxy.config(&stage.bus_db));
+    // The copy waits for this lock. What the relay sends after it is the COMMIT.
+    let holder = stage.bus_db.pool(1);
+    run(
+        &holder,
+        "CREATE TRIGGER hold BEFORE INSERT ON queue_messages FOR EACH ROW DO GET_LOCK(DATABASE(), 30);
+         DO GET_LOCK(DATABASE(), 0)",
+    )
+    .await;
+    stage.add("event").await;
+
+    let relay = stage.start_with(pool, bus, ONE_QUEUE);
+    let waiting = "SELECT STATE FROM information_schema.PROCESSLIST
+                   WHERE DB = DATABASE() AND STATE = 'User lock'";
+    wait_for(&stage.bus, waiting, &["User lock"]).await;
+    proxy.cut_at_the_next_statement();
+    run(&holder, "DO RELEASE_LOCK(DATABASE())").await;
+
+    wait_for(&stage.pool, PUBLISHED, &["event"]).await;
+    let lines = stage.wait_for_lines(2).await;
+    relay.stop().await;
+    assert_eq!(texts(&stage.bus, COPIED).await, ["event"]);
+    // One round failed, and the next one worked.
+    let attempts = "SELECT CAST(attempts AS CHAR) FROM outbox";
+    assert_eq!(texts(&stage.pool, attempts).await, ["2"]);
+    assert!(lines[1].contains("the relay works again"), "{lines:#?}");
 }
 
 #[tokio::test]
@@ -176,12 +212,18 @@ async fn the_row_waits_while_only_the_bus_is_down() {
     let bus = create_bus_pool(&proxy.config(&stage.bus_db));
     proxy.down();
     stage.add("event").await;
+    let old = "INSERT INTO inbox VALUES ('old', NOW(3) - INTERVAL 31 DAY)";
+    run(&stage.pool, old).await;
 
     let relay = stage.start_with(pool, bus, ONE_QUEUE);
     let tried = "SELECT id FROM outbox WHERE published_at IS NULL AND attempts >= 2";
     wait_for(&stage.pool, tried, &["event"]).await;
+    // The clean-up waits for a round that works, not for the next hour.
+    let inbox = "SELECT message_id FROM inbox";
+    assert_eq!(texts(&stage.pool, inbox).await, ["old"]);
     proxy.up();
     wait_for(&stage.pool, PUBLISHED, &["event"]).await;
+    wait_for(&stage.pool, inbox, &[]).await;
     let lines = stage.wait_for_lines(2).await;
     relay.stop().await;
 
@@ -214,6 +256,7 @@ async fn the_row_waits_while_only_the_module_is_down() {
 struct Proxy {
     port: u16,
     is_up: watch::Sender<bool>,
+    cuts: Arc<AtomicBool>,
     refused: Arc<AtomicUsize>,
     serves: JoinHandle<()>,
 }
@@ -227,11 +270,19 @@ impl Proxy {
         let port = listener.local_addr().expect("it has a port").port();
         let (is_up, changes) = watch::channel(true);
         let refused = Arc::<AtomicUsize>::default();
+        let cuts = Arc::<AtomicBool>::default();
         let server = (config.db_host, config.db_port);
-        let serves = tokio::spawn(serve(listener, server, changes, refused.clone()));
+        let serves = tokio::spawn(serve(
+            listener,
+            server,
+            changes,
+            refused.clone(),
+            cuts.clone(),
+        ));
         Self {
             port,
             is_up,
+            cuts,
             refused,
             serves,
         }
@@ -257,6 +308,11 @@ impl Proxy {
         self.is_up.send_replace(true);
     }
 
+    /// Ends the next connection that sends something, and MySQL does not get it.
+    fn cut_at_the_next_statement(&self) {
+        self.cuts.store(true, Ordering::SeqCst);
+    }
+
     /// Waits until this many connections were refused since `down()`.
     async fn wait_for_refused(&self, number: usize) {
         let refused = async {
@@ -280,6 +336,7 @@ async fn serve(
     server: (String, u16),
     mut is_up: watch::Receiver<bool>,
     refused: Arc<AtomicUsize>,
+    cuts: Arc<AtomicBool>,
 ) {
     let mut connections = JoinSet::new();
     loop {
@@ -292,7 +349,7 @@ async fn serve(
             client = listener.accept() => {
                 let (client, _) = client.expect("a client connects");
                 if *is_up.borrow() {
-                    connections.spawn(forward(client, server.clone()));
+                    connections.spawn(forward(client, server.clone(), cuts.clone()));
                 } else {
                     refused.fetch_add(1, Ordering::SeqCst);
                 }
@@ -301,10 +358,31 @@ async fn serve(
     }
 }
 
-async fn forward(mut client: TcpStream, server: (String, u16)) -> io::Result<()> {
+async fn forward(
+    mut client: TcpStream,
+    server: (String, u16),
+    cuts: Arc<AtomicBool>,
+) -> io::Result<()> {
     let mut server = TcpStream::connect(server).await?;
-    copy_bidirectional(&mut client, &mut server).await?;
-    Ok(())
+    let (mut question, mut answer) = ([0; 4096], [0; 4096]);
+    loop {
+        tokio::select! {
+            read = client.read(&mut question) => {
+                let length = read?;
+                if length == 0 || cuts.swap(false, Ordering::SeqCst) {
+                    return Ok(());
+                }
+                server.write_all(&question[..length]).await?;
+            }
+            read = server.read(&mut answer) => {
+                let length = read?;
+                if length == 0 {
+                    return Ok(());
+                }
+                client.write_all(&answer[..length]).await?;
+            }
+        }
+    }
 }
 
 async fn enqueue(stage: &Stage) {
