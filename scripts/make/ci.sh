@@ -155,11 +155,10 @@ is_allowed() { # <name of a variable>
 # Bash does not list what it cannot use as a name, for example BASH_FUNC_make%%. `env -0` does.
 # It writes into a file, because the exit code of a `< <(env -0)` is not always there to read.
 read_environment() {
-    local variable variables name list=$folder/variables
-    env -0 > "$list" || stop 2 "cannot read the variables"
+    local name variables list=$folder/variables
+    env -0 | cut -z -d= -f1 > "$list" || stop 2 "cannot read the variables"
     mapfile -d '' -t variables < "$list" || stop 2 "cannot read the variables"
-    for variable in "${variables[@]}"; do
-        name=${variable%%=*}
+    for name in "${variables[@]}"; do
         if ! is_allowed "$name"; then
             environment+=("--unset=$name")
         fi
