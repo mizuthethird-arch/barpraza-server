@@ -11,7 +11,7 @@ mod common;
 
 use std::fmt::Write;
 
-use common::{answer_schema, load, operation, operation_named, request_schema, statuses};
+use common::{answer_schema, keys, load, operation, operation_named, request_schema, statuses};
 use contracts::openapi::{Document, Operation};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -151,6 +151,15 @@ fn the_schemas_of_the_added_operations_take_a_good_body_and_no_unknown_field() {
     check_body(&mut faults, "staffInviteAccept takes", &asks, &accept);
     accept["display_name"] = json!("Ana");
     check(&mut faults, "staffInviteAccept takes", &asks, &accept, true);
+    accept["display_name"] = json!({});
+    check(
+        &mut faults,
+        "staffInviteAccept takes",
+        &asks,
+        &accept,
+        false,
+    );
+    accept["display_name"] = json!("Ana");
     accept["unknown"] = json!("x");
     check(
         &mut faults,
@@ -162,9 +171,16 @@ fn the_schemas_of_the_added_operations_take_a_good_body_and_no_unknown_field() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 
     // Who accepts an invitation is signed in, as after a login.
-    let login = answer_schema(operation_named(&identity, "staffLogin"), "200");
-    let accepted = answer_schema(operation_named(&identity, "staffInviteAccept"), "200");
-    assert_eq!(accepted, login, "the answer of staffInviteAccept");
+    let login = operation_named(&identity, "staffLogin");
+    let accepted = operation_named(&identity, "staffInviteAccept");
+    assert_eq!(
+        answer_schema(accepted, "200"),
+        answer_schema(login, "200"),
+        "the answer of staffInviteAccept"
+    );
+    let headers = |operation: &Value| operation["responses"]["200"]["headers"].clone();
+    assert!(headers(login)["Set-Cookie"].is_object(), "staffLogin");
+    assert_eq!(headers(accepted), headers(login), "staffInviteAccept");
 
     // The codes that the original answers. A schema with a closed list of codes must hold them.
     for (id, status, code) in REFUSALS {
@@ -210,15 +226,33 @@ fn nothing_else_in_identity_has_changed() {
             None => faults.push(format!("{place} is missing")),
         }
     }
-    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    // A rule at the root, such as `security`, or at a path, such as `servers`, changes old operations.
+    let root = keys(&identity.raw);
+    let mut wanted_root = vec!["openapi", "info", "servers", "tags", "paths", "components"];
+    wanted_root.sort_unstable();
+    if root != wanted_root {
+        faults.push(format!("the root has {root:?}"));
+    }
+    let components = keys(&identity.raw["components"]);
+    if components != ["parameters", "responses", "schemas", "securitySchemes"] {
+        faults.push(format!("the components have {components:?}"));
+    }
 
     assert_eq!(wanted.len(), 59, "the operations before the change");
     wanted.extend(ADDED.map(|(method, path, ..)| format!("{method} {path}")));
-    wanted.sort();
-    let name = |operation: &Operation| format!("{} {}", operation.method, operation.path);
-    let mut found: Vec<String> = identity.operations().iter().map(name).collect();
-    found.sort();
-    assert_eq!(found, wanted, "the operations of identity.yaml");
+    let mut found = Vec::new();
+    for path in keys(&identity.raw["paths"]) {
+        for key in keys(&identity.raw["paths"][path]) {
+            found.push(format!("{key} {path}"));
+        }
+    }
+    // The servers of the new operation may stand at its path.
+    found.retain(|key| key != "servers /.well-known/jwks.json");
+    let extra = found.iter().filter(|key| !wanted.contains(key));
+    faults.extend(extra.map(|key| format!("{key} is new")));
+    let missing = wanted.iter().filter(|key| !found.contains(key));
+    faults.extend(missing.map(|key| format!("{key} is missing")));
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 /// The schema of the body that an operation answers with a status, or that it takes.
@@ -249,8 +283,8 @@ fn check(faults: &mut Vec<String>, what: &str, schema: &Value, body: &Value, is_
     }
 }
 
-/// The body is good. With an unknown field, or without any one of its fields, it is not,
-/// and the same holds for the items of its lists.
+/// The body is good. With an unknown field, without any one of its fields, or with an object in the
+/// place of a field, it is not. The same holds for the items of its lists.
 fn check_body(faults: &mut Vec<String>, what: &str, schema: &Value, body: &Value) {
     check(faults, what, schema, body, true);
     let fields = body.as_object().expect("the body is an object");
@@ -272,6 +306,11 @@ fn check_body(faults: &mut Vec<String>, what: &str, schema: &Value, body: &Value
             let changed = missing.pointer_mut(&object).and_then(Value::as_object_mut);
             changed.expect("the object is there").remove(key);
             check(faults, what, schema, &missing, false);
+
+            // No field of the added operations is an object.
+            let mut untyped = body.clone();
+            untyped.pointer_mut(&object).expect("the object is there")[key] = json!({});
+            check(faults, what, schema, &untyped, false);
         }
     }
 }
