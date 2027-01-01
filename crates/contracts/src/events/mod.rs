@@ -103,13 +103,14 @@ fn check_schema(event_type: &str, json: &Value) -> Result<(), EventError> {
 /// A type without a struct is refused, so no module can send data that it cannot read.
 fn check_struct(event_type: &str, data: &Value) -> Result<(), EventError> {
     let result = match event_type {
-        "audit.entry" => fits::<audit::AuditEntry>(data),
         "alert.raised" => fits::<notify::AlertRaised>(data),
+        "audit.entry" => fits::<audit::AuditEntry>(data),
         "customer.export_ready" => fits::<customers::CustomerExportReady>(data),
         "erasure.done" => fits::<customers::ErasureDone>(data),
         "gift_card.paid" => fits::<payments::GiftCardPaid>(data),
         "inventory.release_stock" => fits::<ordering::ReleaseStock>(data),
         "inventory.reserve_stock" => fits::<ordering::ReserveStock>(data),
+        "menu.availability" => fits::<catalog::MenuAvailability>(data),
         "notification.failed" => fits::<notify::NotificationFailed>(data),
         "order.cancelled" => fits::<ordering::OrderCancelled>(data),
         "order.collected" => fits::<ordering::OrderCollected>(data),
@@ -124,12 +125,15 @@ fn check_struct(event_type: &str, data: &Value) -> Result<(), EventError> {
         "payment.succeeded" => fits::<payments::PaymentSucceeded>(data),
         "payment_method.removed" => fits::<payments::PaymentMethodRemoved>(data),
         "payment_method.saved" => fits::<payments::PaymentMethodSaved>(data),
+        "product.updated" => fits::<catalog::ProductUpdated>(data),
         "shift.closed" => fits::<payments::ShiftClosed>(data),
         "stock.depleted" => fits::<inventory::StockDepleted>(data),
         "stock.reserved" => fits::<inventory::StockReserved>(data),
         "stock.restored" => fits::<inventory::StockRestored>(data),
         "table.called" => fits::<ordering::TableCalled>(data),
         "ticket.settled" => fits::<ordering::TicketSettled>(data),
+        "venue.hours_changed" => fits::<venue::VenueHoursChanged>(data),
+        "venue.status" => fits::<venue::VenueStatus>(data),
         _ => return Err(EventError::NoStruct(event_type.to_string())),
     };
     // The text of serde can quote the body, so it is left out.
