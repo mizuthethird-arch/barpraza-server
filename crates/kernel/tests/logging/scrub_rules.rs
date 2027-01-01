@@ -130,9 +130,10 @@ fn the_password_of_a_url_is_hidden() {
 
 // Only the cause of an error: a password from a file often ends with a line break, and the cause
 // of a failed connection can show it. The message and the fields of a line are not checked here.
+// The cause is a debug text: its quotes keep a cause that is JSON from being read as JSON.
 #[test]
 fn a_line_break_does_not_end_the_password_of_a_url_in_a_cause() {
-    let expected = format!("connect mysql://app:{HIDDEN}@db failed");
+    let clean = format!("connect mysql://app:{HIDDEN}@db failed");
     let mut faults = Vec::new();
     for sign in ["\n", "\r", "\t", "\u{c}", "\r\n"] {
         for password in [
@@ -140,9 +141,20 @@ fn a_line_break_does_not_end_the_password_of_a_url_in_a_cause() {
             format!("{SECRET}{sign}{SECRET}"),
             format!("{SECRET}{sign}"),
         ] {
-            let cause = log_cause(&format!("connect mysql://app:{password}@db failed"));
-            if cause != expected {
-                faults.push(format!("{password:?}: {cause}"));
+            let text = format!("connect mysql://app:{password}@db failed");
+            let rows = [
+                (text.clone(), clean.clone()),
+                (
+                    json!({ "error": text }).to_string(),
+                    json!({ "error": clean }).to_string(),
+                ),
+                (json!([text]).to_string(), json!([clean]).to_string()),
+            ];
+            for (row, expected) in rows {
+                let cause = log_cause(&row);
+                if cause != format!("{expected:?}") {
+                    faults.push(format!("{row:?}: {cause}"));
+                }
             }
         }
     }

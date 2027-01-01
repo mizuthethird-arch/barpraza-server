@@ -639,18 +639,6 @@ fn the_cause_of_an_app_error_is_scrubbed() {
     }
 }
 
-// JSON escapes the text already, so the cause has no quotes of its own
-#[test]
-fn the_cause_of_an_app_error_is_plain_text() {
-    for cause in ["stock did not answer", "stock said \"no\""] {
-        let output = log_of(|| {
-            let _answer = AppError::internal(cause.into()).into_response();
-        });
-
-        assert_eq!(output.line("unhandled request error")["cause"], cause);
-    }
-}
-
 // the debug text of these two holds personal data under names that no list knows
 #[test]
 fn a_line_never_holds_the_debug_text_of_an_event_or_an_app_error() {
