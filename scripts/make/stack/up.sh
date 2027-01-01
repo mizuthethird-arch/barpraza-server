@@ -1,12 +1,16 @@
 #!/bin/sh
-# make up: makes the secrets, starts the stack, waits until it is healthy and makes the buckets.
-# make up only=infra starts it without the server and its migrations.
+# make up only=infra: makes the secrets, starts the stack without the server and its migrations,
+# waits until it is healthy and makes the buckets.
 set -eu
-"$(dirname "$0")/secrets.sh"
-services=""
-if [ "${only:-}" = infra ]; then
-    services="caddy mysql seaweedfs mailpit lgtm"
+only="${only:-}"
+if [ -z "$only" ]; then
+    echo "The server comes with T030: make up only=infra starts the rest." >&2
+    exit 1
 fi
-# Not quoted: each word is one service, and no word means all of them.
-docker compose up -d --build --wait $services
+if [ "$only" != infra ]; then
+    echo "make up does not know only=$only: the right word is make up only=infra." >&2
+    exit 1
+fi
+"$(dirname "$0")/secrets.sh"
+docker compose up -d --wait caddy mysql seaweedfs mailpit lgtm
 docker compose run --rm seaweedfs-init
