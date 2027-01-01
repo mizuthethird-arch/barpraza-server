@@ -369,6 +369,8 @@ async fn run_file(
 ///
 /// Not supported: a `;` inside a text, in a comment behind a statement or in the body of a trigger,
 /// and a line of a text that begins with `--`. Also a file that begins with a byte order mark.
+/// Also a file with `START TRANSACTION` and no COMMIT: when it is the last one, the run names it as
+/// applied, but its rows and its line in the ledger are lost, and the next run applies it again.
 fn statements_of(text: &str) -> Vec<String> {
     let lines: Vec<&str> = text
         .split('\n')
