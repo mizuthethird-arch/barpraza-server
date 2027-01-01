@@ -5,6 +5,8 @@ use std::process::Command;
 use std::{env, fs};
 
 use contracts::events::{self, EventEnvelope, EventError};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 pub fn asyncapi() -> Value {
@@ -57,6 +59,14 @@ pub struct Sample {
     pub nullable: &'static [&'static str],
     /// These numbers may not be below zero. Every other one may.
     pub not_negative: &'static [&'static str],
+    /// The struct of the event, such as `write_back::<OrderCreated>`.
+    pub write_back: fn(&Value) -> Result<Value, String>,
+}
+
+/// Reads data into its struct. The answer is what the struct writes.
+pub fn write_back<T: DeserializeOwned + Serialize>(data: &Value) -> Result<Value, String> {
+    let read = T::deserialize(data).map_err(|error| error.to_string())?;
+    serde_json::to_value(read).map_err(|error| error.to_string())
 }
 
 impl Sample {
@@ -81,6 +91,10 @@ impl Sample {
         in_data(field).is_none_or(|place| self.required.contains(&place))
     }
 
+    fn may_be_null(&self, field: &str) -> bool {
+        in_data(field).is_some_and(|place| self.nullable.contains(&place))
+    }
+
     fn with_required_fields_only(&self) -> Value {
         let full = self.event();
         let mut fields = fields_in(&full, "");
@@ -88,6 +102,18 @@ impl Sample {
         fields
             .iter()
             .fold(full, |event, field| without_field(&event, field))
+    }
+
+    /// A field that may be null and may be missing says the same in both forms.
+    fn without_optional_nulls(&self, event: &Value) -> Value {
+        let mut fields = fields_in(event, "");
+        fields.retain(|field| {
+            let is_null = event.pointer(field).is_some_and(Value::is_null);
+            is_null && self.may_be_null(field) && !self.requires(field)
+        });
+        fields
+            .iter()
+            .fold(event.clone(), |event, field| without_field(&event, field))
     }
 }
 
@@ -123,7 +149,7 @@ fn contract_faults(sample: &Sample) -> Vec<String> {
     let other_type = with_value(&full, "/type", json!("order.lost"));
     check(&other_type, false, "with another type");
 
-    for object in objects_in(&full["data"], "/data") {
+    for object in places_in(&full["data"], "/data", Value::is_object) {
         let unknown = with_unknown_field(&full, &object);
         check(&unknown, false, &format!("unknown field in {object}"));
     }
@@ -133,10 +159,16 @@ fn contract_faults(sample: &Sample) -> Vec<String> {
         check(&missing, is_optional, &format!("without {field}"));
 
         let null = with_value(&full, &field, Value::Null);
-        let is_nullable = in_data(&field).is_some_and(|place| sample.nullable.contains(&place));
-        check(&null, is_nullable, &format!("{field} is null"));
+        check(
+            &null,
+            sample.may_be_null(&field),
+            &format!("{field} is null"),
+        );
     }
-    for field in numbers_in(&full) {
+    for (what, changed) in with_other_texts(sample.event_type, &full) {
+        check(&changed, true, &what);
+    }
+    for field in places_in(&full, "", Value::is_number) {
         let may_be_negative =
             !in_data(&field).is_some_and(|place| sample.not_negative.contains(&place));
         let rows = [
@@ -160,7 +192,11 @@ pub fn assert_structs_refuse_by_themselves(name: &str, samples: &[Sample]) {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let is_child = env::var_os("CONTRACTS_DIR").is_some_and(|value| value == folder.as_os_str());
     if is_child {
-        assert_no_faults(samples.iter().flat_map(struct_faults).collect());
+        let names = names_and_values(samples);
+        let faults = samples
+            .iter()
+            .flat_map(|sample| struct_faults(sample, &names));
+        assert_no_faults(faults.collect());
         return;
     }
 
@@ -192,7 +228,24 @@ fn open_asyncapi() -> String {
     document.to_string()
 }
 
-fn struct_faults(sample: &Sample) -> Vec<String> {
+/// Every field name in the data of the samples, with each value that it has there.
+fn names_and_values(samples: &[Sample]) -> Vec<(String, Value)> {
+    let mut names = Vec::new();
+    for sample in samples {
+        for field in fields_in(&sample.data, "") {
+            let (_, name) = field.rsplit_once('/').expect("a field has a place");
+            let value = sample.data.pointer(&field).cloned().unwrap_or_default();
+            let entry = (name.to_string(), value);
+            if !names.contains(&entry) {
+                names.push(entry);
+            }
+        }
+    }
+    names
+}
+
+/// `names` are the fields of all samples. An object refuses each one that it does not have itself.
+fn struct_faults(sample: &Sample, names: &[(String, Value)]) -> Vec<String> {
     let full = sample.event();
     if let Some(fault) = sample.fault(&full, true, "every field") {
         return vec![fault];
@@ -202,26 +255,132 @@ fn struct_faults(sample: &Sample) -> Vec<String> {
     let mut check_refused = |event: &Value, what: &str| {
         faults.extend(sample.fault(event, false, what));
     };
-    for object in objects_in(&full["data"], "/data") {
+    for object in places_in(&full["data"], "/data", Value::is_object) {
         let unknown = with_unknown_field(&full, &object);
         check_refused(&unknown, &format!("unknown field in {object}"));
+
+        for (name, value) in names {
+            let place = format!("{object}/{name}");
+            if full.pointer(&place).is_some() {
+                continue;
+            }
+            // An optional field of any type takes null.
+            for value in [value, &Value::Null] {
+                let foreign = with_field(&full, &object, name, value.clone());
+                check_refused(&foreign, &format!("foreign field {place} is {value}"));
+            }
+        }
+    }
+    for item in list_items_in(&full["data"], "/data") {
+        let empty = with_value(&full, &item, json!({}));
+        check_refused(&empty, &format!("list item {item} is {{}}"));
     }
     for field in fields_in(&full["data"], "/data") {
         let wrong_type = with_value(&full, &field, json!({}));
         check_refused(&wrong_type, &format!("{field} is an object"));
 
         // An Option stands only where the contract allows null or no field.
-        let is_nullable = in_data(&field).is_some_and(|place| sample.nullable.contains(&place));
-        if sample.requires(&field) && !is_nullable {
+        if sample.requires(&field) && !sample.may_be_null(&field) {
             let missing = without_field(&full, &field);
             check_refused(&missing, &format!("without {field}"));
         }
     }
-    for field in numbers_in(&full) {
+    for field in places_in(&full, "", Value::is_number) {
         let decimal = with_value(&full, &field, json!(1250.5));
         check_refused(&decimal, &format!("{field} is 1250.5"));
     }
     faults
+}
+
+/// No schema sees what a struct writes: a null that gets lost, a list in another order.
+pub fn assert_structs_write_back_what_they_read(samples: &[Sample]) {
+    assert_no_faults(samples.iter().flat_map(write_back_faults).collect());
+}
+
+fn write_back_faults(sample: &Sample) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (what, event) in events_to_write_back(sample) {
+        let problem = match (sample.write_back)(&event["data"]) {
+            Err(error) => error,
+            Ok(data) => {
+                let written = with_value(&event, "/data", data);
+                if sample.without_optional_nulls(&written) == sample.without_optional_nulls(&event)
+                {
+                    continue;
+                }
+                format!("{} becomes {}", event["data"], written["data"])
+            }
+        };
+        faults.push(format!("{}, {what}: {problem}", sample.event_type));
+    }
+    faults
+}
+
+/// Allowed events, each with a word on what it shows.
+fn events_to_write_back(sample: &Sample) -> Vec<(String, Value)> {
+    let full = sample.event();
+    let mut events = vec![
+        (
+            "only the required fields".to_string(),
+            sample.with_required_fields_only(),
+        ),
+        ("every field".to_string(), full.clone()),
+    ];
+    for field in fields_in(&full["data"], "/data") {
+        if !sample.requires(&field) {
+            events.push((format!("without {field}"), without_field(&full, &field)));
+        }
+        if sample.may_be_null(&field) {
+            let null = with_value(&full, &field, Value::Null);
+            events.push((format!("{field} is null"), null));
+        }
+    }
+    for list in places_in(&full["data"], "/data", Value::is_array) {
+        let empty = with_value(&full, &list, json!([]));
+        events.push((format!("{list} is empty"), empty));
+        if full
+            .pointer(&format!("{list}/0"))
+            .is_some_and(Value::is_string)
+        {
+            let unsorted = with_value(&full, &list, json!(["b", "a", "a"]));
+            events.push((format!("{list} is unsorted, with a text twice"), unsorted));
+        }
+    }
+    events.extend(with_other_texts(sample.event_type, &full));
+    events
+}
+
+/// The event with each text of its data replaced: by every value of its `enum`,
+/// or by any other text when the schema sets no rule for it.
+fn with_other_texts(event_type: &str, event: &Value) -> Vec<(String, Value)> {
+    let document = asyncapi();
+    let payload = &document["components"]["messages"][event_type]["payload"];
+    let mut events = Vec::new();
+    for place in places_in(&event["data"], "/data", Value::is_string) {
+        let schema = schema_at(payload, &place);
+        let has_rule = ["format", "pattern"]
+            .iter()
+            .any(|rule| schema.get(rule).is_some());
+        let texts = match schema["enum"].as_array() {
+            Some(allowed) => allowed.clone(),
+            None if has_rule => Vec::new(),
+            None => vec![json!("another text")],
+        };
+        for text in texts {
+            let what = format!("{place} is {text}");
+            events.push((what, with_value(event, &place, text)));
+        }
+    }
+    events
+}
+
+/// The schema of a place in an event. It is null when the contract does not know the place.
+fn schema_at<'a>(payload: &'a Value, place: &str) -> &'a Value {
+    place.split('/').skip(1).fold(payload, |schema, key| {
+        schema
+            .get("items")
+            .unwrap_or_else(|| &schema["properties"][key])
+    })
 }
 
 // Places in an event, as JSON pointers
@@ -231,16 +390,28 @@ fn in_data(field: &str) -> Option<&str> {
     field.strip_prefix("/data/")
 }
 
-/// Every object in a value, also inside of lists. The value itself stands at `place`.
-fn objects_in(value: &Value, place: &str) -> Vec<String> {
-    let mut objects = Vec::new();
-    if value.is_object() {
-        objects.push(place.to_string());
+/// Every place whose value is of a kind, also inside of lists. The value itself stands at `place`.
+fn places_in(value: &Value, place: &str, is_kind: fn(&Value) -> bool) -> Vec<String> {
+    let mut places = Vec::new();
+    if is_kind(value) {
+        places.push(place.to_string());
     }
     for (inner_place, inner) in inside(value, place) {
-        objects.extend(objects_in(inner, &inner_place));
+        places.extend(places_in(inner, &inner_place, is_kind));
     }
-    objects
+    places
+}
+
+/// Every item of every list in a value.
+fn list_items_in(value: &Value, place: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    for (inner_place, inner) in inside(value, place) {
+        items.extend(list_items_in(inner, &inner_place));
+        if value.is_array() {
+            items.push(inner_place);
+        }
+    }
+    items
 }
 
 /// Every field of every object in a value.
@@ -252,12 +423,6 @@ fn fields_in(value: &Value, place: &str) -> Vec<String> {
             fields.push(inner_place);
         }
     }
-    fields
-}
-
-fn numbers_in(event: &Value) -> Vec<String> {
-    let mut fields = fields_in(event, "");
-    fields.retain(|field| event.pointer(field).is_some_and(Value::is_number));
     fields
 }
 
@@ -284,8 +449,12 @@ fn with_value(event: &Value, place: &str, value: Value) -> Value {
 }
 
 fn with_unknown_field(event: &Value, object: &str) -> Value {
+    with_field(event, object, "unknown", json!("x"))
+}
+
+fn with_field(event: &Value, object: &str, name: &str, value: Value) -> Value {
     let mut event = event.clone();
-    event.pointer_mut(object).expect("the object exists")["unknown"] = json!("x");
+    event.pointer_mut(object).expect("the object exists")[name] = value;
     event
 }
 

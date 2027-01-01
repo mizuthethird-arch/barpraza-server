@@ -1,12 +1,22 @@
 //! The events of ordering and payments: each one alone against its schema and against its struct.
 //! A row of the table is a full event. The cases are made from it: each field left out, null,
-//! unknown or of another type, and each amount as a decimal.
+//! unknown or of another type, each amount as a decimal, each other text that the schema allows,
+//! each list empty, and the field names of the other events.
 //! events_core.rs holds an unknown field in the envelope. The envelope has no number.
 
 mod common;
 
 use common::{
-    Sample, assert_events_follow_the_contract, assert_no_event, assert_structs_refuse_by_themselves,
+    Sample, assert_events_follow_the_contract, assert_no_event,
+    assert_structs_refuse_by_themselves, assert_structs_write_back_what_they_read, write_back,
+};
+use contracts::events::ordering::{
+    OrderCancelled, OrderCollected, OrderCreated, OrderItemsSent, OrderStatusChanged,
+    PaymentRefundRequested, PaymentRequested, TableCalled,
+};
+use contracts::events::payments::{
+    GiftCardPaid, PaymentComped, PaymentFailed, PaymentMethodRemoved, PaymentMethodSaved,
+    PaymentRefunded, PaymentSucceeded, ShiftClosed,
 };
 use serde_json::json;
 
@@ -21,6 +31,11 @@ fn events_of_ordering_and_payments_have_structs_that_refuse_by_themselves() {
         "events_of_ordering_and_payments_have_structs_that_refuse_by_themselves",
         &events(),
     );
+}
+
+#[test]
+fn events_of_ordering_and_payments_have_structs_that_write_back_what_they_read() {
+    assert_structs_write_back_what_they_read(&events());
 }
 
 #[test]
@@ -69,6 +84,7 @@ fn events() -> [Sample; 16] {
                 "customer_phone",
             ],
             not_negative: &["discount_cents", "items/0/qty"],
+            write_back: write_back::<OrderCreated>,
         },
         Sample {
             event_type: "order.status_changed",
@@ -82,6 +98,7 @@ fn events() -> [Sample; 16] {
             required: &["order_id", "from", "to", "actor_kind"],
             nullable: &[],
             not_negative: &[],
+            write_back: write_back::<OrderStatusChanged>,
         },
         Sample {
             event_type: "order.cancelled",
@@ -94,6 +111,7 @@ fn events() -> [Sample; 16] {
             required: &["order_id", "reason", "cancelled_by"],
             nullable: &["reason", "cancelled_by"],
             not_negative: &[],
+            write_back: write_back::<OrderCancelled>,
         },
         Sample {
             event_type: "order.collected",
@@ -113,6 +131,7 @@ fn events() -> [Sample; 16] {
             ],
             nullable: &["customer_id"],
             not_negative: &["vat_lines/0/vat_rate_bp"],
+            write_back: write_back::<OrderCollected>,
         },
         Sample {
             event_type: "order.items_sent",
@@ -150,6 +169,7 @@ fn events() -> [Sample; 16] {
             ],
             nullable: &["ticket/table_label", "ticket/items/0/note"],
             not_negative: &["ticket/items/0/qty"],
+            write_back: write_back::<OrderItemsSent>,
         },
         Sample {
             event_type: "table.called",
@@ -158,6 +178,7 @@ fn events() -> [Sample; 16] {
             required: &["table_id", "table_label", "kind"],
             nullable: &[],
             not_negative: &[],
+            write_back: write_back::<TableCalled>,
         },
         Sample {
             event_type: "payment.succeeded",
@@ -171,6 +192,7 @@ fn events() -> [Sample; 16] {
             required: &["payment_id", "order_id", "method", "amount_cents"],
             nullable: &[],
             not_negative: &[],
+            write_back: write_back::<PaymentSucceeded>,
         },
         Sample {
             event_type: "payment.refunded",
@@ -191,6 +213,7 @@ fn events() -> [Sample; 16] {
             ],
             nullable: &[],
             not_negative: &[],
+            write_back: write_back::<PaymentRefunded>,
         },
         Sample {
             event_type: "payment.failed",
@@ -203,6 +226,7 @@ fn events() -> [Sample; 16] {
             required: &["payment_id", "order_id", "reason"],
             nullable: &["reason"],
             not_negative: &[],
+            write_back: write_back::<PaymentFailed>,
         },
         Sample {
             event_type: "payment.requested",
@@ -211,6 +235,7 @@ fn events() -> [Sample; 16] {
             required: &["order_id", "amount_cents"],
             nullable: &[],
             not_negative: &["amount_cents"],
+            write_back: write_back::<PaymentRequested>,
         },
         Sample {
             event_type: "payment.refund_requested",
@@ -224,6 +249,7 @@ fn events() -> [Sample; 16] {
             required: &["order_id", "payment_id", "amount_cents", "reason"],
             nullable: &[],
             not_negative: &["amount_cents"],
+            write_back: write_back::<PaymentRefundRequested>,
         },
         Sample {
             event_type: "shift.closed",
@@ -236,6 +262,7 @@ fn events() -> [Sample; 16] {
             required: &["shift_id", "expected_cash_cents", "counted_cash_cents"],
             nullable: &[],
             not_negative: &[],
+            write_back: write_back::<ShiftClosed>,
         },
         Sample {
             event_type: "payment.comped",
@@ -258,6 +285,7 @@ fn events() -> [Sample; 16] {
             ],
             nullable: &[],
             not_negative: &[],
+            write_back: write_back::<PaymentComped>,
         },
         Sample {
             event_type: "payment_method.saved",
@@ -271,6 +299,7 @@ fn events() -> [Sample; 16] {
             required: &["customer_id", "provider_pm_id", "brand", "last4"],
             nullable: &["customer_id"],
             not_negative: &[],
+            write_back: write_back::<PaymentMethodSaved>,
         },
         Sample {
             event_type: "payment_method.removed",
@@ -279,6 +308,7 @@ fn events() -> [Sample; 16] {
             required: &["customer_id", "provider_pm_id"],
             nullable: &["customer_id"],
             not_negative: &[],
+            write_back: write_back::<PaymentMethodRemoved>,
         },
         Sample {
             event_type: "gift_card.paid",
@@ -291,6 +321,7 @@ fn events() -> [Sample; 16] {
             required: &["gift_card_id", "payment_id", "amount_cents"],
             nullable: &[],
             not_negative: &[],
+            write_back: write_back::<GiftCardPaid>,
         },
     ]
 }
