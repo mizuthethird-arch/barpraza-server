@@ -53,6 +53,9 @@ const SECURITY_HEADERS: [(&str, &str); 12] = [
     ("x-xss-protection", "0"),
 ];
 
+/// The id of a request, for its handler.
+pub struct RequestId(pub String);
+
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
 /// A logger that writes one JSON object per line to `output`, without secrets.

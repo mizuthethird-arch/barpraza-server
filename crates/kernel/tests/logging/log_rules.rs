@@ -5,6 +5,7 @@ use std::future::pending;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -13,7 +14,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Router, middleware};
-use kernel::logging::request_log;
+use kernel::logging::{RequestId, request_log};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -152,6 +153,37 @@ fn an_incoming_id_is_kept_only_in_the_form_of_a_uuid() {
         let new_id = id_of(&answer);
         assert_ne!(new_id, id, "id {id:?}");
         assert_eq!(new_id.len(), UUID.len(), "id {id:?} became {new_id}");
+    }
+}
+
+// the id that the handler reads, in the extensions and in the header, is the one of answer and line
+#[test]
+fn the_handler_reads_the_id_of_the_answer_and_of_the_line() {
+    let rows: [&[&str]; 4] = [&[], &["refused-1"], &[UUID], &["refused-1", "refused-2"]];
+    for sent in rows {
+        let mut request = get_request("/");
+        for id in sent {
+            let id = HeaderValue::from_static(id);
+            request.headers_mut().append("x-request-id", id);
+        }
+        let seen = Arc::new(Mutex::new(None));
+        let handler_ids = seen.clone();
+        let handler = move |request: Request| async move {
+            *handler_ids.lock().expect("the lock is free") = Some(ids_in(&request));
+        };
+        let app = Router::new()
+            .route("/", get(handler))
+            .layer(middleware::from_fn(request_log));
+
+        let output = Output::default();
+        let answer = log_to("info", output.clone(), || send(app, request));
+
+        let id = id_of(&answer).to_string();
+        let expected = (Some(id.clone()), vec![id.clone()]);
+        let seen = seen.lock().expect("the lock is free").take();
+        assert_eq!(seen, Some(expected), "sent {sent:?}");
+        assert_eq!(output.line("request completed")["req"]["id"], id);
+        assert!(!output.text().contains("refused"), "{}", output.text());
     }
 }
 
@@ -515,6 +547,14 @@ fn answer_with_id(id: &str) -> Response {
     let id = id.parse().expect("the id is a header value");
     request.headers_mut().insert("x-request-id", id);
     silent(request)
+}
+
+/// The id in the extensions of a request, and every one in its header.
+fn ids_in(request: &Request) -> (Option<String>, Vec<String>) {
+    let id = request.extensions().get::<RequestId>();
+    let header = request.headers().get_all("x-request-id").iter();
+    let header = header.map(|id| id.to_str().expect("the id is text").to_string());
+    (id.map(|id| id.0.clone()), header.collect())
 }
 
 /// The only X-Request-Id of an answer.
