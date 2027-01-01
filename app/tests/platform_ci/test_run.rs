@@ -654,6 +654,19 @@ fn mod_line_in_another_place_does_not_count() -> Checked {
         ),
         ("unit", "app/src/vat/mod.rs", "app/src/bin/tool.rs"),
         ("unit", "app/src/bills/vat.rs", "app/src/lib.rs"),
+        // cargo builds the file beside the folder by itself, so its `mod vat;` means another file.
+        (
+            "integration",
+            "app/tests/units/vat.rs",
+            "app/tests/units.rs",
+        ),
+        (
+            "integration",
+            "app/tests/units/vat/mod.rs",
+            "app/tests/units.rs",
+        ),
+        ("unit", "app/src/bin/tool/vat.rs", "app/src/bin/tool.rs"),
+        ("unit", "app/src/bin/tool/vat/mod.rs", "app/src/bin/tool.rs"),
         // Another crate.
         (
             "integration",
