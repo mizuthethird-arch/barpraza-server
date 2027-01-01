@@ -1,6 +1,6 @@
 //! Stands in for other modules in a test: one fake for each port.
 //!
-//! ```ignore
+//! ```text
 //! let venue = Arc::new(FakeVenue::default());
 //! venue.calls.prepare("find_table", Ok(Some(table)));
 //! let state = State { venue: venue.clone() };   // the code under test asks the fake
