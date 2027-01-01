@@ -5,6 +5,7 @@ members = ["app", "crates/*", "modules/*"]
 [workspace.dependencies]
 axum = "0.8.9" # routes and answers
 base64 = "0.22.1" # writes the keys of the secret generator
+futures-core = "0.3.34" # a request body that never ends in the tests: axum brings it already; MIT or Apache-2.0
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] } # reads photos: only the three formats that the old services accept; MIT or Apache-2.0
 jsonschema = { version = "0.68.0", default-features = false } # checks events; loads nothing over the network
 jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }

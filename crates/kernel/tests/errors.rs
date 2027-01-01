@@ -116,15 +116,21 @@ async fn toerrorresponse_hides_the_details_of_behind_internal() {
 }
 
 // errorHandler > logs unexpected errors and answers 500
-#[test]
-fn errorhandler_logs_unexpected_errors_and_answers_500() {
-    let (response, log_lines) =
-        with_log_lines(|| AppError::internal("boom".into()).into_response());
+#[tokio::test]
+async fn errorhandler_logs_unexpected_errors_and_answers_500() {
+    // An error that a route makes by hand hides its text too.
+    for error in [
+        AppError::internal("SELECT secret".into()),
+        AppError::new(ErrorCode::Internal, "SELECT secret"),
+    ] {
+        let (response, log_lines) = with_log_lines(|| error.into_response());
 
-    assert_eq!(log_lines.len(), 1, "{log_lines:?}");
-    assert!(log_lines[0].contains("ERROR"), "{log_lines:?}");
-    assert!(log_lines[0].contains("boom"), "{log_lines:?}");
-    assert_eq!(response.status(), 500);
+        assert_eq!(log_lines.len(), 1, "{log_lines:?}");
+        assert!(log_lines[0].contains("ERROR"), "{log_lines:?}");
+        assert!(log_lines[0].contains("SELECT secret"), "{log_lines:?}");
+        let expected = error_body("internal", "Internal server error");
+        assert_eq!(read(response).await, (500, expected));
+    }
 }
 
 // errorHandler > does not log expected errors

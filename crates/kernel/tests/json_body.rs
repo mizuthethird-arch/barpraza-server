@@ -2,6 +2,12 @@
 
 mod http_tools;
 
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::Extensions;
@@ -9,6 +15,7 @@ use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use axum::routing::post;
 use axum::{Json, Router};
+use futures_core::Stream;
 use http_tools::{Answer, ask, bare, error, run, send, serve};
 use kernel::error::{AppError, ErrorCode};
 use kernel::http::{JsonBody, ServiceOptions, create_service, raw_body};
@@ -277,6 +284,57 @@ fn a_body_in_pieces_has_the_same_limit() {
             assert!(answer.contains(text), "{size}: {answer}");
         }
     });
+}
+
+// a caller that sends one byte and stays would hold its request for ever
+#[test]
+fn a_body_that_never_gets_complete_is_refused_after_30_seconds() {
+    run("silent", async {
+        // The clock jumps to the next end of a wait as soon as everybody waits.
+        tokio::time::pause();
+        let address = serve(app()).await;
+        let start = tokio::time::Instant::now();
+        let request = b"POST /open HTTP/1.1\r\nHost: bar\r\nConnection: close\r\n\
+            Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{";
+        let answer = ask(address, request).await;
+        assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+        assert!(answer.contains("Malformed request"), "{answer}");
+        assert_eq!(start.elapsed().as_secs(), 30);
+    });
+}
+
+#[test]
+fn a_body_without_an_end_is_not_read_into_memory() {
+    run("silent", async {
+        let taken = Arc::new(AtomicUsize::new(0));
+        let body = Body::from_stream(Endless(taken.clone()));
+        assert_too_large(&send(&app(), json_to("/thing", body)).await);
+        let taken = taken.load(Ordering::SeqCst);
+        assert!(taken <= 200_000, "{taken} bytes");
+    });
+}
+
+// as in JavaScript
+#[test]
+fn the_last_one_of_two_equal_names_counts() {
+    run("silent", async {
+        let body = r#"{"name":"Anna","size":1,"size":2}"#;
+        let answer = send(&app(), json_to("/open", body)).await;
+        assert_eq!(answer.json(), json!({ "name": "Anna", "size": 2 }));
+    });
+}
+
+/// A body that says nothing about its length and counts the bytes that were taken.
+struct Endless(Arc<AtomicUsize>);
+
+impl Stream for Endless {
+    type Item = io::Result<Vec<u8>>;
+
+    fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let taken = self.0.fetch_add(10_000, Ordering::SeqCst);
+        // It ends all the same, so that a wrong limit does not fill the memory.
+        Poll::Ready((taken < 20_000_000).then(|| Ok(vec![b' '; 10_000])))
+    }
 }
 
 #[derive(Deserialize)]

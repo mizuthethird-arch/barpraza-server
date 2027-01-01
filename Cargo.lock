@@ -1489,6 +1489,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "contracts",
+ "futures-core",
  "image",
  "moxcms",
  "opentelemetry",

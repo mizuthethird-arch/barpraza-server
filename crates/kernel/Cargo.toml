@@ -25,6 +25,7 @@ uuid.workspace = true
 webp.workspace = true
 
 [dev-dependencies]
+futures-core.workspace = true
 tokio = { workspace = true, features = ["macros", "io-util", "net", "rt-multi-thread", "test-util", "time"] }
 tower = { workspace = true, features = ["util"] }
 

@@ -330,6 +330,8 @@ fn client_ip_counts_the_hops_from_the_right() {
         // IPv6
         (1, &["2001:db8::7"], "2001:db8::7"),
         (2, &["2001:DB8:0::7, 10.0.0.2"], "2001:db8::7"),
+        // one caller has one address, whatever the form
+        (1, &["::ffff:203.0.113.7"], "203.0.113.7"),
     ];
     run("silent", async {
         let mut faults = Vec::new();
@@ -401,6 +403,7 @@ fn client_ip_takes_the_first_address_that_is_not_in_the_list() {
             &["203.0.113.7"],
             "203.0.113.7",
         ),
+        (&["10.0.0.0/8"], "::ffff:192.0.2.1", &[], "192.0.2.1"),
         // garbage
         (
             &["10.0.0.0/8"],
