@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::planted::{
-    Checked, SCRIPTS, assert_no_problems, read_repo_text, repo_root, repo_scripts,
+    Checked, Planted, SCRIPTS, assert_no_problems, read_repo_text, repo_root, repo_scripts,
 };
 use crate::yaml::{at, keys_of, read_yaml, text_at};
 
@@ -132,6 +132,24 @@ fn only_the_known_findings_are_ignored() -> Checked {
     let place = "017eda948fc5a7c6be13e07aa1cfc90f3433e05d:blueprint/site/data/cases.json";
     let known = ["6072", "6227"].map(|line| format!("{place}:generic-api-key:{line}"));
     assert_eq!(lines, known, "the lines of .gitleaksignore");
+    Ok(())
+}
+
+/// A coverage run leaves these files in the folders of the crates.
+#[test]
+fn files_of_a_coverage_run_are_ignored() -> Checked {
+    let ignored = read_repo_text(".gitignore")?;
+    assert!(
+        ignored.lines().any(|line| line == "*.profraw"),
+        ".gitignore has no line *.profraw"
+    );
+
+    let planted = Planted::with_git("files-profraw")?;
+    planted.copy(".gitignore")?;
+    planted.write("default.profraw", "")?;
+    planted.write("crates/kernel/default_1_2.profraw", "")?;
+    planted.git(&["add", "--all"])?;
+    assert_eq!(planted.git(&["ls-files"])?, ".gitignore\n");
     Ok(())
 }
 
