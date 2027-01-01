@@ -16,8 +16,8 @@ const MAX_PIXELS_IN_SCANS: u64 = 30_000_000;
 /// For reading the header: a PNG unpacks its colour profile there.
 const HEADER_MEMORY: u64 = 16_000_000;
 const DECODER_MEMORY: u64 = 200_000_000;
-/// What the sums in this file may reach. The other 10 MB of the 200 are for the file itself and
-/// for small buffers.
+/// What the sums in this file may reach. The other 10 MB of the 200 are for what no sum counts: the
+/// file itself, the finished copies and small buffers.
 const MAX_MEMORY: u64 = 190_000_000;
 const MAX_LANCZOS_MEMORY: u64 = 60_000_000;
 /// WebP has no larger width or height.
@@ -33,8 +33,9 @@ pub struct Copy {
 }
 
 /// One copy for each width, turned by EXIF, never made bigger and without metadata. Without a
-/// quality it is 80. None for a file that is no JPEG, PNG or WebP, is broken, is an
-/// animated WebP, or is too large, and for the width 0.
+/// quality it is 80. None for a file that is no JPEG, PNG or WebP, is broken, is an animated WebP,
+/// or is too large, for the width 0, and for a quality below 0 or over 100. One copy that would
+/// take too much memory beside the largest one gives None for all.
 pub async fn webp_copies(
     bytes: Vec<u8>,
     widths: &[u32],
@@ -48,7 +49,7 @@ pub async fn webp_copies(
 }
 
 fn make_copies(file: Vec<u8>, widths: &[u32], quality: f32) -> Option<Vec<Copy>> {
-    // Without a width the file is still checked.
+    // Without a width the file is still checked, but not the quality.
     let widest = widths.iter().copied().max().unwrap_or(1);
     let largest = largest_copy(file, widest)?;
     widths
@@ -142,8 +143,9 @@ fn size_within((width, height): (u32, u32), max_width: u32) -> Option<(u32, u32)
     fits.then_some((new_width, new_height))
 }
 
-/// What WebP takes for a picture of this size, measured with noise and with the picture itself. The
-/// alpha is written without loss, which needs the most.
+/// What WebP takes for a picture of this size, with the picture itself. Noise took 38 bytes for
+/// each pixel with alpha and 7 without; the numbers here are larger. The alpha is written without
+/// loss, which needs the most.
 fn encoder_memory(size: (u32, u32), has_alpha: bool) -> u64 {
     pixels(size) * if has_alpha { 39 } else { 10 }
 }
@@ -216,7 +218,8 @@ fn encode(picture: &DynamicImage, quality: f32) -> Option<Copy> {
 }
 
 /// The bytes that the decoder takes beside the picture. `image` does not count them, so a file of
-/// a few bytes could fill the memory. None for a broken file and for another format.
+/// a few bytes could fill the memory. A PNG needs nothing that counts. None for another format, and
+/// for a JPEG or a WebP that is cut, animated, of a rare kind, or has too many pixels in scans.
 fn decoder_work(file: &[u8]) -> Option<u64> {
     match image::guess_format(file).ok()? {
         ImageFormat::Jpeg => jpeg_work(file),
