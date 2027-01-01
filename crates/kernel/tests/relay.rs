@@ -408,6 +408,62 @@ async fn many_rows_leave_in_batches_of_100() {
     assert!(texts(&stage.pool, too_large).await.is_empty());
 }
 
+/// MySQL cannot sort a text that is longer than its sort buffer of 256 KB (1038).
+#[tokio::test]
+async fn a_large_event_leaves_with_99_small_ones() {
+    large_event_leaves("large_of_100", 99, 300 * 1024).await;
+}
+
+#[tokio::test]
+async fn a_large_event_leaves_with_10_small_ones() {
+    large_event_leaves("large_of_11", 10, 300 * 1024).await;
+}
+
+/// `enqueue` takes up to 1,048,576 bytes with the envelope.
+#[tokio::test]
+async fn the_largest_event_leaves() {
+    large_event_leaves("largest", 2, 1_048_576 - 400).await;
+}
+
+/// The large event stands in the middle of the small ones.
+async fn large_event_leaves(module: &str, small: usize, bytes: usize) {
+    let stage = stage(file!(), module).await;
+    // Without this MySQL counts the rows again after a while, and then it may read them by their key
+    // and sort nothing.
+    run(&stage.pool, "ALTER TABLE outbox STATS_AUTO_RECALC = 0").await;
+    let large = VenueStatus {
+        reason: Some("x".repeat(bytes)),
+        ..status()
+    };
+    let ids = with_transaction(&stage.pool, |tx| {
+        Box::pin(async move {
+            let outbox = create_outbox("venue", "bar-praza");
+            let mut ids = Vec::new();
+            for number in 0..=small {
+                let event = if number == small / 2 {
+                    &large
+                } else {
+                    &status()
+                };
+                ids.push(outbox.enqueue(tx, "venue.status", event).await?);
+            }
+            Ok(ids)
+        })
+    })
+    .await
+    .expect("the events are saved");
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+
+    let relay = stage.start(ONE_QUEUE);
+    wait_for(&stage.pool, PUBLISHED, &ids).await;
+    relay.stop().await;
+
+    assert_eq!(texts(&stage.bus, COPIED).await, ids);
+    let longest = "SELECT CAST(MAX(LENGTH(payload->>'$.data.reason')) AS CHAR) FROM queue_messages";
+    assert_eq!(texts(&stage.bus, longest).await, [bytes.to_string()]);
+    assert!(stage.log().is_empty(), "{:#?}", stage.log());
+}
+
 #[tokio::test]
 async fn a_locked_row_does_not_hold_the_others() {
     let stage = stage(file!(), "locked_row").await;

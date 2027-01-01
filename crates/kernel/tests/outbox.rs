@@ -351,6 +351,59 @@ async fn an_order_id_of_more_than_64_characters_is_refused() {
     assert_eq!(only_payload(&pool).await["data"]["order_id"], fits.order_id);
 }
 
+/// The relay holds a whole batch in memory.
+#[tokio::test]
+async fn an_event_of_more_than_1048576_bytes_is_refused() {
+    let pool = migrated("bytes").await;
+    let mut event = status();
+    event.reason = text("");
+    // Every id and every time has the same length.
+    let envelope = json!({
+        "id": "00000000-0000-0000-0000-000000000000",
+        "type": "venue.status",
+        "occurred_at": "2027-01-01T12:00:00.000Z",
+        "producer": "venue",
+        "venue_id": "bar-praza",
+        "data": event,
+    });
+    let room = 1_048_576 - envelope.to_string().len();
+    // Two bytes for each letter: the limit counts bytes.
+    let filled = |bytes: usize| {
+        let rest = bytes - SECRET.len();
+        format!("{SECRET}{}{}", "x".repeat(rest % 2), "ó".repeat(rest / 2))
+    };
+
+    event.reason = Some(filled(room + 1));
+    let error = enqueue(&pool, &venue(), "venue.status", &event)
+        .await
+        .expect_err("the event is too large");
+    assert_refused(&error, "1048576");
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM outbox").await, 0);
+
+    event.reason = Some(filled(room));
+    enqueue(&pool, &venue(), "venue.status", &event)
+        .await
+        .expect("1,048,576 bytes fit");
+    let saved = only_payload(&pool).await["data"]["reason"].take();
+    assert!(saved == filled(room), "the text has changed");
+}
+
+#[test]
+fn a_printed_audit_entry_shows_no_personal_data() {
+    let entry = AuditEntry {
+        actor_kind: text("hidden-kind"),
+        actor_id: text("hidden-actor"),
+        entity: text("venue"),
+        data: [("note".to_string(), "hidden-note".to_string())].into(),
+        ip_hash: text("hidden-hash"),
+        ..action("venue.pause")
+    };
+    for printed in [format!("{entry:?}"), format!("{entry:#?}")] {
+        assert!(!printed.contains("hidden"), "{printed}");
+        assert!(printed.contains("venue.pause"), "{printed}");
+    }
+}
+
 /// serde quotes a value in its error.
 struct Unwritable;
 
