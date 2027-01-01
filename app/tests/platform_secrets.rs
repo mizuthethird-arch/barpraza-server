@@ -650,30 +650,48 @@ fn a_link_to_nowhere_and_broken_bytes_are_an_error() {
 
 #[test]
 fn a_link_in_place_of_a_folder_with_secrets_is_an_error() {
+    let paths = [
+        "secrets",
+        "docker",
+        "docker/mysql",
+        SQL_FILE,
+        "env",
+        SETTINGS_FILE,
+    ];
     let mut faults = Vec::new();
-    for folder in ["secrets", "docker/mysql"] {
-        let machine = Machine::new(&format!("link_folder_{}", folder.replace('/', "_")));
-        let outside = machine.path("outside");
-        fs::create_dir_all(&outside).expect("the folder can be created");
-        machine.set_mode("outside", 0o755);
-        fs::create_dir_all(machine.path("docker")).expect("the folder can be created");
-        symlink(&outside, machine.path(folder)).expect("the link can be made");
+    for path in paths {
+        for target in ["outside", "nowhere"] {
+            let case = format!("{path} leads to {target}");
+            let machine = Machine::new(&format!("link_{}_{target}", path.replace('/', "_")));
+            // Most secrets and one setting are missing, and the folders are open:
+            // a generator that goes on changes something.
+            machine.write_secret("db_password_ops", "mine");
+            machine.write(SQL_FILE, OLD_SQL);
+            machine.write(SETTINGS_FILE, "OTHER_NAME=mine\n");
+            machine.set_mode("secrets", 0o755);
+            machine.set_mode("docker/mysql", 0o755);
 
-        let output = machine.run_program();
-        if output.status.code() != Some(1) {
-            faults.push(format!("{folder}: it ends with {}", output.status));
-        }
-        // Each error of the program starts with this word, which is not the name of the folder.
-        let printed = printed(&output);
-        if !printed.trim_start_matches("secrets: ").contains(folder) {
-            faults.push(format!("{folder}: the error does not name it"));
-        }
-        let mut files = fs::read_dir(&outside).expect("the folder can be read");
-        if files.next().is_some() {
-            faults.push(format!("{folder}: a file is written behind the link"));
-        }
-        if machine.mode("outside") != 0o755 {
-            faults.push(format!("{folder}: the mode behind the link is changed"));
+            let link = machine.path(path);
+            fs::rename(&link, machine.path("outside")).expect("the original can be moved");
+            let before = machine.files();
+            symlink(machine.path(target), &link).expect("the link can be made");
+
+            let output = machine.run_program();
+            if output.status.code() != Some(1) {
+                faults.push(format!("{case}: it ends with {}", output.status));
+            }
+            if !printed(&output).contains(&format!("{path} is a link")) {
+                faults.push(format!("{case}: the error does not say that it is a link"));
+            }
+            if !link.is_symlink() {
+                faults.push(format!("{case}: the link is replaced"));
+            }
+            // Without the link, everything must be as it was before the link.
+            fs::remove_file(&link).expect("the link can be removed");
+            let changed = changes(&before, &machine.files());
+            if let Some(first) = changed.first() {
+                faults.push(format!("{case}: {} changes, first: {first}", changed.len()));
+            }
         }
     }
     assert_no_faults(&faults);
