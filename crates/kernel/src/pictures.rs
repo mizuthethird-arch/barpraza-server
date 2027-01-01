@@ -264,7 +264,8 @@ fn jpeg_part(mut rest: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 }
 
 /// A JPEG that brings its colours or its details in several scans is kept as numbers until the
-/// last one: 2 bytes for each, in blocks of 64 with 8 more bytes.
+/// last one, in blocks of 64. A progressive one takes 2 bytes for each number and 8 more for each
+/// block, any other one 4 bytes for each number.
 fn frame_work(frame: &[u8], is_progressive: bool, colours_in_scan: u8) -> Option<u64> {
     let &[_, h1, h2, w1, w2, colours, ref sampling @ ..] = frame else {
         return None;
@@ -290,7 +291,8 @@ fn frame_work(frame: &[u8], is_progressive: bool, colours_in_scan: u8) -> Option
     }
     let units = width.div_ceil(across * 8) * height.div_ceil(down * 8);
     let in_unit: u64 = blocks.iter().map(|(across, down)| across * down).sum();
-    Some(units * in_unit * (64 * 2 + 8))
+    let block_bytes = if is_progressive { 64 * 2 + 8 } else { 64 * 4 };
+    Some(units * in_unit * block_bytes)
 }
 
 /// A lossy WebP is decoded into planes, an exact one into a second picture of 4 bytes for each
