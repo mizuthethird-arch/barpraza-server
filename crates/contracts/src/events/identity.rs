@@ -43,5 +43,6 @@ pub struct CustomerRegistered {
 #[serde(deny_unknown_fields)]
 pub struct PermissionsChanged {
     pub role_id: String,
+    /// The keys joined with commas, such as `orders.cancel,orders.view`.
     pub permission_keys: String,
 }

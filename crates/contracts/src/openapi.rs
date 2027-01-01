@@ -8,7 +8,7 @@ use saphyr::{LoadableYamlNode, Scalar, Yaml};
 use serde_json::{Map, Number, Value, json};
 use thiserror::Error;
 
-const METHODS: [&str; 8] = [
+pub(crate) const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 
@@ -107,7 +107,7 @@ fn operation(method: &str, path: &str, written: &Value) -> Operation {
 }
 
 /// The one document of a YAML text, as JSON.
-fn read_yaml(text: &str) -> Result<Value, OpenapiError> {
+pub(crate) fn read_yaml(text: &str) -> Result<Value, OpenapiError> {
     let invalid = |problem: String| OpenapiError::Invalid(problem);
     let documents = Yaml::load_from_str(text).map_err(|error| invalid(error.to_string()))?;
     match documents.as_slice() {
@@ -173,13 +173,16 @@ fn resolve_object(
     Ok(Value::Object(resolved))
 }
 
+/// What a reference points to. Another file counts as nothing.
+pub(crate) fn target<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
+    root.pointer(reference.strip_prefix('#')?)
+}
+
 /// The resolved target of a reference inside the same document.
 fn follow(reference: &str, root: &Value, open: &mut Vec<String>) -> Result<Value, OpenapiError> {
     let invalid = |problem: &str| OpenapiError::Invalid(format!("$ref {reference} {problem}"));
-    let target = reference
-        .strip_prefix('#')
-        .and_then(|pointer| root.pointer(pointer))
-        .ok_or_else(|| invalid("points to nothing in this file"))?;
+    let target =
+        target(root, reference).ok_or_else(|| invalid("points to nothing in this file"))?;
     if open.iter().any(|seen| seen == reference) {
         return Err(invalid("points back to itself"));
     }
