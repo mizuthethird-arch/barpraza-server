@@ -372,16 +372,20 @@ async fn the_order_id_becomes_the_order_key() {
 #[tokio::test]
 async fn many_rows_leave_in_batches_of_100() {
     let stage = stage(file!(), "batches").await;
-    // The newest row has the smallest id.
+    // Two rows share each millisecond. The newest pair has the smallest ids.
     run(
         &stage.pool,
         "INSERT INTO outbox (id, type, payload, occurred_at)
          WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 249)
-         SELECT LPAD(999 - i, 3, '0'), 'venue.status', '{\"data\": {}}',
-         NOW(3) - INTERVAL 1 MINUTE + INTERVAL i * 1000 MICROSECOND FROM n",
+         SELECT LPAD(998 - 2 * (i DIV 2) + i % 2, 3, '0'), 'venue.status', '{\"data\": {}}',
+         NOW(3) - INTERVAL 1 MINUTE + INTERVAL (i DIV 2) * 1000 MICROSECOND FROM n",
     )
     .await;
-    let ids = texts(&stage.pool, "SELECT id FROM outbox ORDER BY id DESC").await;
+    let ids = texts(
+        &stage.pool,
+        "SELECT id FROM outbox ORDER BY occurred_at, id",
+    )
+    .await;
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
 
     let relay = stage.start(ONE_QUEUE);
