@@ -2,7 +2,8 @@
 //! 1. One `Sample` for each event, with every field that its schema names: no null, no empty list.
 //!    What is required, may be null or may be negative comes from the schema.
 //! 2. One test for each of `assert_events_follow_the_contract`, `assert_structs_refuse_by_themselves`
-//!    and `assert_structs_write_back_what_they_read`. The second one takes the name of its own test.
+//!    and `assert_structs_write_back_what_they_read`. The second one takes the name of its own test:
+//!    a name copied from another table turns red.
 //! 3. The structs, and their lines in `check_struct`.
 
 use std::path::Path;
@@ -251,7 +252,9 @@ fn contract_faults(sample: &Sample) -> Vec<String> {
 pub fn assert_structs_refuse_by_themselves(name: &str, samples: &[Sample]) {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let is_child = env::var_os("CONTRACTS_DIR").is_some_and(|value| value == folder.as_os_str());
-    let started = format!("the structs of {name} are checked");
+    // The types show that the child checks these samples, not those of another test.
+    let types: Vec<&str> = samples.iter().map(|sample| sample.event_type).collect();
+    let started = format!("the structs of {name} are checked: {types:?}");
     if is_child {
         println!("{started}");
         let names = names_and_values(samples);
@@ -274,7 +277,7 @@ pub fn assert_structs_refuse_by_themselves(name: &str, samples: &[Sample]) {
     let problem = String::from_utf8_lossy(&child.stderr);
     assert!(
         output.contains(&started),
-        "{name} is not the name of the test that makes this call:\n{output}"
+        "{name} is not the name of the test that checks {types:?}:\n{output}"
     );
     assert!(
         output.contains("1 passed"),
