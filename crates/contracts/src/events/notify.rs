@@ -26,3 +26,7 @@ pub struct NotificationFailed {
     pub channel: String,
     pub error: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhatsappMessageReceived {}
