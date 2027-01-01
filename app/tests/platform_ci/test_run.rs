@@ -1,6 +1,7 @@
 //! `ci-tests.sh <kind>`: each kind of test runs in a step of its own, once with default
 //! threads and once with one. `cargo` is a stand-in that runs a planted workspace.
 
+use std::fs;
 use std::os::unix::fs::symlink;
 
 use crate::planted::{Checked, Planted, Run, assert_no_orders, long_text, rows};
@@ -138,12 +139,14 @@ done
 exit "$code"
 "#;
 
-/// Prints everything that the real find prints, and fails.
+/// Prints everything that the real find prints. Then the search in FIND_FAILS ends with an
+/// error: `links` is a search with `-type l`, and `files` is any other one.
 const FIND_THAT_FAILS: &str = r#"#!/bin/sh
 PATH=${PATH#*:}
-echo "find $*" >> "$CALLS_FILE"
-find "$@"
-exit 1
+case " $* " in *" -type l "*) search=links ;; *) search=files ;; esac
+echo "find $search" >> "$CALLS_FILE"
+find "$@" || exit
+[ "$search" != "$FIND_FAILS" ]
 "#;
 
 /// Four crates without a test. One of them has no src/lib.rs.
@@ -833,27 +836,16 @@ fn lost_file_with_an_odd_name_is_no_order() -> Checked {
     assert_lost(&planted, "integration", &lost, "a line end in a path")
 }
 
-#[test]
-fn lost_link_is_found() -> Checked {
-    let planted = workspace("tests-lost-link")?;
-    planted.write("app/tests/bills/notes.md", "")?;
-    let link = planted.root().join("app/tests/bills/vat.rs");
-    symlink("../units.rs", link).map_err(|error| error.to_string())?;
-    let lost = ["app/tests/bills/vat.rs"];
-    assert_lost(&planted, "integration", &lost, "a link to a test file")
-}
-
 /// The list of the files can be cut off then. A script that does not use find is not asked.
 #[test]
 fn failing_find_is_red() -> Checked {
     let planted = workspace("tests-find-fails")?;
     planted.stand_in("find", FIND_THAT_FAILS)?;
     for kind in ["unit", "integration"] {
-        let run = run(&planted, kind)?;
-        let is_called = planted
-            .calls()?
-            .iter()
-            .any(|call| call.starts_with("find "));
+        planted.forget_calls()?;
+        let script = format!("ci-tests.sh {kind}");
+        let run = planted.run_script(&script, &[("FIND_FAILS", "files")])?;
+        let is_called = planted.calls()?.contains(&"find files".to_string());
         assert!(!is_called || run.is_red(), "{kind}: {}", run.text);
     }
     Ok(())
@@ -882,6 +874,163 @@ fn lost_files_are_named_once_in_the_step_of_their_folder() -> Checked {
     assert_lost(&planted, "unit", &in_src, "lost files in both folders")?;
     assert_green(&planted, "smoke", "lost files in both folders")?;
     assert_green(&planted, "e2e", "lost files in both folders")?;
+    Ok(())
+}
+
+// Links
+
+fn link(planted: &Planted, path: &str, target: &str) -> Checked {
+    let link = planted.root().join(path);
+    let failed = |error: std::io::Error| format!("cannot make the link {path}: {error}");
+    if let Some(folder) = link.parent() {
+        fs::create_dir_all(folder).map_err(failed)?;
+    }
+    symlink(target, link).map_err(failed)
+}
+
+/// Moves a folder of the workspace to `moved` and puts a link in its place.
+fn move_behind_a_link(planted: &Planted, folder: &str, target: &str) -> Checked {
+    let old = planted.root().join(folder);
+    fs::rename(old, planted.root().join("moved")).map_err(|error| error.to_string())?;
+    link(planted, folder, target)
+}
+
+/// The step is red, names exactly these links, each once, and makes no other search.
+#[track_caller]
+fn assert_links(planted: &Planted, kind: &str, links: &[&str], what: &str) -> Checked {
+    let run = run(planted, kind)?;
+    assert_eq!(run.code, Some(1), "{what}: {}", run.text);
+    assert_eq!(row_of(kind, &run.summary)?[2], "FAIL", "{what}");
+    assert_no_orders(what, &run.text);
+
+    let title = format!("{kind} tests: a link is not allowed here:");
+    let titles = run.text.lines().filter(|line| *line == title).count();
+    assert_eq!(titles, 1, "{what}: one line {title:?} in: {}", run.text);
+    let behind = run.text.lines().skip_while(|line| *line != title).skip(1);
+    let mut named: Vec<&str> = behind.map_while(|line| line.strip_prefix("- ")).collect();
+    named.sort_unstable();
+    assert_eq!(named, links, "{what}: the links that are named");
+
+    for other in ["no mod line names", "own test target"] {
+        assert!(!run.text.contains(other), "{what}: {other}: {}", run.text);
+    }
+    Ok(())
+}
+
+/// It does not matter where a link points to. cargo runs all the same.
+#[test]
+fn link_in_a_crate_is_red() -> Checked {
+    for (path, target) in [
+        ("app/tests/bills/vat.rs", "../units.rs"),
+        ("app/src/vat.rs", "lib.rs"),
+        ("app/notes", "nowhere"),
+        ("app/.hidden", "src"),
+        ("crates/kernel/tests/old", ".."),
+        ("crates/notes.md", "kernel/Cargo.toml"),
+        ("modules/venue/a/b/c/deep", "nowhere"),
+        ("modules/old\n::error::x", "nowhere"),
+        // This folder holds a link and a lost file, and nobody may look into it.
+        ("app/src/outside", "../../outside"),
+    ] {
+        let planted = workspace("tests-links")?;
+        planted.write("outside/src/lost.rs", "")?;
+        link(&planted, "outside/inner", "nowhere")?;
+        link(&planted, path, target)?;
+        let name = path.replace('\n', " ");
+        for kind in ["unit", "integration"] {
+            assert_links(&planted, kind, &[&name], path)?;
+            let ran = files_that_ran(&planted)?;
+            assert_eq!(ran, all_files_ran(kind), "{path}: the files that ran");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn folder_of_crates_that_is_a_link_is_red() -> Checked {
+    for (folder, target) in [
+        ("app", "moved"),
+        ("crates", "moved"),
+        ("modules", "moved"),
+        ("modules", "nowhere"),
+        ("crates/kernel", "../moved"),
+    ] {
+        let planted = workspace("tests-linked-folders")?;
+        move_behind_a_link(&planted, folder, target)?;
+        link(&planted, "moved/inner", "nowhere")?;
+        for kind in ["unit", "integration"] {
+            let what = format!("{folder} is a link to {target}");
+            assert_links(&planted, kind, &[folder], &what)?;
+        }
+    }
+    Ok(())
+}
+
+/// With a link the other two searches are left out, and without it they are back. The steps
+/// smoke and e2e look for nothing.
+#[test]
+fn links_are_named_alone() -> Checked {
+    let planted = workspace("tests-links-first")?;
+    planted.write("app/src/lost.rs", "")?;
+    planted.write("app/tests/bills/vat.rs", "")?;
+    planted.write("app/Cargo.toml", "[[test]]\n")?;
+    let links = ["app/linked", "crates/linked", "modules/venue/src/linked"];
+    for path in links {
+        link(&planted, path, "nowhere")?;
+    }
+    for kind in ["unit", "integration"] {
+        assert_links(&planted, kind, &links, "three links")?;
+    }
+    for kind in ["smoke", "e2e"] {
+        assert_green(&planted, kind, "this kind does not look for links")?;
+    }
+
+    for path in links {
+        fs::remove_file(planted.root().join(path)).map_err(|error| error.to_string())?;
+    }
+    assert_lost(&planted, "unit", &["app/src/lost.rs"], "no link")?;
+    let lost = ["app/tests/bills/vat.rs"];
+    assert_lost(&planted, "integration", &lost, "no link")?;
+    let run = run(&planted, "integration")?;
+    assert_eq!(own_targets(&run).len(), 1, "no link: {}", run.text);
+    Ok(())
+}
+
+/// A link in another folder is no fault, and neither is a folder that does not exist.
+#[test]
+fn workspace_without_a_link_or_a_folder_is_green() -> Checked {
+    for folder in ["app", "crates", "modules"] {
+        let planted = workspace("tests-no-folder")?;
+        link(&planted, "blueprint/linked", "nowhere")?;
+        link(&planted, "linked", "app")?;
+        for kind in ["unit", "integration"] {
+            assert_green(&planted, kind, "links beside the crates")?;
+        }
+        fs::remove_dir_all(planted.root().join(folder)).map_err(|error| error.to_string())?;
+        for kind in ["unit", "integration"] {
+            assert_green(&planted, kind, &format!("no folder {folder}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Only the search for links fails, and the other ones work.
+#[test]
+fn failing_search_for_links_is_red() -> Checked {
+    let planted = workspace("tests-link-search-fails")?;
+    planted.stand_in("find", FIND_THAT_FAILS)?;
+    for kind in ["unit", "integration"] {
+        let script = format!("ci-tests.sh {kind}");
+        let run = planted.run_script(&script, &[("FIND_FAILS", "nothing")])?;
+        assert_eq!(run.code, Some(0), "{kind}, find works: {}", run.text);
+
+        let run = planted.assert_red("a failing find", &script, &[("FIND_FAILS", "links")])?;
+        assert_eq!(run.code, Some(1), "{kind}: {}", run.text);
+        assert_eq!(row_of(kind, &run.summary)?[2], "FAIL", "{kind}");
+        let sentence = format!("{kind} tests: the search for links failed");
+        let lines = run.text.lines().filter(|line| *line == sentence).count();
+        assert_eq!(lines, 1, "one line {sentence:?} in: {}", run.text);
+    }
     Ok(())
 }
 
