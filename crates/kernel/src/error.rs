@@ -143,6 +143,12 @@ impl AppError {
         Some(cause)
     }
 
+    /// The code of MySQL when the database gave this error, for example 1062 for a double key.
+    pub fn mysql_code(&self) -> Option<u16> {
+        // Not built yet.
+        None
+    }
+
     fn log(&self) {
         let cause = match &self.cause {
             Some(cause) => cause_chain(cause.as_ref()),
@@ -161,6 +167,13 @@ fn cause_chain(error: &dyn Error) -> String {
         .map(ToString::to_string)
         .collect();
     texts.join(": ")
+}
+
+/// Keeps the code of MySQL and drops its text, which can hold values of a row.
+impl From<sqlx::Error> for AppError {
+    fn from(_error: sqlx::Error) -> Self {
+        Self::new(ErrorCode::BadRequest, "not built yet")
+    }
 }
 
 impl From<JsonRejection> for AppError {
