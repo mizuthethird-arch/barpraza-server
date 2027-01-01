@@ -1,11 +1,11 @@
 //! What an error of the database becomes.
 
+use std::error::Error;
 use std::io;
 
 use kernel::db::with_transaction;
 use kernel::error::{AppError, ErrorCode};
-use sqlx::mysql::MySqlPool;
-use sqlx::raw_sql;
+use sqlx::{AssertSqlSafe, raw_sql};
 
 use crate::common::{cut, database, run};
 
@@ -45,27 +45,31 @@ async fn the_code_of_mysql_decides_what_is_unavailable() {
     let db = database(file!(), "the_code_of_mysql").await;
     let pool = db.pool(1);
     let rows = [
-        (
-            "SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = 1205, MESSAGE_TEXT = 'anna@example.com'",
-            1205,
-            ErrorCode::Unavailable,
-        ),
-        (
-            "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'anna@example.com'",
-            1213,
-            ErrorCode::Unavailable,
-        ),
-        ("SELECT * FROM no_such_table", 1146, ErrorCode::Internal),
-        ("SELEC 1", 1064, ErrorCode::Internal),
+        (1040, ErrorCode::Unavailable),
+        (1053, ErrorCode::Unavailable),
+        (1203, ErrorCode::Unavailable),
+        (1205, ErrorCode::Unavailable),
+        (1213, ErrorCode::Unavailable),
+        (4031, ErrorCode::Unavailable),
+        (1064, ErrorCode::Internal),
+        (1146, ErrorCode::Internal),
     ];
 
-    for (statement, number, code) in rows {
-        let error = failing(&pool, statement).await;
-        assert_eq!(error.mysql_code(), Some(number));
-        assert_eq!(error.code, code, "{number}");
+    let mut faults = Vec::new();
+    for (number, code) in rows {
+        let statement = format!(
+            "SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = {number}, MESSAGE_TEXT = '{SECRET}'"
+        );
+        let result = raw_sql(AssertSqlSafe(statement)).execute(&pool).await;
+        let error = AppError::from(result.expect_err("the statement fails"));
+        if error.mysql_code() != Some(number) || error.code != code {
+            faults.push(format!("{number}: {error:?}"));
+            continue;
+        }
         assert_eq!(cause(&error), format!("mysql {number}"));
         assert_no_secret(&error);
     }
+    assert!(faults.is_empty(), "{faults:#?}");
 }
 
 #[tokio::test]
@@ -122,17 +126,24 @@ fn errors_of_the_library_lose_their_text_too() {
     }
 }
 
-async fn failing(pool: &MySqlPool, statement: &'static str) -> AppError {
-    let error = raw_sql(statement).execute(pool).await;
-    error.expect_err("the statement fails").into()
-}
-
 fn cause(error: &AppError) -> String {
     let cause = error.cause().expect("the log gets a cause");
     cause.to_string()
 }
 
+/// Neither the log nor the client gets the text of the database.
 fn assert_no_secret(error: &AppError) {
     let shown = format!("{error:?} {}", cause(error));
     assert!(!shown.contains(SECRET), "{shown}");
+    let source = error.cause().and_then(Error::source);
+    assert!(source.is_none(), "the log would write it: {source:?}");
+
+    let message = match error.code {
+        ErrorCode::Internal => "Internal server error",
+        // One text for all of them.
+        _ => &AppError::from(sqlx::Error::PoolTimedOut).message,
+    };
+    assert_eq!(error.message, message);
+    let has_code = message.contains(|letter: char| letter.is_ascii_digit());
+    assert!(!has_code, "the client reads a code: {message}");
 }

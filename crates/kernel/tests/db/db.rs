@@ -5,6 +5,7 @@ use std::time::Duration;
 use kernel::db::{create_pool, ping, with_transaction};
 use kernel::error::{AppError, ErrorCode};
 use sqlx::ConnectOptions;
+use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 
 use crate::common::{database, run, texts};
 
@@ -44,7 +45,13 @@ async fn pingdb_is_false_when_select_1_fails() {
     let pool = db.pool(1);
     pool.close().await;
 
-    assert!(!ping(&pool).await);
+    assert!(!ping(&pool).await, "a closed pool");
+
+    // Nothing listens on port 1.
+    let nobody = MySqlPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_lazy_with(MySqlConnectOptions::new().host("127.0.0.1").port(1));
+    assert!(!ping(&nobody).await, "no server");
 }
 
 #[tokio::test]

@@ -104,6 +104,26 @@ async fn the_first_error_is_the_answer_when_the_rollback_fails_too() {
     assert_clean(&db, &pool).await;
 }
 
+/// Nobody knows then whether the work was saved, so it must not look like a success.
+#[tokio::test]
+async fn a_connection_lost_at_the_commit_is_unavailable() {
+    let (db, pool) = with_table("lost_at_the_commit").await;
+    let other = &db.pool(1);
+
+    let error = with_transaction(&pool, |transaction| {
+        Box::pin(async move {
+            insert(transaction, "lost").await?;
+            cut(transaction, other).await;
+            Ok(())
+        })
+    })
+    .await
+    .expect_err("the commit has no connection");
+
+    assert_eq!(error.code, ErrorCode::Unavailable, "{error:?}");
+    assert_clean(&db, &pool).await;
+}
+
 #[tokio::test]
 async fn it_works_in_a_spawned_task() {
     let (_db, pool) = with_table("it_works_in_a_spawned_task").await;

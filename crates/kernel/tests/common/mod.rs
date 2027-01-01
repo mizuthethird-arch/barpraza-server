@@ -75,6 +75,22 @@ impl TestDb {
             .connect_lazy_with(self.server.clone().database(&self.name))
     }
 
+    /// A pool of a user who may read and write rows and no more. `drop_row_user` ends it.
+    pub async fn row_user(&self) -> MySqlPool {
+        let name = &self.name;
+        let statements = format!(
+            "DROP USER IF EXISTS {name}; CREATE USER {name} IDENTIFIED BY '{name}';
+             GRANT SELECT, INSERT, UPDATE, DELETE ON {name}.* TO {name}"
+        );
+        run(&self.pool(1), &statements).await;
+        let options = self.server.clone().database(name);
+        MySqlPoolOptions::new().connect_lazy_with(options.username(name).password(name))
+    }
+
+    pub async fn drop_row_user(&self) {
+        run(&self.pool(1), &format!("DROP USER {}", self.name)).await;
+    }
+
     /// The settings of this database, as a module reads them.
     pub fn config(&self, limit: u32) -> BaseConfig {
         let settings = HashMap::from([
