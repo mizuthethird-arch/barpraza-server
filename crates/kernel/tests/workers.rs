@@ -96,8 +96,8 @@ fn lock_survives_a_panic() {
 #[test]
 fn worker_goes_on_without_its_handle() {
     run(async {
-        let (worker, rounds) = start("is-dropped");
-        drop(worker);
+        // `_` keeps nothing: the handle is dropped at the end of this line.
+        let (_, rounds) = start("is-dropped");
         sleep(ROUND * 3 + ROUND / 2).await;
         assert_eq!(rounds.started(), 4);
         assert!(!is_stopped("is-dropped"), "it runs");
