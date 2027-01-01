@@ -53,7 +53,8 @@ const SECURITY_HEADERS: [(&str, &str); 12] = [
     ("x-xss-protection", "0"),
 ];
 
-/// The id of a request, for its handler.
+/// The id of a request, for its handler: it lies in the extensions of the request.
+#[derive(Clone)]
 pub struct RequestId(pub String);
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -76,9 +77,12 @@ where
 /// request, the security headers and the line `request completed` or `request errored` with
 /// `req` { id, method, url, query, headers }, `res` { statusCode, headers } and `responseTime` in ms.
 /// A request without an answer writes `request aborted`, or `request errored` after a panic.
-pub async fn request_log(request: Request, next: Next) -> Response {
+pub async fn request_log(mut request: Request, next: Next) -> Response {
     let started = Instant::now();
     let id = request_id(request.headers());
+    // Replaced, so that nobody behind this layer reads or logs an id that was refused.
+    set_id_header(request.headers_mut(), &id);
+    request.extensions_mut().insert(RequestId(id.clone()));
     // The level `error` keeps the span, and so `req`, on every line that is written.
     let span = tracing::error_span!("request", req = %request_facts(&id, &request));
 
@@ -194,11 +198,15 @@ fn add_fact(facts: &mut Map<String, Value>, name: String, value: String) {
     }
 }
 
-/// The id, and the security headers that the route did not set itself.
-fn set_answer_headers(headers: &mut HeaderMap, id: &str) {
+fn set_id_header(headers: &mut HeaderMap, id: &str) {
     if let Ok(id) = HeaderValue::from_str(id) {
         headers.insert(REQUEST_ID, id);
     }
+}
+
+/// The id, and the security headers that the route did not set itself.
+fn set_answer_headers(headers: &mut HeaderMap, id: &str) {
+    set_id_header(headers, id);
     for (name, value) in SECURITY_HEADERS {
         headers
             .entry(HeaderName::from_static(name))
