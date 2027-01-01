@@ -130,9 +130,9 @@ async fn nothing_is_marked_when_the_bus_has_no_commit() {
     run(&holder, "DO RELEASE_LOCK(DATABASE())").await;
 
     wait_for(&stage.pool, PUBLISHED, &["event"]).await;
+    assert_eq!(texts(&stage.bus, COPIED).await, ["event"]);
     let lines = stage.wait_for_lines(2).await;
     relay.stop().await;
-    assert_eq!(texts(&stage.bus, COPIED).await, ["event"]);
     // One round failed, and the next one worked.
     let attempts = "SELECT CAST(attempts AS CHAR) FROM outbox";
     assert_eq!(texts(&stage.pool, attempts).await, ["2"]);
