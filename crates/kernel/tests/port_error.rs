@@ -39,12 +39,32 @@ async fn an_unknown_result_is_unavailable_and_only_the_log_has_its_cause() {
     }
 }
 
+/// Nothing was refused here either: the server failed, or it was too busy to begin.
+#[test]
+fn an_unknown_result_without_a_cause_is_unavailable_too() {
+    let mut faults = Vec::new();
+    for code in [ErrorCode::Internal, ErrorCode::Unavailable] {
+        let (error, log_lines) = convert(AppError::new(code, "Too busy"));
+
+        if error != PortError::Unavailable {
+            faults.push(format!("{code:?} is {error:?}"));
+        }
+        // The caller gets no text, so the log must have it.
+        if log_lines.len() != 1 || !log_lines[0].contains("Too busy") {
+            faults.push(format!("{code:?} has the log {log_lines:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// The code decides, not the status: `provider_error` with 502 and `online_payments_off` with 503
+/// are a certain no. They come into the list with their modules, and this loop takes them along.
 #[test]
 fn a_refusal_keeps_its_code_and_not_found_is_not_found() {
     let mut refused = 0;
     for code in ERROR_CODES {
         let wanted = match code {
-            ErrorCode::Internal => continue,
+            ErrorCode::Internal | ErrorCode::Unavailable => continue,
             ErrorCode::NotFound => PortError::NotFound,
             _ => {
                 refused += 1;
