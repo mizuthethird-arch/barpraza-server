@@ -4,9 +4,9 @@
 mod common;
 
 use common::{
-    accept, answer_schema, assert_closed, assert_exact_fields, assert_fields, assert_has_all,
+    accept, assert_answers, assert_closed, assert_exact_fields, assert_fields, assert_has_all,
     assert_includes, assert_refers_to, assert_refused, assert_routes_answer, assert_specified,
-    event, fits_pattern, keys, load, operation, parameter, request_schema, schema, statuses,
+    assert_takes, event, fits_pattern, keys, load, operation, parameter, schema, statuses,
 };
 use contracts::openapi::Document;
 use serde_json::{Value, json};
@@ -229,8 +229,8 @@ fn patch_feature_flags_key_takes_the_key_in_the_path_and_gives_the_flag_back() {
         "the key",
     );
     assert_eq!(set_flag["requestBody"]["required"], true);
-    assert_refers_to(request_schema(set_flag), "FeatureFlagChange", "the body");
-    assert_refers_to(answer_schema(set_flag, "200"), "FeatureFlag", "200");
+    assert_takes(set_flag, "FeatureFlagChange");
+    assert_answers(set_flag, &["200"], "FeatureFlag");
 }
 
 #[test]
@@ -252,8 +252,8 @@ fn get_reservations_week_needs_a_date_and_gives_the_week() {
         &json!({ "in": "query", "required": true, "schema": { "format": "date" } }),
         "the date",
     );
-    assert_refers_to(answer_schema(week, "200"), "ReservationWeek", "200");
-    assert_refers_to(answer_schema(week, "422"), "Error", "422");
+    assert_answers(week, &["200"], "ReservationWeek");
+    assert_answers(week, &["422"], "Error");
 }
 
 #[test]
@@ -309,8 +309,8 @@ fn get_events_id_rsvps_takes_json_or_csv_json_by_default() {
 fn get_events_id_rsvps_gives_the_list_as_json_and_as_csv_text() {
     let booking = load("booking");
     let rsvps = rsvps(&booking);
-    assert_refers_to(answer_schema(rsvps, "200"), "RsvpList", "200");
+    assert_answers(rsvps, &["200"], "RsvpList");
     let csv = &rsvps["responses"]["200"]["content"]["text/csv"];
     assert_eq!(csv["schema"]["type"], "string");
-    assert_refers_to(answer_schema(rsvps, "422"), "Error", "422");
+    assert_answers(rsvps, &["422"], "Error");
 }

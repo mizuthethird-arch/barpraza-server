@@ -167,10 +167,24 @@ pub fn assert_routes_answer(rows: &[[&str; 5]]) {
             Some(_) => "200",
             None => "201",
         };
-        let found = answer_schema(operation, status);
-        assert_eq!(*found, schema_reference(answer), "{what}");
+        assert_answers(operation, &[status], answer);
         assert_closed(schema(&document, answer), &what);
     }
+}
+
+/// The JSON body that an operation answers with each of these statuses is the schema with this name.
+pub fn assert_answers(operation: &Value, statuses: &[&str], name: &str) {
+    let id = &operation["operationId"];
+    for status in statuses {
+        let found = answer_schema(operation, status);
+        assert_eq!(*found, schema_reference(name), "{id} {status}");
+    }
+}
+
+/// The JSON body that an operation takes is the schema with this name.
+pub fn assert_takes(operation: &Value, name: &str) {
+    let id = &operation["operationId"];
+    assert_eq!(*request_schema(operation), schema_reference(name), "{id}");
 }
 
 /// The schema is a reference to the schema with this name.

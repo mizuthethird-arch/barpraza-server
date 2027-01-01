@@ -3,25 +3,11 @@
 mod common;
 
 use common::{
-    answer_schema, assert_access, assert_closed, assert_needs_idempotency_key, assert_refers_to,
-    keys, load, operation, parameters, request_schema, schema,
+    assert_access, assert_answers, assert_closed, assert_needs_idempotency_key, assert_refers_to,
+    assert_takes, keys, load, operation, parameters, schema,
 };
 use contracts::openapi::Document;
 use serde_json::{Value, json};
-
-/// The JSON body that an operation answers with each of these statuses is the schema with this name.
-fn assert_answers(operation: &Value, statuses: &[&str], name: &str) {
-    for status in statuses {
-        let id = &operation["operationId"];
-        let what = format!("{id} {status}");
-        assert_refers_to(answer_schema(operation, status), name, &what);
-    }
-}
-
-fn assert_takes(operation: &Value, name: &str) {
-    let id = operation["operationId"].to_string();
-    assert_refers_to(request_schema(operation), name, &id);
-}
 
 // inventory T142 stock counts
 

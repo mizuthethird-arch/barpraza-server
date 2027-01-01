@@ -178,7 +178,7 @@ fn the_events_of_forecasts_margins_and_purchasing_takes() {
         ("a forecast without weather", without_weather, true),
         ("a dish sold zero times", sold_zero_times, false),
     ];
-    assert_takes("forecast.updated", "intel", &rows);
+    assert_takes_data("forecast.updated", "intel", &rows);
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn the_events_of_forecasts_margins_and_purchasing_takes_2() {
         ("a dish without a recipe", without_recipe, true),
         ("a negative cost", negative, false),
     ];
-    assert_takes("cost.snapshot_updated", "procurement", &rows);
+    assert_takes_data("cost.snapshot_updated", "procurement", &rows);
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn the_events_of_forecasts_margins_and_purchasing_takes_3() {
         ("no lines", goods(json!([])), false),
         ("nothing received", goods(nothing), false),
     ];
-    assert_takes("goods.received", "procurement", &rows);
+    assert_takes_data("goods.received", "procurement", &rows);
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn the_events_of_forecasts_margins_and_purchasing_names_the_dish_of_a_changed_re
 }
 
 /// Each row says if the contract takes the data.
-fn assert_takes(event_type: &str, producer: &str, rows: &[(&str, Value, bool)]) {
+fn assert_takes_data(event_type: &str, producer: &str, rows: &[(&str, Value, bool)]) {
     for (what, data, is_valid) in rows {
         let event = event(event_type, producer, data);
         if *is_valid {

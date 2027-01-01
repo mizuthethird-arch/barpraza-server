@@ -3,11 +3,11 @@
 mod common;
 
 use common::{
-    answer_schema, assert_access, assert_closed, assert_has_all, assert_needs_idempotency_key,
-    load, operation, parameters, request_schema, schema, schema_reference, statuses, texts,
+    assert_access, assert_answers, assert_closed, assert_has_all, assert_needs_idempotency_key,
+    assert_takes, load, operation, parameters, schema, statuses, texts,
 };
 use contracts::openapi::Document;
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// Each row is a path, a method and the access of the operation.
 fn assert_routes_are_declared(document: &Document, rows: &[(&str, &str, &str)]) {
@@ -15,17 +15,6 @@ fn assert_routes_are_declared(document: &Document, rows: &[(&str, &str, &str)]) 
         let what = format!("{method} {path}");
         assert_access(operation(document, method, path), access, &what);
     }
-}
-
-fn assert_answers(operation: &Value, status: &str, name: &str) {
-    let id = &operation["operationId"];
-    let answer = answer_schema(operation, status);
-    assert_eq!(*answer, schema_reference(name), "{id} {status}");
-}
-
-fn assert_takes(operation: &Value, name: &str) {
-    let id = &operation["operationId"];
-    assert_eq!(*request_schema(operation), schema_reference(name), "{id}");
 }
 
 // content T200 agenda and pages
@@ -56,8 +45,8 @@ fn content_t200_agenda_and_pages_is_declared_with_its_access() {
 #[test]
 fn content_t200_agenda_and_pages_answers_events_as_event_and_lists_as_eventlist() {
     let content = load("content");
-    assert_answers(operation(&content, "post", "/events"), "201", "Event");
-    assert_answers(operation(&content, "get", "/events"), "200", "EventList");
+    assert_answers(operation(&content, "post", "/events"), &["201"], "Event");
+    assert_answers(operation(&content, "get", "/events"), &["200"], "EventList");
 }
 
 #[test]
@@ -125,13 +114,13 @@ fn content_t216_announcements_is_declared_with_its_access() {
 fn content_t216_announcements_answers_lists_as_announcementlist_and_one_as_announcement() {
     let content = load("content");
     let public = operation(&content, "get", "/announcements");
-    assert_answers(public, "200", "AnnouncementList");
+    assert_answers(public, &["200"], "AnnouncementList");
     let panel = operation(&content, "get", "/content/announcements");
-    assert_answers(panel, "200", "AnnouncementList");
+    assert_answers(panel, &["200"], "AnnouncementList");
     let create = operation(&content, "post", "/announcements");
-    assert_answers(create, "201", "Announcement");
+    assert_answers(create, &["201"], "Announcement");
     let edit = operation(&content, "patch", "/announcements/{id}");
-    assert_answers(edit, "200", "Announcement");
+    assert_answers(edit, &["200"], "Announcement");
     let delete = operation(&content, "delete", "/announcements/{id}");
     assert_has_all(&statuses(delete), &["204"], "delete");
     assert_has_all(&statuses(edit), &["404"], "patch");
@@ -173,7 +162,7 @@ fn fiscal_t220_contract_getinternalchainverify_answers_a_service_token_with_the_
     let fiscal = load("fiscal");
     let verify = operation(&fiscal, "get", "/internal/chain/verify");
     assert_eq!(verify["x-access"], "sys");
-    assert_answers(verify, "200", "ChainCheck");
+    assert_answers(verify, &["200"], "ChainCheck");
     assert_eq!(statuses(verify), ["200", "401", "403"]);
 }
 
@@ -200,7 +189,7 @@ fn fiscal_t220_contract_postordersbyidinvoice_issues_the_invoice_for_staff_who_c
     assert_needs_idempotency_key(issue, "the invoice");
     assert_eq!(issue["requestBody"]["required"], true);
     assert_takes(issue, "IssueInvoice");
-    assert_answers(issue, "200", "Invoice");
+    assert_answers(issue, &["200"], "Invoice");
     let errors = ["401", "403", "404", "409", "422"];
     assert_has_all(&statuses(issue), &errors, "the invoice");
 }
@@ -214,7 +203,7 @@ fn fiscal_t220_contract_getinvoices_pages_the_invoice_book_for_staff_with_fiscal
         parameters(book),
         ["query:cursor", "query:limit", "query:from", "query:to"]
     );
-    assert_answers(book, "200", "InvoicePage");
+    assert_answers(book, &["200"], "InvoicePage");
 }
 
 #[test]
@@ -223,7 +212,7 @@ fn fiscal_t220_contract_postinvoicesbyidrectify_issues_the_corrective_invoice() 
     let rectify = operation(&fiscal, "post", "/invoices/{id}/rectify");
     assert_access(rectify, "admin:fiscal.manage", "the corrective invoice");
     assert_takes(rectify, "RectifyInvoice");
-    assert_answers(rectify, "200", "Invoice");
+    assert_answers(rectify, &["200"], "Invoice");
     let errors = ["401", "403", "404", "409", "422"];
     assert_has_all(&statuses(rectify), &errors, "the corrective invoice");
 }
@@ -234,7 +223,7 @@ fn fiscal_t220_contract_getinvoicesbyidrecord_shows_the_chained_record_to_staff_
     let fiscal = load("fiscal");
     let record = operation(&fiscal, "get", "/invoices/{id}/record");
     assert_eq!(record["x-access"], "admin:fiscal.manage");
-    assert_answers(record, "200", "VeriFactuRecord");
+    assert_answers(record, &["200"], "VeriFactuRecord");
     assert_has_all(&statuses(record), &["404"], "the record");
 }
 
@@ -245,7 +234,7 @@ fn fiscal_t220_contract_postzreports_closes_a_shift_or_a_day_for_staff_who_manag
     assert_access(report, "admin:shifts.manage", "the Z report");
     assert_needs_idempotency_key(report, "the Z report");
     assert_takes(report, "GenerateZReport");
-    assert_answers(report, "200", "ZReport");
+    assert_answers(report, &["200"], "ZReport");
     let errors = ["401", "403", "404", "409", "422"];
     assert_has_all(&statuses(report), &errors, "the Z report");
 }
@@ -256,7 +245,7 @@ fn fiscal_t220_contract_postaccountingexports_sends_a_period_to_an_accounting_ta
     let export = operation(&fiscal, "post", "/accounting/exports");
     assert_access(export, "admin:fiscal.manage", "the export");
     assert_takes(export, "CreateAccountingExport");
-    assert_answers(export, "200", "AccountingExport");
+    assert_answers(export, &["200"], "AccountingExport");
     assert_has_all(&statuses(export), &["401", "403", "422"], "the export");
 }
 

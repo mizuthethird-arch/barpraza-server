@@ -3,10 +3,10 @@
 mod common;
 
 use common::{
-    accept, answer_schema, assert_access, assert_closed, assert_exact_fields, assert_has_all,
-    assert_includes, assert_needs_idempotency_key, assert_refers_to, assert_refused,
-    assert_specified, event, follow, keys, load, operation, parameter, request_schema, schema,
-    sorted_texts, statuses, texts,
+    accept, answer_schema, assert_access, assert_answers, assert_closed, assert_exact_fields,
+    assert_has_all, assert_includes, assert_needs_idempotency_key, assert_refers_to,
+    assert_refused, assert_specified, assert_takes, event, follow, keys, load, operation,
+    parameter, request_schema, schema, sorted_texts, statuses, texts,
 };
 use contracts::openapi::Document;
 use serde_json::{Value, json};
@@ -81,7 +81,7 @@ fn t229_booking_contract_a_manager_creates_or_rotates_the_qr_of_a_table() {
     let booking = load("booking");
     let rotate = route(&booking, ROTATE);
     assert_eq!(statuses(rotate), ["201", "401", "403", "404", "503"]);
-    assert_refers_to(answer_schema(rotate, "201"), "TableQr", "201");
+    assert_answers(rotate, &["201"], "TableQr");
     let headers = keys(&rotate["responses"]["503"]["headers"]);
     assert_has_all(&headers, &["Retry-After"], "503");
 }
@@ -91,7 +91,7 @@ fn t229_booking_contract_anyone_reads_the_table_of_a_qr() {
     let booking = load("booking");
     let read = route(&booking, READ);
     assert_eq!(statuses(read), ["200", "404", "410", "429", "503"]);
-    assert_refers_to(answer_schema(read, "200"), "QrTable", "200");
+    assert_answers(read, &["200"], "QrTable");
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn t229_booking_contract_a_service_resolves_a_qr() {
         statuses(resolve),
         ["200", "401", "403", "404", "410", "503"]
     );
-    assert_refers_to(answer_schema(resolve, "200"), "QrTable", "200");
+    assert_answers(resolve, &["200"], "QrTable");
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn t229_venue_contract_a_service_reads_one_table() {
     let venue = load("venue");
     let read = route(&venue, TABLE);
     assert_eq!(statuses(read), ["200", "401", "403", "404"]);
-    assert_refers_to(answer_schema(read, "200"), "VenueTable", "200");
+    assert_answers(read, &["200"], "VenueTable");
     let table = schema(&venue, "VenueTable");
     assert_eq!(
         table["required"],
@@ -148,8 +148,8 @@ fn t229_ordering_contract_a_guest_orders_from_the_qr_with_an_idempotency_key() {
         ["201", "400", "404", "409", "410", "422", "429", "503"]
     );
     assert_eq!(order["requestBody"]["required"], true);
-    assert_refers_to(request_schema(order), "QrOrder", "the body");
-    assert_refers_to(answer_schema(order, "201"), "PlacedOrder", "201");
+    assert_takes(order, "QrOrder");
+    assert_answers(order, &["201"], "PlacedOrder");
     let headers = keys(&order["responses"]["201"]["headers"]);
     assert_has_all(&headers, &["Set-Cookie"], "201");
 }
@@ -302,8 +302,7 @@ fn t232_printers_adds_a_printer_from_a_name_and_a_station() {
 #[test]
 fn t232_printers_answers_the_new_printer_with_its_token() {
     let hardware = load("hardware");
-    let answer = answer_schema(route(&hardware, ADD), "201");
-    assert_refers_to(answer, "NewPrinter", "201");
+    assert_answers(route(&hardware, ADD), &["201"], "NewPrinter");
     let printer = schema(&hardware, "NewPrinter");
     let fields = ["id", "name", "station", "token"];
     assert_exact_fields(printer, &fields, "NewPrinter");
@@ -315,7 +314,7 @@ fn t232_printers_answers_the_new_printer_with_its_token() {
 fn t232_print_jobs_gives_the_next_job_with_its_ticket() {
     let hardware = load("hardware");
     let next = route(&hardware, NEXT);
-    assert_refers_to(answer_schema(next, "200"), "PrintJob", "200");
+    assert_answers(next, &["200"], "PrintJob");
     assert_eq!(next["responses"]["204"].get("content"), None);
     let job = schema(&hardware, "PrintJob");
     let fields = ["created_at", "id", "station", "ticket"];

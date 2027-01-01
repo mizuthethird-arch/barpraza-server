@@ -3,9 +3,9 @@
 mod common;
 
 use common::{
-    answer_schema, assert_access, assert_closed, assert_exact_fields, assert_fields,
-    assert_has_all, assert_includes, assert_refers_to, assert_specified, fits_pattern, keys, load,
-    operation, request_schema, schema, sorted_texts, statuses,
+    assert_access, assert_answers, assert_closed, assert_exact_fields, assert_fields,
+    assert_has_all, assert_includes, assert_refers_to, assert_specified, assert_takes,
+    fits_pattern, keys, load, operation, schema, sorted_texts, statuses,
 };
 use contracts::openapi::Document;
 use serde_json::{Value, json};
@@ -28,8 +28,7 @@ fn reports_t122_post_exports_needs_reports_view_and_is_no_longer_a_skeleton() {
 #[test]
 fn reports_t122_post_exports_takes_a_report_kind_and_a_period() {
     let reports = load("reports");
-    let body = request_schema(export(&reports));
-    assert_refers_to(body, "ExportRequest", "the body");
+    assert_takes(export(&reports), "ExportRequest");
     let request = schema(&reports, "ExportRequest");
     assert_closed(request, "ExportRequest");
     assert_eq!(sorted_texts(&request["required"]), ["from", "kind", "to"]);
@@ -43,8 +42,7 @@ fn reports_t122_post_exports_takes_a_report_kind_and_a_period() {
 #[test]
 fn reports_t122_post_exports_answers_201_with_the_ready_export_and_its_download_link() {
     let reports = load("reports");
-    let answer = answer_schema(export(&reports), "201");
-    assert_refers_to(answer, "ExportReady", "201");
+    assert_answers(export(&reports), &["201"], "ExportReady");
     let ready = schema(&reports, "ExportReady");
     assert_closed(ready, "ExportReady");
     assert_eq!(
@@ -60,7 +58,7 @@ fn reports_t122_post_exports_answers_422_for_a_bad_body_or_period_and_503_when_t
  {
     let reports = load("reports");
     for status in ["422", "503"] {
-        assert_refers_to(answer_schema(export(&reports), status), "Error", status);
+        assert_answers(export(&reports), &[status], "Error");
     }
 }
 
@@ -89,8 +87,8 @@ fn reports_t121_period_routes_needs_reports_view_takes_from_and_to_and_answers()
             ],
             "{path}"
         );
-        assert_refers_to(answer_schema(report, "200"), answer, path);
-        assert_refers_to(answer_schema(report, "422"), "Error", path);
+        assert_answers(report, &["200"], answer);
+        assert_answers(report, &["422"], "Error");
     }
 }
 
@@ -174,9 +172,9 @@ fn reports_t121_period_routes_put_reports_channel_tallies_stores_the_whatsapp_co
     let reports = load("reports");
     let put = operation(&reports, "put", "/reports/channel-tallies");
     assert_access(put, "admin:reports.view", "the tally");
-    assert_refers_to(request_schema(put), "ChannelTally", "the body");
-    assert_refers_to(answer_schema(put, "200"), "ChannelTally", "200");
-    assert_refers_to(answer_schema(put, "422"), "Error", "422");
+    assert_takes(put, "ChannelTally");
+    assert_answers(put, &["200"], "ChannelTally");
+    assert_answers(put, &["422"], "Error");
     let tally = schema(&reports, "ChannelTally");
     let fields = ["business_date", "channel", "count"];
     assert_exact_fields(tally, &fields, "ChannelTally");
@@ -240,7 +238,7 @@ fn scheduled_jobs_is_specified_with_its_access_and_its_answers() {
 #[test]
 fn get_jobs_gives_the_list_of_jobs() {
     let ops = load("ops");
-    assert_refers_to(answer_schema(list(&ops), "200"), "JobList", "200");
+    assert_answers(list(&ops), &["200"], "JobList");
     let jobs = schema(&ops, "JobList");
     assert_fields(jobs, &["items"], "JobList");
     let items = &jobs["properties"]["items"];
@@ -322,8 +320,8 @@ fn post_jobs_close_business_day_takes_no_body_and_gives_the_run() {
     let ops = load("ops");
     let close = close(&ops);
     assert_eq!(close.get("requestBody"), None);
-    assert_refers_to(answer_schema(close, "200"), "JobRun", "200");
-    assert_refers_to(answer_schema(close, "409"), "Error", "409");
+    assert_answers(close, &["200"], "JobRun");
+    assert_answers(close, &["409"], "Error");
 }
 
 // POST /internal/job-runs
@@ -333,10 +331,10 @@ fn post_internal_job_runs_needs_a_report_and_answers_without_a_body() {
     let ops = load("ops");
     let report = report(&ops);
     assert_eq!(report["requestBody"]["required"], true);
-    assert_refers_to(request_schema(report), "JobRunReport", "the body");
+    assert_takes(report, "JobRunReport");
     assert_has_all(&statuses(report), &["204"], "the report");
     assert_eq!(report["responses"]["204"].get("content"), None);
-    assert_refers_to(answer_schema(report, "400"), "Error", "400");
+    assert_answers(report, &["400"], "Error");
 }
 
 #[test]
