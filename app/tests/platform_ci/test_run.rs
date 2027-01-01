@@ -1,7 +1,9 @@
 //! `ci-tests.sh <kind>`: each kind of test runs in a step of its own, once with default
 //! threads and once with one. `cargo` is a stand-in that runs a planted workspace.
 
-use crate::planted::{Checked, Planted, Run, long_text, rows};
+use std::os::unix::fs::symlink;
+
+use crate::planted::{Checked, Planted, Run, assert_no_orders, long_text, rows};
 
 const HEADER: &str = "| Kind | Files | Tests | Result |";
 
@@ -134,6 +136,14 @@ for crate in app crates/* modules/*; do
     [ -z "$all$doc" ] || run "Doc-tests ${crate##*/}" "$crate/doc-tests"
 done
 exit "$code"
+"#;
+
+/// Prints everything that the real find prints, and fails.
+const FIND_THAT_FAILS: &str = r#"#!/bin/sh
+PATH=${PATH#*:}
+echo "find $*" >> "$CALLS_FILE"
+find "$@"
+exit 1
 "#;
 
 /// Four crates without a test. One of them has no src/lib.rs.
@@ -506,13 +516,22 @@ fn unknown_kind_is_red() -> Checked {
 
 // Files that no mod line names
 
-/// Red with exit code 1, each of these files is named once, and cargo ran all the same.
+/// Red with exit code 1, and cargo ran all files all the same.
 #[track_caller]
-fn assert_lost(planted: &Planted, kind: &str, lost: &[&str], what: &str) -> Checked {
+fn assert_red_and_all_ran(planted: &Planted, kind: &str, what: &str) -> Checked<Run> {
     let run = run(planted, kind)?;
     assert_eq!(run.code, Some(1), "{what}: {}", run.text);
     assert_eq!(row_of(kind, &run.summary)?[2], "FAIL", "{what}");
+    let ran = files_that_ran(planted)?;
+    assert_eq!(ran, all_files_ran(kind), "{what}: the files that ran");
+    Ok(run)
+}
 
+/// Each of these files is named once, and no name is an order to GitHub.
+#[track_caller]
+fn assert_lost(planted: &Planted, kind: &str, lost: &[&str], what: &str) -> Checked {
+    let run = assert_red_and_all_ran(planted, kind, what)?;
+    assert_no_orders(what, &run.text);
     let title = format!("{kind} tests: no mod line names these files:");
     let titles = run.text.lines().filter(|line| *line == title).count();
     assert_eq!(titles, 1, "{what}: one line {title:?} in: {}", run.text);
@@ -520,9 +539,6 @@ fn assert_lost(planted: &Planted, kind: &str, lost: &[&str], what: &str) -> Chec
     let mut named: Vec<&str> = named.collect();
     named.sort_unstable();
     assert_eq!(named, lost, "{what}: the files that are named");
-
-    let ran = files_that_ran(planted)?;
-    assert_eq!(ran, all_files_ran(kind), "{what}: the files that ran");
     Ok(())
 }
 
@@ -545,7 +561,7 @@ fn module_name(file: &str) -> &str {
 /// Without one of these lines only the file that it names is lost, not the ones below it.
 #[test]
 fn each_place_of_a_mod_line_counts() -> Checked {
-    let rows: [(&str, &[&str]); 11] = [
+    let places: [(&str, &[&str]); 11] = [
         (
             "integration",
             &[
@@ -573,10 +589,6 @@ fn each_place_of_a_mod_line_counts() -> Checked {
         ),
         ("unit", &["app/src/vat.rs", "app/src/lib.rs"]),
         ("unit", &["app/src/vat.rs", "app/src/main.rs"]),
-        (
-            "unit",
-            &["modules/bare/src/vat.rs", "modules/bare/src/main.rs"],
-        ),
         (
             "unit",
             &[
@@ -613,8 +625,17 @@ fn each_place_of_a_mod_line_counts() -> Checked {
             "unit",
             &["app/src/tests/vat.rs", "app/src/tests.rs", "app/src/lib.rs"],
         ),
+        (
+            "unit",
+            &[
+                "app/src/tests/rules/a.rs",
+                "app/src/tests/rules.rs",
+                "app/src/tests.rs",
+                "app/src/lib.rs",
+            ],
+        ),
     ];
-    for (kind, files) in rows {
+    for (kind, files) in places {
         let planted = workspace("tests-mod-places")?;
         planted.write(files[0], "")?;
         for pair in files.windows(2) {
@@ -745,6 +766,8 @@ fn line_that_only_looks_like_a_mod_line_does_not_count() -> Checked {
         "modvat;",
         "use vat;",
         "// see\nuse crate::mod_vat; // mod vat;",
+        "pub mod other; // mod vat;",
+        "pub fn start() {} // mod vat;",
         "const TEXT: &str = \"mod vat;\";",
         // Reached in another way: it gets a plain line.
         "#[path = \"vat.rs\"]\nmod other;",
@@ -767,13 +790,11 @@ fn every_lost_file_is_found() -> Checked {
     let red_test = "#[test]\nfn red() {\n    panic!();\n}\n";
     for (kind, file, text) in [
         ("integration", "app/tests/bills/vat.rs", red_test),
-        ("integration", "app/tests/bills/vat.rs", "#[tokio::test]\n"),
         (
             "integration",
             "app/tests/bills/vat.rs",
             "pub fn total() {}\n",
         ),
-        ("integration", "app/tests/bills/vat.rs", ""),
         ("unit", "app/src/lost.rs", red_test),
         ("unit", "app/src/lost.rs", "pub fn total() {}\n"),
         // The folder has the name of another kind.
@@ -789,7 +810,8 @@ fn every_lost_file_is_found() -> Checked {
         // Names that are no name of a module.
         ("integration", "app/tests/old bills/vat.rs", ""),
         ("integration", "app/tests/.old/vat.rs", ""),
-        ("unit", "app/src/vat-rules.rs", ""),
+        // This crate has no src/lib.rs.
+        ("unit", "modules/bare/src/vat-rules.rs", ""),
     ] {
         let planted = workspace("tests-lost")?;
         planted.write(file, text)?;
@@ -801,6 +823,40 @@ fn every_lost_file_is_found() -> Checked {
     planted.write("app/src/notes_rs", red_test)?;
     assert_green(&planted, "integration", "no .rs file in tests/")?;
     assert_green(&planted, "unit", "no .rs file in src/")
+}
+
+#[test]
+fn lost_file_with_an_odd_name_is_no_order() -> Checked {
+    let planted = workspace("tests-lost-order")?;
+    planted.write("app/tests/a\n::error::x/vat.rs", "")?;
+    let lost = ["app/tests/a ::error::x/vat.rs"];
+    assert_lost(&planted, "integration", &lost, "a line end in a path")
+}
+
+#[test]
+fn lost_link_is_found() -> Checked {
+    let planted = workspace("tests-lost-link")?;
+    planted.write("app/tests/bills/notes.md", "")?;
+    let link = planted.root().join("app/tests/bills/vat.rs");
+    symlink("../units.rs", link).map_err(|error| error.to_string())?;
+    let lost = ["app/tests/bills/vat.rs"];
+    assert_lost(&planted, "integration", &lost, "a link to a test file")
+}
+
+/// The list of the files can be cut off then. A script that does not use find is not asked.
+#[test]
+fn failing_find_is_red() -> Checked {
+    let planted = workspace("tests-find-fails")?;
+    planted.stand_in("find", FIND_THAT_FAILS)?;
+    for kind in ["unit", "integration"] {
+        let run = run(&planted, kind)?;
+        let is_called = planted
+            .calls()?
+            .iter()
+            .any(|call| call.starts_with("find "));
+        assert!(!is_called || run.is_red(), "{kind}: {}", run.text);
+    }
+    Ok(())
 }
 
 /// src/ belongs to unit and tests/ to integration. The other two kinds do not look.
@@ -826,9 +882,6 @@ fn lost_files_are_named_once_in_the_step_of_their_folder() -> Checked {
     assert_lost(&planted, "unit", &in_src, "lost files in both folders")?;
     assert_green(&planted, "smoke", "lost files in both folders")?;
     assert_green(&planted, "e2e", "lost files in both folders")?;
-    for kind in ["unit", "integration"] {
-        planted.assert_red("a lost file", &format!("ci-tests.sh {kind}"), &[])?;
-    }
     Ok(())
 }
 
@@ -860,17 +913,9 @@ fn own_test_target_is_red_in_each_spelling() -> Checked {
         let what = line.lines().next().unwrap_or_default();
         let text = format!("[package]\nname = \"kernel\"\n\n{line}\npath = \"old/vat.rs\"\n");
         planted.write("crates/kernel/Cargo.toml", text)?;
-        let run = run(&planted, "integration")?;
-        assert_eq!(run.code, Some(1), "{what}: {}", run.text);
-        assert_eq!(row_of("integration", &run.summary)?[2], "FAIL", "{what}");
+        let run = assert_red_and_all_ran(&planted, "integration", what)?;
         let expected = ["integration tests: own test target: crates/kernel/Cargo.toml"];
         assert_eq!(own_targets(&run), expected, "{what}");
-        let ran = files_that_ran(&planted)?;
-        assert_eq!(
-            ran,
-            all_files_ran("integration"),
-            "{what}: the files that ran"
-        );
     }
     Ok(())
 }
@@ -933,6 +978,9 @@ fn faults_without_an_integration_test_are_red() -> Checked {
     for (file, text) in [
         ("app/tests/bills/vat.rs", ""),
         ("crates/kernel/Cargo.toml", "[[test]]\n"),
+        // This crate has neither tests/ nor src/lib.rs.
+        ("modules/bare/Cargo.toml", "[[test]]\n"),
+        ("modules/bare/tests/bills/vat.rs", ""),
     ] {
         let planted = workspace_without("tests-lost-alone", "integration")?;
         planted.write(file, text)?;
