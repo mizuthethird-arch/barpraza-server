@@ -80,6 +80,17 @@ fn an_error_in_the_middle_is_not_green() -> Checked {
 }
 
 #[test]
+fn a_step_that_deletes_its_summary_takes_no_step_away() -> Checked {
+    let planted = Planted::new("deleted-summary")?;
+    planted.step("two", "rm \"$GITHUB_STEP_SUMMARY\"")?;
+    let run = planted.run()?;
+    let words = STEPS.map(|(_, word)| word);
+    assert_eq!(planted.calls()?, words, "{}", run.text);
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    Ok(())
+}
+
+#[test]
 fn a_step_that_reads_its_input_gets_nothing_and_takes_no_step_away() -> Checked {
     let planted = Planted::new("input")?;
     for (_, word) in STEPS {
@@ -145,6 +156,7 @@ fn a_step_of_another_form_stops_the_run() -> Checked {
         "run: make -f Makefile two three",
         "run: make -f Makefile two || true",
         "run: |\n          make -f Makefile two",
+        "run: make -f Makefile two\n          three",
         "uses: actions/cache@3d3c42e5aac5ba805825da76410c181273ba90b1",
     ] {
         let steps = [good("Before"), step_of("The odd one", line), good("After")];

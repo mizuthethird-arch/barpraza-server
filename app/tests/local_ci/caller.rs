@@ -79,6 +79,16 @@ fn a_docker_that_does_not_answer_ends_with_2() -> Checked {
     Ok(())
 }
 
+#[test]
+fn a_repository_that_git_cannot_read_ends_with_2() -> Checked {
+    let planted = Planted::new("broken-index")?;
+    planted.write("caller/shared.txt", "not committed\n")?;
+    planted.write("caller/.git/index", "broken\n")?;
+    let run = planted.run()?;
+    assert_no_problems(&planted.problems_of_stop(&run, 2, "")?);
+    Ok(())
+}
+
 // Nothing changes
 
 /// Every file below the folder with its content, but the index: git writes times into it.
@@ -254,6 +264,19 @@ fn nothing_is_left_of_the_temp_folder() -> Checked {
     Ok(())
 }
 
+/// The folder is an ignored one in the repository of the caller.
+#[test]
+fn a_relative_temp_folder_works_and_is_empty_afterwards() -> Checked {
+    let planted = Planted::new("relative-temp-folder")?;
+    let temp = planted.path("caller/ignored.txt");
+    fs::create_dir(&temp)?;
+    let run = planted.run_with(&[("TMPDIR", "ignored.txt")])?;
+    let left = fs::read_dir(temp)?.count();
+    let end = (run.code, left);
+    assert_eq!(end, (Some(0), 0), "the code and what is left: {}", run.text);
+    Ok(())
+}
+
 /// A step may die of Ctrl-C, or end by itself as if all were well.
 #[test]
 fn an_interrupted_run_leaves_nothing_and_is_not_green() -> Checked {
@@ -273,6 +296,25 @@ fn an_interrupted_run_leaves_nothing_and_is_not_green() -> Checked {
         }
         for path in planted.left_over()? {
             problems.push(format!("{what}: {} is left", path.display()));
+        }
+    }
+    assert_no_problems(&problems);
+    Ok(())
+}
+
+/// The signal reaches the script alone, and the step ends with 0.
+#[test]
+fn a_stopped_run_leaves_nothing_and_is_not_green() -> Checked {
+    let planted = Planted::new("stopped")?;
+    let mut problems = Vec::new();
+    for signal in ["INT", "TERM", "HUP"] {
+        planted.step("three", &format!("kill -{signal} $PPID"))?;
+        let run = planted.run()?;
+        if run.code == Some(0) || run.out.contains("green:") {
+            problems.push(format!("{signal}: {:?}: {}", run.code, run.text));
+        }
+        for path in planted.left_over()? {
+            problems.push(format!("{signal}: {} is left", path.display()));
         }
     }
     assert_no_problems(&problems);

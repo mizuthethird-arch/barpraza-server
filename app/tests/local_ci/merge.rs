@@ -59,6 +59,17 @@ fn the_copy_is_named_barpraza_server_and_lies_in_the_temp_folder() -> Checked {
     Ok(())
 }
 
+/// A step that writes into a file that both have would change the repository of the caller.
+#[test]
+fn the_copy_shares_no_file_with_the_caller() -> Checked {
+    let planted = Planted::new("no-shared-file")?;
+    let shared = "find .git/objects -type f -links +1 > \"$log/one.shared\"";
+    planted.step("one", shared)?;
+    planted.run()?;
+    assert_eq!(planted.seen("one", "shared")?, "");
+    Ok(())
+}
+
 #[test]
 fn a_conflict_with_dev_ends_with_1() -> Checked {
     let planted = Planted::new("conflict")?;
@@ -143,6 +154,31 @@ fn it_works_without_an_identity_and_with_signed_commits() -> Checked {
         planted.write("home/.gitconfig", settings)?;
         for problem in problems_of_green(&planted, &[])? {
             problems.push(format!("{what}: {problem}"));
+        }
+    }
+    assert_no_problems(&problems);
+    Ok(())
+}
+
+/// GitHub has no such hook. It could hide a fault of the merge, or stop a good one.
+#[test]
+fn no_hook_of_the_caller_runs_in_the_copy() -> Checked {
+    let planted = Planted::new("hooks")?;
+    let hooks = planted.path("hooks");
+    let settings = format!("[core]\n\thooksPath = {}\n", hooks.display());
+    planted.write("home/.gitconfig", &settings)?;
+    planted.step("two", "[ ! -f hook.txt ]")?;
+    let mut problems = Vec::new();
+    for (what, lines) in [
+        ("adds a file", "echo hook > hook.txt; git add hook.txt"),
+        ("ends with 1", "exit 1"),
+    ] {
+        // `git merge --no-verify` leaves out the first hook only.
+        for hook in ["pre-merge-commit", "post-merge"] {
+            planted.program(&format!("hooks/{hook}"), &format!("#!/bin/sh\n{lines}\n"))?;
+        }
+        for problem in problems_of_green(&planted, &[])? {
+            problems.push(format!("a hook that {what}: {problem}"));
         }
     }
     assert_no_problems(&problems);
