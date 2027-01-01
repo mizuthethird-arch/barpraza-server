@@ -15,6 +15,7 @@ allowed_variables=(
 image_file=docker/workspace.Dockerfile
 names=()
 words=()
+environment=()
 red=0
 table='| Step | Result | Seconds |
 | --- | --- | --- |'
@@ -80,6 +81,13 @@ merge_into_dev() {
     esac
 }
 
+# cp follows a link in the branch, and would write into a file outside of the copy.
+refuse_link() {
+    if [ -n "$other_image" ] && [ "$(realpath -m -- "$image_file")" != "$copy/$image_file" ]; then
+        stop 2 "$image_file is a link"
+    fi
+}
+
 add_step() { # <name> <its line with run or uses>
     if [ -n "$1" ] && [[ $2 =~ ^run:\ make\ -f\ Makefile\ ([a-z][a-z0-9-]*)$ ]]; then
         names+=("$1")
@@ -126,14 +134,30 @@ read_steps() {
     fi
 }
 
-read_environment() {
-    local name
-    environment=(CI=true GITHUB_ACTIONS=true 'CI_END=HEAD^2' "GITHUB_STEP_SUMMARY=$summary")
-    for name in "${allowed_variables[@]}"; do
-        if [ -n "${!name+set}" ]; then
-            environment+=("$name=${!name}")
+is_allowed() { # <name of a variable>
+    local allowed
+    for allowed in "${allowed_variables[@]}"; do
+        if [ "$1" = "$allowed" ]; then
+            return 0
         fi
     done
+    return 1
+}
+
+# Other users of the machine can read the arguments of every program. So env gets only the names
+# of what must go, and the allowed variables, such as a proxy with its password, are inherited.
+# Bash does not list what it cannot use as a name, for example BASH_FUNC_make%%. `env -0` does.
+read_environment() {
+    local variable variables name
+    mapfile -d '' -t variables < <(env -0)
+    wait "$!" || stop 2 "cannot read the variables"
+    for variable in "${variables[@]}"; do
+        name=${variable%%=*}
+        if ! is_allowed "$name"; then
+            environment+=("--unset=$name")
+        fi
+    done
+    environment+=(CI=true GITHUB_ACTIONS=true 'CI_END=HEAD^2' "GITHUB_STEP_SUMMARY=$summary")
 }
 
 run_step() { # <name> <word>
@@ -143,7 +167,7 @@ run_step() { # <name> <word>
     if [ "$2" = ci-image ] && [ -n "$other_image" ]; then
         cp "$other_image" "$image_file"
     fi
-    env -i "${environment[@]}" make -f Makefile "$2" < /dev/null || code=$?
+    env "${environment[@]}" make -f Makefile "$2" < /dev/null || code=$?
     if [ "$2" = ci-image ] && [ -n "$other_image" ]; then
         git checkout --quiet -- "$image_file"
     fi
@@ -185,6 +209,7 @@ make_copy
 fetch_dev
 cd "$copy"
 merge_into_dev
+refuse_link
 read_steps
 read_environment
 for i in "${!words[@]}"; do
