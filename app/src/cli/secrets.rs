@@ -151,6 +151,12 @@ fn new_key() -> Result<SecretKey, String> {
     SecretKey::try_generate().map_err(no_random)
 }
 
+/// The private key in a base64url text, if it is one.
+fn read_key(text: &str) -> Option<SecretKey> {
+    let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
+    SecretKey::from_slice(&bytes).ok()
+}
+
 /// The public point of a key: the byte 4, then x and y of 32 bytes each.
 fn public_point(key: &SecretKey) -> Vec<u8> {
     let not_compressed = false;
@@ -163,21 +169,35 @@ fn public_point(key: &SecretKey) -> Vec<u8> {
 /// The keys that sign the tokens of identity, and their public half.
 fn write_signing_keys(folder: &Path) -> Result<(), String> {
     let kid = write_once(folder, "jwt_active_kid", random_text::<12>)?;
-    let signing_keys = write_once(folder, "jwt_signing_keys", || signing_key_set(&kid))?;
-    write_once(folder, "jwt_public_keys", || public_key_set(&signing_keys))?;
+    let signing_text = write_once(folder, "jwt_signing_keys", || signing_key_set(&kid))?;
+    let signing_keys = read_signing_keys(&signing_text)?;
+    if !signing_keys.iter().any(|key| key["kid"] == kid) {
+        return Err("secrets/jwt_signing_keys.txt has no key with the kid of \
+             secrets/jwt_active_kid.txt"
+            .to_string());
+    }
+
+    let public_keys = public_key_set(&signing_keys);
+    let public_text = write_once(folder, "jwt_public_keys", || Ok(public_keys.to_string()))?;
+    // Compared as JSON: another spacing or order of the members is no fault.
+    let found: Option<Value> = serde_json::from_str(&public_text).ok();
+    if found != Some(public_keys) {
+        return Err(
+            "secrets/jwt_public_keys.txt does not fit secrets/jwt_signing_keys.txt".to_string(),
+        );
+    }
     Ok(())
 }
 
 /// A new JWK set with one ES256 key.
 fn signing_key_set(kid: &str) -> Result<String, String> {
     let key = new_key()?;
-    let point = public_point(&key);
-    let (x, y) = point[1..].split_at(32);
+    let (x, y) = public_x_and_y(&key);
     let jwk = json!({
         "kty": "EC",
         "crv": "P-256",
-        "x": URL_SAFE_NO_PAD.encode(x),
-        "y": URL_SAFE_NO_PAD.encode(y),
+        "x": x,
+        "y": y,
         "d": URL_SAFE_NO_PAD.encode(key.to_bytes()),
         "kid": kid,
         "use": "sig",
@@ -186,12 +206,40 @@ fn signing_key_set(kid: &str) -> Result<String, String> {
     Ok(json!({ "keys": [jwk] }).to_string())
 }
 
-fn public_key_set(signing_keys: &str) -> Result<String, String> {
-    let wrong = || "secrets/jwt_signing_keys.txt is not a key set".to_string();
-    let set: Value = serde_json::from_str(signing_keys).map_err(|_| wrong())?;
-    let keys = set["keys"].as_array().ok_or_else(wrong)?;
-    let public_keys: Vec<Value> = keys.iter().map(public_members).collect();
-    Ok(json!({ "keys": public_keys }).to_string())
+/// The keys of a JWK set. Each one must have the private part of its public point.
+fn read_signing_keys(text: &str) -> Result<Vec<Value>, String> {
+    // The error of serde_json is left out: it can show a part of the key.
+    let set: Value = serde_json::from_str(text)
+        .map_err(|_| "secrets/jwt_signing_keys.txt is not JSON".to_string())?;
+    let keys = set["keys"]
+        .as_array()
+        .ok_or("secrets/jwt_signing_keys.txt is not a key set")?;
+    if !keys.iter().all(is_key_pair) {
+        return Err(
+            "secrets/jwt_signing_keys.txt has a key whose d does not fit its x and y".to_string(),
+        );
+    }
+    Ok(keys.clone())
+}
+
+/// Whether the private part `d` of a JWK belongs to its `x` and `y`.
+fn is_key_pair(jwk: &Value) -> bool {
+    let Some(key) = jwk["d"].as_str().and_then(read_key) else {
+        return false;
+    };
+    let (x, y) = public_x_and_y(&key);
+    jwk["x"] == x && jwk["y"] == y
+}
+
+fn public_x_and_y(key: &SecretKey) -> (String, String) {
+    let point = public_point(key);
+    let (x, y) = point[1..].split_at(32);
+    (URL_SAFE_NO_PAD.encode(x), URL_SAFE_NO_PAD.encode(y))
+}
+
+fn public_key_set(signing_keys: &[Value]) -> Value {
+    let public_keys: Vec<Value> = signing_keys.iter().map(public_members).collect();
+    json!({ "keys": public_keys })
 }
 
 fn public_members(key: &Value) -> Value {
@@ -207,12 +255,14 @@ fn write_vapid_keys(folder: &Path) -> Result<(), String> {
     let private_key = write_once(folder, "vapid_private_key", || {
         Ok(URL_SAFE_NO_PAD.encode(new_key()?.to_bytes()))
     })?;
-    write_once(folder, "vapid_public_key", || {
-        let wrong = || "secrets/vapid_private_key.txt is not a P-256 key".to_string();
-        let bytes = URL_SAFE_NO_PAD.decode(&private_key).map_err(|_| wrong())?;
-        let key = SecretKey::from_slice(&bytes).map_err(|_| wrong())?;
-        Ok(URL_SAFE_NO_PAD.encode(public_point(&key)))
-    })?;
+    let key = read_key(&private_key).ok_or("secrets/vapid_private_key.txt is not a P-256 key")?;
+    let expected = URL_SAFE_NO_PAD.encode(public_point(&key));
+    let public_key = write_once(folder, "vapid_public_key", || Ok(expected.clone()))?;
+    if public_key != expected {
+        return Err(
+            "secrets/vapid_public_key.txt does not fit secrets/vapid_private_key.txt".to_string(),
+        );
+    }
     Ok(())
 }
 
