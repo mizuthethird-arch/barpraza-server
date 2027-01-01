@@ -5,7 +5,7 @@ use std::panic;
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinError, JoinHandle};
 use tokio::time::{Instant, timeout};
 use tracing::{Instrument, Span};
@@ -28,7 +28,7 @@ pub struct Worker {
 
 impl Worker {
     /// Ends the worker after the round in progress, or at once while it waits. It does not start
-    /// again.
+    /// again. Never call it from a round of the same worker: it would wait for itself.
     pub async fn stop(&self) {
         self.state.stop.send_replace(true);
         // The worker holds the only receiver until it has ended.
@@ -55,11 +55,12 @@ pub struct Workers;
 
 impl Workers {
     /// The names of the workers that should run and do not, and of those that started again more
-    /// than 3 times in the last minute.
+    /// than 3 times in the last minute. A round that ended well but left guarded work behind that
+    /// blocks its thread holds its worker back without a name here.
     pub fn stopped() -> Vec<String> {
         lock(&WORKERS)
             .iter()
-            .filter(|worker| lock(&worker.progress).is_in_trouble())
+            .filter(|worker| worker.stop.is_closed() || lock(&worker.progress).is_in_trouble())
             .map(|worker| worker.name.clone())
             .collect()
     }
@@ -68,7 +69,8 @@ impl Workers {
 /// What the handle, the list and the task of one worker share.
 struct WorkerState {
     name: String,
-    /// Becomes true when the worker should end.
+    /// Becomes true when the worker should end. Its task holds the only receiver: closed while the
+    /// worker is in the list means that the task has died.
     stop: watch::Sender<bool>,
     progress: Mutex<Progress>,
 }
@@ -77,18 +79,30 @@ struct WorkerState {
 struct Progress {
     /// Ends the newest round.
     round: Option<AbortHandle>,
-    pausing: bool,
+    /// The newest round ended in a panic or by `abort()`, and the next one has not started.
+    is_down: bool,
     panics: u64,
     /// The times of the newest restarts, never more than `TOO_MANY_RESTARTS`.
     restarts: VecDeque<Instant>,
 }
 
 impl Progress {
-    fn add_restart(&mut self) {
-        if self.restarts.len() == TOO_MANY_RESTARTS {
-            self.restarts.pop_front();
+    fn start_round(&mut self, round: AbortHandle) {
+        self.round = Some(round);
+        if self.is_down {
+            self.is_down = false;
+            if self.restarts.len() == TOO_MANY_RESTARTS {
+                self.restarts.pop_front();
+            }
+            self.restarts.push_back(Instant::now());
         }
-        self.restarts.push_back(Instant::now());
+    }
+
+    fn end_round(&mut self, error: &JoinError) {
+        self.is_down = true;
+        if error.is_panic() {
+            self.panics += 1;
+        }
     }
 
     fn is_in_trouble(&self) -> bool {
@@ -97,7 +111,7 @@ impl Progress {
                 .restarts
                 .iter()
                 .all(|time| time.elapsed() < RESTART_WINDOW);
-        self.pausing || too_many
+        self.is_down || too_many
     }
 }
 
@@ -133,46 +147,37 @@ async fn run_worker<F, R>(
     while !*stop_wanted.borrow() {
         let result = run_round(&worker, round.clone()).await;
         if result.is_err() {
-            pause(&worker, &mut stop_wanted).await;
+            // Ends early when the worker should stop.
+            let _ = timeout(PAUSE, stop_wanted.wait_for(|stop| *stop)).await;
         }
     }
     lock(&WORKERS).retain(|other| !Arc::ptr_eq(other, &worker));
 }
 
-/// Runs one round. The error says that it ended in a panic or by `abort()`.
+/// Runs one round and waits for the guarded work inside of it. The error says that the round ended
+/// in a panic or by `abort()`.
 async fn run_round<F, R>(worker: &WorkerState, round: Arc<F>) -> Result<(), JoinError>
 where
     F: Fn() -> R + Send + Sync + 'static,
     R: Future<Output = ()> + Send + 'static,
 {
-    let mut task = {
+    let (in_round, mut all_ended) = mpsc::channel(1);
+    let task = {
         // Locked until the new round is known: an `abort()` must not meet the old one.
         let mut progress = lock(&worker.progress);
         // `round()` is called inside the task, because it can panic too.
-        let task = GuardedTask::spawn(async move { round().await });
-        progress.round = Some(task.handle.abort_handle());
+        let task = GuardedTask::spawn(async move { round().await }, Some(in_round));
+        progress.start_round(task.work.clone());
         task
     };
     let result = task.result().await;
-    task.all_ended().await;
-    if result.as_ref().is_err_and(JoinError::is_panic) {
-        lock(&worker.progress).panics += 1;
+    if let Err(error) = &result {
+        lock(&worker.progress).end_round(error);
     }
+    // An aborted round gives its guarded work up, but work that blocks its thread goes on for a
+    // while. Nothing is ever sent: this returns when the last sender is dropped.
+    all_ended.recv().await;
     result
-}
-
-/// Waits before the next round, or until the worker should stop.
-async fn pause(worker: &WorkerState, stop_wanted: &mut watch::Receiver<bool>) {
-    lock(&worker.progress).pausing = true;
-    let starts_again = timeout(PAUSE, stop_wanted.wait_for(|stop| *stop))
-        .await
-        .is_err();
-
-    let mut progress = lock(&worker.progress);
-    progress.pausing = false;
-    if starts_again {
-        progress.add_restart();
-    }
 }
 
 /// Runs `work` in its own task. A panic becomes an internal `AppError` with the cause `panic` and
@@ -189,7 +194,9 @@ pub async fn guarded<T>(
 where
     T: Send + 'static,
 {
-    match GuardedTask::spawn(work).result().await {
+    let in_round = GUARDED.try_with(|caller| caller.in_round.clone());
+    let task = GuardedTask::spawn(work, in_round.ok().flatten());
+    match task.result().await {
         Ok(result) => result,
         Err(error) if error.is_panic() => Err(AppError::internal("panic".into())),
         // Only the end of the runtime ends the task while somebody waits for it.
@@ -202,66 +209,60 @@ tokio::task_local! {
     static GUARDED: Arc<GuardedState>;
 }
 
-/// Where the work panicked. The hook writes it, and the caller logs it.
-type PanicPlace = Arc<Mutex<Option<String>>>;
-
 struct GuardedState {
-    panic_place: PanicPlace,
-    /// Keeps the state of the caller alive until this work has ended.
-    _caller: Option<Arc<GuardedState>>,
-    /// Dropped with the state, which the receiver in `GuardedTask` notices.
-    _alive: oneshot::Sender<()>,
+    /// Where the work panicked. The hook writes it, and `log_panic` reads it.
+    panic_place: Mutex<Option<String>>,
+    /// Held by a round and all guarded work inside of it: the next round waits until all are gone.
+    in_round: Option<mpsc::Sender<()>>,
 }
 
 /// Work in a task of its own. It ends when this is dropped.
 struct GuardedTask<T> {
-    handle: JoinHandle<T>,
-    panic_place: PanicPlace,
-    alive: oneshot::Receiver<()>,
+    work: AbortHandle,
+    /// Goes on when this is dropped: work that was given up can still panic.
+    logged: JoinHandle<Result<T, JoinError>>,
 }
 
 impl<T: Send + 'static> GuardedTask<T> {
-    fn spawn(work: impl Future<Output = T> + Send + 'static) -> Self {
+    fn spawn(
+        work: impl Future<Output = T> + Send + 'static,
+        in_round: Option<mpsc::Sender<()>>,
+    ) -> Self {
         install_panic_hook();
-        let panic_place = PanicPlace::default();
-        let (alive_sender, alive) = oneshot::channel();
         let state = Arc::new(GuardedState {
-            panic_place: panic_place.clone(),
-            _caller: GUARDED.try_with(Arc::clone).ok(),
-            _alive: alive_sender,
+            panic_place: Mutex::default(),
+            in_round,
         });
-        let work = GUARDED.scope(state, work).instrument(Span::current());
+        let work = GUARDED.scope(state.clone(), work);
+        let work = tokio::spawn(work.instrument(Span::current()));
         Self {
-            handle: tokio::spawn(work),
-            panic_place,
-            alive,
+            work: work.abort_handle(),
+            logged: tokio::spawn(log_panic(work, state).instrument(Span::current())),
         }
     }
 
-    /// Waits for the work and logs its panic.
-    async fn result(&mut self) -> Result<T, JoinError> {
-        let result = (&mut self.handle).await;
-        if result.as_ref().is_err_and(JoinError::is_panic) {
-            let place = lock(&self.panic_place).take();
-            let place = place.as_deref().unwrap_or("unknown");
-            // Never the `JoinError`: it holds the text of the panic.
-            tracing::error!(place, "guarded work panicked");
-        }
-        result
-    }
-
-    /// Waits until the guarded work inside of this work has ended too. An aborted round gives it
-    /// up, but work that blocks its thread goes on for a while.
-    async fn all_ended(&mut self) {
-        // Nothing is ever sent: the error comes when the last state is dropped.
-        let _ = (&mut self.alive).await;
+    async fn result(mut self) -> Result<T, JoinError> {
+        (&mut self.logged).await?
     }
 }
 
 impl<T> Drop for GuardedTask<T> {
     fn drop(&mut self) {
-        self.handle.abort();
+        self.work.abort();
     }
+}
+
+/// Waits for the work and logs its panic. Not in the hook or in a `Drop`: a log writer that panics
+/// there ends the process.
+async fn log_panic<T>(work: JoinHandle<T>, state: Arc<GuardedState>) -> Result<T, JoinError> {
+    let result = work.await;
+    if result.as_ref().is_err_and(JoinError::is_panic) {
+        let place = lock(&state.panic_place).take();
+        let place = place.as_deref().unwrap_or("unknown");
+        // Never the `JoinError`: it holds the text of the panic.
+        tracing::error!(place, "guarded work panicked");
+    }
+    result
 }
 
 /// Keeps the text of a panic in guarded work out of stderr. All others go to the hook before.
