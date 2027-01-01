@@ -811,3 +811,115 @@ fn lost_files_are_named_once_in_the_step_of_their_folder() -> Checked {
     }
     Ok(())
 }
+
+// Test targets of their own
+
+/// The lines about a test target of its own.
+fn own_targets(run: &Run) -> Vec<&str> {
+    let mut lines: Vec<&str> = run.text.lines().collect();
+    lines.retain(|line| line.contains("own test target"));
+    lines
+}
+
+#[test]
+fn own_test_target_is_red_in_each_spelling() -> Checked {
+    let planted = workspace("tests-own-target")?;
+    for line in [
+        "[[test]]",
+        "  [[test]]",
+        "\t[[test]]",
+        "[[ test ]]",
+        "[[test]]  ",
+        "[[\"test\"]]",
+        "[['test']]",
+        " [[ \"test\" ]] ",
+        "[[test]] # the old tests",
+        "[[test]]# the old tests",
+        &format!("[[test]]\n{}", long_text()),
+    ] {
+        let what = line.lines().next().unwrap_or_default();
+        let text = format!("[package]\nname = \"kernel\"\n\n{line}\npath = \"old/vat.rs\"\n");
+        planted.write("crates/kernel/Cargo.toml", text)?;
+        let run = run(&planted, "integration")?;
+        assert_eq!(run.code, Some(1), "{what}: {}", run.text);
+        assert_eq!(row_of("integration", &run.summary)?[2], "FAIL", "{what}");
+        let expected = ["integration tests: own test target: crates/kernel/Cargo.toml"];
+        assert_eq!(own_targets(&run), expected, "{what}");
+        let ran = files_that_ran(&planted)?;
+        assert_eq!(
+            ran,
+            all_files_ran("integration"),
+            "{what}: the files that ran"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn other_lines_of_cargo_toml_are_green() -> Checked {
+    let planted = workspace("tests-no-own-target")?;
+    for line in [
+        "# [[test]]",
+        "[[bin]]",
+        "[[bench]]",
+        "[[example]]",
+        "[[tests]]",
+        "[[my_test]]",
+        "[[package.metadata.test]]",
+        "[profile.test]",
+        "description = \"[[test]]\"",
+        "edition = \"2024\" # not [[test]]",
+    ] {
+        planted.write("app/Cargo.toml", format!("{line}\n"))?;
+        let run = run(&planted, "integration")?;
+        assert_eq!(run.code, Some(0), "{line}: {}", run.text);
+        assert!(own_targets(&run).is_empty(), "{line}: {}", run.text);
+    }
+    Ok(())
+}
+
+/// A crate with two targets is named once. A lost file is named beside them.
+#[test]
+fn own_test_targets_of_every_crate_are_named() -> Checked {
+    let planted = workspace("tests-own-targets")?;
+    planted.write("modules/venue/Cargo.toml", "[[test]]\n\n[[test]]\n")?;
+    planted.write("app/Cargo.toml", "[[test]]\n")?;
+    for kind in ["unit", "smoke", "e2e"] {
+        assert_green(&planted, kind, "this kind does not look at Cargo.toml")?;
+    }
+    let script = "ci-tests.sh integration";
+    let expected = [
+        "integration tests: own test target: app/Cargo.toml",
+        "integration tests: own test target: modules/venue/Cargo.toml",
+    ];
+    let run = planted.assert_red("an own test target", script, &[])?;
+    let mut named = own_targets(&run);
+    named.sort_unstable();
+    assert_eq!(named, expected, "two Cargo.toml");
+
+    planted.write("app/tests/bills/vat.rs", "")?;
+    let lost = ["app/tests/bills/vat.rs"];
+    assert_lost(&planted, "integration", &lost, "a lost file beside them")?;
+    let both = planted.run_script(script, &[])?;
+    let mut named = own_targets(&both);
+    named.sort_unstable();
+    assert_eq!(named, expected, "two Cargo.toml and a lost file");
+    Ok(())
+}
+
+/// cargo has nothing to run then, but the step must not say `no test yet`.
+#[test]
+fn faults_without_an_integration_test_are_red() -> Checked {
+    for (file, text) in [
+        ("app/tests/bills/vat.rs", ""),
+        ("crates/kernel/Cargo.toml", "[[test]]\n"),
+    ] {
+        let planted = workspace_without("tests-lost-alone", "integration")?;
+        planted.write(file, text)?;
+        let run = run(&planted, "integration")?;
+        assert_eq!(run.code, Some(1), "{file}: {}", run.text);
+        assert_eq!(row_of("integration", &run.summary)?[2], "FAIL", "{file}");
+        assert!(run.text.contains(file), "{file}: {}", run.text);
+    }
+    Ok(())
+}
