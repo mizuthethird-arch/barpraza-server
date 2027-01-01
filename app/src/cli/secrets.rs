@@ -63,8 +63,9 @@ pub const SCHEMAS: &[&str] = &[
     "venue",
 ];
 
-/// The keys and tokens of 32 random bytes. The last three come from a provider;
-/// the mocks take a random value, and a real provider needs its own value in that file.
+/// The keys and tokens of 32 random bytes. The last five come from a provider
+/// (Twilio, Meta and Google); the mocks take a random value, and a real provider
+/// needs its own value in that file.
 const KEYS: [&str; 14] = [
     "magic_link_code_pepper",
     "mfa_secret_key",
@@ -74,9 +75,9 @@ const KEYS: [&str; 14] = [
     "payments_sim_webhook_secret",
     "customer_phone_pepper",
     "recipient_hash_salt",
+    "whatsapp_verify_token",
     "sms_auth_token",
     "whatsapp_app_secret",
-    "whatsapp_verify_token",
     "whatsapp_token",
     "content_instagram_token",
     "google_business_token",
