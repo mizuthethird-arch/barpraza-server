@@ -503,3 +503,311 @@ fn unknown_kind_is_red() -> Checked {
     }
     Ok(())
 }
+
+// Files that no mod line names
+
+/// Red with exit code 1, each of these files is named once, and cargo ran all the same.
+#[track_caller]
+fn assert_lost(planted: &Planted, kind: &str, lost: &[&str], what: &str) -> Checked {
+    let run = run(planted, kind)?;
+    assert_eq!(run.code, Some(1), "{what}: {}", run.text);
+    assert_eq!(row_of(kind, &run.summary)?[2], "FAIL", "{what}");
+
+    let title = format!("{kind} tests: no mod line names these files:");
+    let titles = run.text.lines().filter(|line| *line == title).count();
+    assert_eq!(titles, 1, "{what}: one line {title:?} in: {}", run.text);
+    let named = run.text.lines().filter_map(|line| line.strip_prefix("- "));
+    let mut named: Vec<&str> = named.collect();
+    named.sort_unstable();
+    assert_eq!(named, lost, "{what}: the files that are named");
+
+    let ran = files_that_ran(planted)?;
+    assert_eq!(ran, all_files_ran(kind), "{what}: the files that ran");
+    Ok(())
+}
+
+#[track_caller]
+fn assert_green(planted: &Planted, kind: &str, what: &str) -> Checked {
+    let run = run(planted, kind)?;
+    assert_eq!(run.code, Some(0), "{what}: {}", run.text);
+    assert_eq!(row_of(kind, &run.summary)?[2], "ok", "{what}");
+    Ok(())
+}
+
+/// The name that a mod line gives to this file: `rules` for `rules/mod.rs` and `rules.rs`.
+fn module_name(file: &str) -> &str {
+    let path = file.strip_suffix("/mod.rs").unwrap_or(file);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_suffix(".rs").unwrap_or(name)
+}
+
+/// In each row a file is named by the next one, up to a file that cargo builds by itself.
+/// Without one of these lines only the file that it names is lost, not the ones below it.
+#[test]
+fn each_place_of_a_mod_line_counts() -> Checked {
+    let rows: [(&str, &[&str]); 11] = [
+        (
+            "integration",
+            &[
+                "modules/venue/tests/races/track.rs",
+                "modules/venue/tests/races/main.rs",
+            ],
+        ),
+        // Any file of tests/ may name a folder with a mod.rs.
+        (
+            "integration",
+            &[
+                "app/tests/rules/vat.rs",
+                "app/tests/rules/mod.rs",
+                "app/tests/units.rs",
+            ],
+        ),
+        (
+            "integration",
+            &[
+                "modules/venue/tests/races/deep/low/vat.rs",
+                "modules/venue/tests/races/deep/low/mod.rs",
+                "modules/venue/tests/races/deep.rs",
+                "modules/venue/tests/races/main.rs",
+            ],
+        ),
+        ("unit", &["app/src/vat.rs", "app/src/lib.rs"]),
+        ("unit", &["app/src/vat.rs", "app/src/main.rs"]),
+        (
+            "unit",
+            &["modules/bare/src/vat.rs", "modules/bare/src/main.rs"],
+        ),
+        (
+            "unit",
+            &[
+                "crates/kernel/src/rules/vat.rs",
+                "crates/kernel/src/rules.rs",
+                "crates/kernel/src/lib.rs",
+            ],
+        ),
+        (
+            "unit",
+            &[
+                "modules/venue/src/rules/low/vat.rs",
+                "modules/venue/src/rules/low/mod.rs",
+                "modules/venue/src/rules/mod.rs",
+                "modules/venue/src/lib.rs",
+            ],
+        ),
+        (
+            "unit",
+            &[
+                "crates/kernel/src/bin/deep/vat.rs",
+                "crates/kernel/src/bin/deep/main.rs",
+            ],
+        ),
+        (
+            "unit",
+            &[
+                "crates/kernel/src/bin/deep/rules/mod.rs",
+                "crates/kernel/src/bin/deep/main.rs",
+            ],
+        ),
+        // A folder of src/ may have the name tests.
+        (
+            "unit",
+            &["app/src/tests/vat.rs", "app/src/tests.rs", "app/src/lib.rs"],
+        ),
+    ];
+    for (kind, files) in rows {
+        let planted = workspace("tests-mod-places")?;
+        planted.write(files[0], "")?;
+        for pair in files.windows(2) {
+            planted.write(pair[1], format!("3\nmod {};\n", module_name(pair[0])))?;
+        }
+        assert_green(&planted, kind, &format!("all lines of {files:?}"))?;
+
+        for pair in files.windows(2) {
+            let (file, parent) = (pair[0], pair[1]);
+            planted.write(parent, "3\n")?;
+            let what = format!("{parent} without its line");
+            assert_lost(&planted, kind, &[file], &what)?;
+            planted.write(parent, format!("3\nmod {};\n", module_name(file)))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mod_line_in_another_place_does_not_count() -> Checked {
+    for (kind, file, wrong_place) in [
+        // Only a mod.rs right below tests/ may be named by any file of tests/.
+        (
+            "integration",
+            "app/tests/bills/vat.rs",
+            "app/tests/units.rs",
+        ),
+        (
+            "integration",
+            "app/tests/a/vat/mod.rs",
+            "app/tests/units.rs",
+        ),
+        (
+            "integration",
+            "modules/venue/tests/vat/mod.rs",
+            "modules/venue/tests/races/main.rs",
+        ),
+        ("unit", "app/src/vat/mod.rs", "app/src/bin/tool.rs"),
+        ("unit", "app/src/bills/vat.rs", "app/src/lib.rs"),
+        // Another crate.
+        (
+            "integration",
+            "modules/venue/tests/vat/mod.rs",
+            "app/tests/units.rs",
+        ),
+        ("unit", "modules/venue/src/vat.rs", "app/src/lib.rs"),
+        // The file itself.
+        (
+            "integration",
+            "app/tests/vat/mod.rs",
+            "app/tests/vat/mod.rs",
+        ),
+        ("unit", "app/src/vat.rs", "app/src/vat.rs"),
+    ] {
+        let planted = workspace("tests-mod-wrong-places")?;
+        planted.write(file, "")?;
+        planted.write(wrong_place, "3\nmod vat;\n")?;
+        let what = format!("{file} is named in {wrong_place}");
+        assert_lost(&planted, kind, &[file], &what)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn each_spelling_of_a_mod_line_counts() -> Checked {
+    let planted = workspace("tests-mod-spellings")?;
+    planted.write("app/src/vat.rs", "")?;
+    for line in [
+        "mod vat;",
+        "    mod vat;",
+        "\tmod vat;",
+        "pub mod vat;",
+        "  pub mod vat;",
+        "pub(crate) mod vat;",
+        "pub(in crate::bills) mod vat;",
+        "mod r#vat;",
+        "pub(super) mod r#vat;",
+        "mod vat; // the rules of the tax",
+        "mod vat; mod other;",
+        "#[cfg(test)]\nmod vat;",
+        // A search that stops at its hit must not fail at the rest of the file.
+        &format!("mod vat;\n{}", long_text()),
+    ] {
+        let what = line.lines().next().unwrap_or_default();
+        planted.write("app/src/lib.rs", format!("3\n{line}\n"))?;
+        assert_green(&planted, "unit", what)?;
+    }
+    planted.write("app/src/lib.rs", "3\nmod vat;")?;
+    assert_green(&planted, "unit", "a last line without a line end")
+}
+
+#[test]
+fn line_that_only_looks_like_a_mod_line_does_not_count() -> Checked {
+    let planted = workspace("tests-mod-looks-like")?;
+    planted.write("app/src/vat.rs", "")?;
+    for line in [
+        "// mod vat;",
+        "//mod vat;",
+        "    // mod vat;",
+        "/// mod vat;",
+        "//! mod vat;",
+        "// pub mod vat;",
+        "mod vat {}",
+        "mod vats;",
+        "mod my_vat;",
+        "mod va;",
+        "mod r#vats;",
+        "modvat;",
+        "use vat;",
+        "// see\nuse crate::mod_vat; // mod vat;",
+        "const TEXT: &str = \"mod vat;\";",
+        // Reached in another way: it gets a plain line.
+        "#[path = \"vat.rs\"]\nmod other;",
+        "include!(\"vat.rs\");",
+    ] {
+        planted.write("app/src/lib.rs", format!("3\n{line}\n"))?;
+        assert_lost(&planted, "unit", &["app/src/vat.rs"], line)?;
+    }
+
+    let planted = workspace("tests-mod-inline")?;
+    planted.write("app/src/bills/vat.rs", "")?;
+    planted.write("app/src/lib.rs", "3\nmod bills {\n    mod vat;\n}\n")?;
+    let what = "a file below an inline module";
+    assert_lost(&planted, "unit", &["app/src/bills/vat.rs"], what)
+}
+
+/// It does not matter what the file holds, and only some places need no line.
+#[test]
+fn every_lost_file_is_found() -> Checked {
+    let red_test = "#[test]\nfn red() {\n    panic!();\n}\n";
+    for (kind, file, text) in [
+        ("integration", "app/tests/bills/vat.rs", red_test),
+        ("integration", "app/tests/bills/vat.rs", "#[tokio::test]\n"),
+        (
+            "integration",
+            "app/tests/bills/vat.rs",
+            "pub fn total() {}\n",
+        ),
+        ("integration", "app/tests/bills/vat.rs", ""),
+        ("unit", "app/src/lost.rs", red_test),
+        ("unit", "app/src/lost.rs", "pub fn total() {}\n"),
+        // The folder has the name of another kind.
+        ("integration", "crates/kernel/tests/unit_data/lost.rs", ""),
+        ("integration", "modules/venue/tests/e2e_bill/lost.rs", ""),
+        // Almost a place that needs no line.
+        ("integration", "app/tests/bills/lib.rs", ""),
+        ("integration", "app/tests/bills/deep/main.rs", ""),
+        ("unit", "modules/venue/src/deep/main.rs", ""),
+        ("unit", "crates/kernel/src/bin/deep/low/main.rs", ""),
+        ("unit", "crates/kernel/src/bin/deep/lost.rs", ""),
+        ("unit", "app/src/tests/lost.rs", ""),
+        // Names that are no name of a module.
+        ("integration", "app/tests/old bills/vat.rs", ""),
+        ("integration", "app/tests/.old/vat.rs", ""),
+        ("unit", "app/src/vat-rules.rs", ""),
+    ] {
+        let planted = workspace("tests-lost")?;
+        planted.write(file, text)?;
+        assert_lost(&planted, kind, &[file], &format!("{file} with {text:?}"))?;
+    }
+
+    let planted = workspace("tests-not-rust")?;
+    planted.write("app/tests/bills/vat.rs.old", red_test)?;
+    planted.write("app/src/notes_rs", red_test)?;
+    assert_green(&planted, "integration", "no .rs file in tests/")?;
+    assert_green(&planted, "unit", "no .rs file in src/")
+}
+
+/// src/ belongs to unit and tests/ to integration. The other two kinds do not look.
+#[test]
+fn lost_files_are_named_once_in_the_step_of_their_folder() -> Checked {
+    let in_src = ["app/src/lost.rs", "modules/venue/src/lost.rs"];
+    let in_tests = [
+        "app/tests/bills/vat.rs",
+        "crates/kernel/tests/bills/rows.rs",
+        "crates/kernel/tests/bills/vat.rs",
+    ];
+    let planted = workspace("tests-lost-kinds")?;
+    for file in in_src {
+        planted.write(file, "")?;
+    }
+    assert_lost(&planted, "unit", &in_src, "two lost files in src/")?;
+    assert_green(&planted, "integration", "lost files only in src/")?;
+
+    for file in in_tests {
+        planted.write(file, "")?;
+    }
+    assert_lost(&planted, "integration", &in_tests, "lost files in tests/")?;
+    assert_lost(&planted, "unit", &in_src, "lost files in both folders")?;
+    assert_green(&planted, "smoke", "lost files in both folders")?;
+    assert_green(&planted, "e2e", "lost files in both folders")?;
+    for kind in ["unit", "integration"] {
+        planted.assert_red("a lost file", &format!("ci-tests.sh {kind}"), &[])?;
+    }
+    Ok(())
+}
