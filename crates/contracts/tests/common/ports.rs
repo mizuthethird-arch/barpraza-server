@@ -132,16 +132,14 @@ fn forms(value: &PortValue, fits: &dyn Fn(&Value) -> bool) -> Vec<Form> {
         let mut written = vec![missing.clone(), null.clone()];
         written.retain(fits);
         for (what, body) in [("is missing", missing), ("is null", null)] {
-            let is_allowed = fits(&body);
-            forms.push(Form {
-                what: format!("{field} {what}"),
-                body,
-                written: if is_allowed {
-                    written.clone()
-                } else {
-                    Vec::new()
-                },
-            });
+            // serde reads an Option in both forms. What counts is the one that it writes.
+            if written.is_empty() || fits(&body) {
+                forms.push(Form {
+                    what: format!("{field} {what}"),
+                    body,
+                    written: written.clone(),
+                });
+            }
         }
         let object = with_value(full, &field, json!({}));
         let is_allowed = fits(&object);
