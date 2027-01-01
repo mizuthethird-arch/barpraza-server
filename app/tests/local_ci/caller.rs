@@ -190,6 +190,8 @@ fn only_the_allowed_variables_reach_a_step() -> Checked {
         ("COMPOSE_FILE", "/planted/compose.yaml"),
         ("BASH_FUNC_make%%", "() { echo the planted make; }"),
         ("PLANTED", "planted"),
+        // Bash then exports every variable that the script makes.
+        ("SHELLOPTS", "allexport"),
         // The step gets its own values for these.
         ("CI", "false"),
         ("CI_END", "HEAD"),

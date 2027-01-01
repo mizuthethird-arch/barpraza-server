@@ -96,9 +96,9 @@ fn a_file_that_does_not_exist_ends_with_2() -> Checked {
     Ok(())
 }
 
-/// A copy to the path would write through the link, into a file of the developer.
+/// A copy to the path would write through a link, into a file of the developer.
 #[test]
-fn a_link_at_the_place_of_the_image_file_ends_with_2() -> Checked {
+fn an_image_file_that_is_not_plain_ends_with_2() -> Checked {
     let mut problems = Vec::new();
     for (what, link, target) in [
         (
@@ -107,18 +107,23 @@ fn a_link_at_the_place_of_the_image_file_ends_with_2() -> Checked {
             "outside/workspace.Dockerfile",
         ),
         ("the folder", "caller/docker", "outside"),
+        // A copy into a folder takes the name of the given file.
+        (
+            "in a folder",
+            "caller/docker/workspace.Dockerfile/other.Dockerfile",
+            "outside/workspace.Dockerfile",
+        ),
     ] {
         let planted = planted_with_image(&format!("link at {what}"))?;
         planted.write("outside/workspace.Dockerfile", COMMITTED_IMAGE)?;
         fs::remove_dir_all(planted.path("caller/docker"))?;
-        if what == "the file" {
-            fs::create_dir(planted.path("caller/docker"))?;
-        }
-        symlink(planted.path(target), planted.path(link))?;
+        let link = planted.path(link);
+        fs::create_dir_all(link.parent().ok_or("no folder")?)?;
+        symlink(planted.path(target), link)?;
         planted.commit("caller", "branch.txt", "with a link\n")?;
 
         let run = planted.run_with(&[("CI_DOCKERFILE", "../other.Dockerfile")])?;
-        let message = "docker/workspace.Dockerfile is a link";
+        let message = "docker/workspace.Dockerfile is not a plain file";
         for problem in planted.problems_of_stop(&run, 2, message)? {
             problems.push(format!("{what}: {problem}"));
         }
