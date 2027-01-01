@@ -1,8 +1,10 @@
 //! The calls to booking.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use super::PortFuture;
+use super::{FreeRow, PortFuture};
 
 pub trait BookingPort: Send + Sync {
     /// `NotFound` when no table has this QR, `Refused(qr_rotated)` when a new QR replaced it.
@@ -16,9 +18,12 @@ pub trait BookingPort: Send + Sync {
 /// The table of a QR.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct QrTable {}
+pub struct QrTable {
+    pub table_id: String,
+    pub table_label: String,
+    pub zone_name: String,
+}
 
 /// What booking keeps about a customer: lists of free rows, each with its name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CustomerData {}
+pub struct CustomerData(pub BTreeMap<String, Vec<FreeRow>>);

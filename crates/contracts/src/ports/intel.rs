@@ -17,9 +17,23 @@ pub trait IntelPort: Send + Sync {
 /// How many days of weather were stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WeatherRun {}
+pub struct WeatherRun {
+    pub job: String,
+    pub status: String,
+    pub days: i64,
+}
 
 /// The forecast of a day, and the matches that were drafted for the agenda.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ForecastRun {}
+pub struct ForecastRun {
+    pub job: String,
+    pub day: String,
+    /// The dishes that the kitchen prepares.
+    pub items: i64,
+    pub weather_used: bool,
+    /// The matches that this run drafted for the agenda.
+    pub matches: i64,
+    /// `ok` or `unavailable`.
+    pub fixtures: String,
+}

@@ -38,19 +38,61 @@ pub trait IdentityPort: Send + Sync {
 /// What came out of a PIN.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PinCheck {}
+pub struct PinCheck {
+    pub result: PinResult,
+    /// The tries that are left after a wrong PIN.
+    pub attempts_left: Option<u32>,
+    /// When a locked PIN can be used again.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub locked_until: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinResult {
+    Ok,
+    WrongPin,
+    Locked,
+    NoPin,
+}
 
 /// A person of the venue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StaffName {}
+pub struct StaffName {
+    pub id: String,
+    pub name: String,
+    pub is_active: bool,
+}
 
 /// The account of a customer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CustomerProfile {}
+pub struct CustomerProfile {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    pub phone: Option<String>,
+    pub locale: String,
+}
 
 /// Public keys, as getJwks gives them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct JwkSet {}
+pub struct JwkSet {
+    pub keys: Vec<Jwk>,
+}
+
+/// A public key for ES256.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jwk {
+    pub kty: String,
+    pub crv: String,
+    pub x: String,
+    pub y: String,
+    pub kid: String,
+    #[serde(rename = "use")]
+    pub key_use: String,
+    pub alg: String,
+}

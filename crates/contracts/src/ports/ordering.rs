@@ -68,34 +68,142 @@ pub enum NextStatus {
 /// What an order costs, with its lines.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OrderTotal {}
+pub struct OrderTotal {
+    pub order_id: String,
+    pub venue_id: String,
+    pub number: String,
+    pub status: String,
+    pub total_cents: i64,
+    /// Without voided lines.
+    pub items: Vec<OrderTotalLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderTotalLine {
+    pub id: String,
+    pub name: String,
+    pub qty: i64,
+    pub price_cents: i64,
+}
 
 /// If the order has the wanted status, and the status that it has now, when that is known.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MoveAnswer {}
+pub struct MoveAnswer {
+    pub is_applied: bool,
+    pub status: Option<String>,
+}
 
 /// An order from a delivery platform.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChannelOrder {}
+pub struct ChannelOrder {
+    pub channel: String,
+    pub customer_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    pub items: Vec<ChannelOrderLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelOrderLine {
+    pub variant_id: String,
+    pub qty: i64,
+    pub unit_price_cents: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
 
 /// The order that was made of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChannelOrderPlaced {}
+pub struct ChannelOrderPlaced {
+    pub id: String,
+    pub number: String,
+}
 
 /// Orders for the export, `InternalOrderPage` in the document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OrderPage {}
+pub struct OrderPage {
+    pub items: Vec<ExportedOrder>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportedOrder {
+    pub id: String,
+    pub number: String,
+    pub channel: String,
+    pub status: String,
+    pub total_cents: i64,
+    pub placed_at: String,
+    pub pickup_at: Option<String>,
+    pub items: Vec<ExportedOrderLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportedOrderLine {
+    pub name: String,
+    pub qty: i64,
+    pub unit_price_cents: i64,
+}
 
 /// Orders for the rebuild of the reports.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OrderHistoryPage {}
+pub struct OrderHistoryPage {
+    pub orders: Vec<OrderHistoryEntry>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderHistoryEntry {
+    pub order_id: String,
+    pub venue_id: String,
+    pub number: String,
+    pub business_date: String,
+    pub channel: String,
+    pub status: String,
+    pub total_cents: i64,
+    pub placed_at: String,
+    pub pickup_at: Option<String>,
+    pub ready_at: Option<String>,
+    pub items: Vec<OrderHistoryLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderHistoryLine {
+    pub variant_id: String,
+    pub name: String,
+    pub qty: i64,
+}
 
 /// An order of a customer, for the export of their data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CustomerOrder {}
+pub struct CustomerOrder {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+    pub channel: String,
+    pub customer_name: Option<String>,
+    pub total_cents: i64,
+    pub placed_at: String,
+    pub pickup_at: Option<String>,
+    pub items: Vec<CustomerOrderLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomerOrderLine {
+    pub name: String,
+    pub qty: i64,
+    pub price_cents: i64,
+}

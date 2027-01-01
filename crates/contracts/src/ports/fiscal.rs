@@ -13,4 +13,9 @@ pub trait FiscalPort: Send + Sync {
 /// If the records of the invoices are whole.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChainCheck {}
+pub struct ChainCheck {
+    pub valid: bool,
+    pub record_count: i64,
+    /// The number of the invoice, such as `S-12`, or `chain` when the last records are missing.
+    pub broken_at: Option<String>,
+}

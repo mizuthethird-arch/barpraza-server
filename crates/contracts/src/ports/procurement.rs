@@ -14,4 +14,8 @@ pub trait ProcurementPort: Send + Sync {
 /// How many dishes were calculated, and how many have another cost now.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CostRefresh {}
+pub struct CostRefresh {
+    pub job: String,
+    pub dishes: i64,
+    pub changed: i64,
+}

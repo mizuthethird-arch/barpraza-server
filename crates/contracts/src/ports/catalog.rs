@@ -42,9 +42,128 @@ pub enum Locale {
 /// What a guest can order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Menu {}
+pub struct Menu {
+    pub categories: Vec<MenuCategory>,
+    pub bundles: Vec<Bundle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MenuCategory {
+    pub slug: String,
+    pub name: String,
+    pub items: Vec<Dish>,
+}
 
 /// A dish of the menu, `MenuItem` in the document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Dish {}
+pub struct Dish {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub badge: Option<String>,
+    pub photo_url: Option<String>,
+    pub photo_thumb_url: Option<String>,
+    pub variants: Vec<Variant>,
+    pub prices_cents: Vec<i64>,
+    pub is_available: bool,
+    pub sold_out_reason: Option<String>,
+    pub allergens: Vec<Allergen>,
+    /// While it is false the list of allergens may be incomplete.
+    pub allergens_confirmed: bool,
+    pub pairs_with: Vec<String>,
+    pub modifier_groups: Vec<ModifierGroup>,
+}
+
+/// A size of a dish.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variant {
+    pub id: String,
+    pub name: String,
+    pub price_cents: i64,
+    /// In basis points: 1000 is 10 %.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vat_rate_bp: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offers: Option<Vec<PriceOffer>>,
+}
+
+/// Another price at some times of the week.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PriceOffer {
+    pub price_cents: i64,
+    /// 1 is Monday and 7 is Sunday.
+    pub days: Vec<i64>,
+    pub starts_at: String,
+    pub ends_at: String,
+    pub channels: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Allergen {
+    pub code: String,
+    pub name: String,
+    pub may_contain: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModifierGroup {
+    pub id: String,
+    pub name: String,
+    pub min_choices: i64,
+    pub max_choices: i64,
+    pub modifiers: Vec<Modifier>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Modifier {
+    pub id: String,
+    pub name: String,
+    pub price_delta_cents: i64,
+    pub allergens: Vec<Allergen>,
+    pub allergens_confirmed: bool,
+}
+
+/// A set menu.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bundle {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub price_cents: i64,
+    /// 1 is Monday and 7 is Sunday.
+    pub days: Vec<i64>,
+    pub starts_at: String,
+    pub ends_at: String,
+    /// None for no limit.
+    pub starts_on: Option<String>,
+    /// The last day, included. None for no limit.
+    pub ends_on: Option<String>,
+    pub courses: Vec<Course>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Course {
+    pub name: String,
+    pub options: Vec<CourseOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CourseOption {
+    pub id: String,
+    pub variant_id: String,
+    pub name: String,
+    pub price_delta_cents: i64,
+    pub is_available: bool,
+    pub allergens: Vec<Allergen>,
+    pub allergens_confirmed: bool,
+}

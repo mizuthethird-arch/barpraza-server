@@ -1,9 +1,11 @@
 //! The calls to growth.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::PortFuture;
+use super::{FreeRow, PortFuture};
 
 pub trait GrowthPort: Send + Sync {
     /// What the code takes off now. It keeps nothing for the caller: the code can be used up before
@@ -24,9 +26,13 @@ pub trait GrowthPort: Send + Sync {
 /// What a code takes off, and what is left to pay.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PromoAnswer {}
+pub struct PromoAnswer {
+    pub promotion_id: String,
+    pub code: String,
+    pub discount_cents: i64,
+    pub total_cents: i64,
+}
 
 /// What growth keeps about a customer: lists of free rows, each with its name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CustomerData {}
+pub struct CustomerData(pub BTreeMap<String, Vec<FreeRow>>);

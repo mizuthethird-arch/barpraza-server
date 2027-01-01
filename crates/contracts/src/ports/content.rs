@@ -16,14 +16,27 @@ pub trait ContentPort: Send + Sync {
 /// What a booking needs of an event. Without a capacity there is no limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PublishedEvent {}
+pub struct PublishedEvent {
+    pub starts_at: String,
+    pub capacity: Option<i64>,
+    pub rsvp_enabled: bool,
+}
 
 /// An event for the agenda, with the origin that it comes from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EventDraft {}
+pub struct EventDraft {
+    pub source_ref: String,
+    pub title: String,
+    pub category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub starts_at: String,
+}
 
 /// If a draft was made, or the origin had one already.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DraftAnswer {}
+pub struct DraftAnswer {
+    pub created: bool,
+}

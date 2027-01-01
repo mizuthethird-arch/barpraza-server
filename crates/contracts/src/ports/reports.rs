@@ -14,4 +14,9 @@ pub trait ReportsPort: Send + Sync {
 /// How often a dish was sold on a day.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ItemSales {}
+pub struct ItemSales {
+    pub day: String,
+    pub variant_id: String,
+    pub name: String,
+    pub qty: i64,
+}

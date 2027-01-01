@@ -18,14 +18,62 @@ pub trait VenuePort: Send + Sync {
 /// When the venue takes orders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct VenueRules {}
+pub struct VenueRules {
+    pub read_at: String,
+    pub accepting_orders: bool,
+    pub paused: bool,
+    pub paused_until: Option<String>,
+    pub min_prep_minutes: i64,
+    pub last_order_before_close_min: i64,
+    pub slot_minutes: i64,
+    pub max_orders_per_slot: i64,
+    pub week: Vec<WeekdayShifts>,
+    /// Days that differ from the week.
+    pub closures: Vec<Closure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeekdayShifts {
+    pub weekday: i64,
+    pub shifts: Vec<Shift>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Closure {
+    pub date: String,
+    pub shifts: Vec<Shift>,
+}
+
+/// Two times of the day, such as `20:00` and `01:30`: it can end after midnight.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shift {
+    pub opens_at: String,
+    pub closes_at: String,
+}
 
 /// A table with its zone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct VenueTable {}
+pub struct VenueTable {
+    pub id: String,
+    pub label: String,
+    pub zone_name: String,
+    pub is_active: bool,
+}
 
 /// What everybody may know: open or closed, and since when.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PublicVenueStatus {}
+pub struct PublicVenueStatus {
+    pub accepting_orders: bool,
+    pub online_payment_enabled: bool,
+    pub paused_until: Option<String>,
+    pub open_now: bool,
+    pub closes_at: Option<String>,
+    pub opens_at: Option<String>,
+    pub demo_mode: bool,
+    pub closed_reason: Option<String>,
+}

@@ -1,5 +1,7 @@
 //! The calls to ops.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use super::PortFuture;
@@ -65,24 +67,66 @@ pub enum JobOutcome {
 /// The lines of a CSV file, the header first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ExportRequest {}
+pub struct ExportRequest {
+    pub venue_id: String,
+    pub kind: String,
+    pub requested_by: String,
+    pub rows: Vec<Vec<String>>,
+}
 
 /// A stored file, and where to get it. The url opens the file for anybody: `{:?}` does not show it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Export {}
+pub struct Export {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub url: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+impl fmt::Debug for Export {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Export")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("status", &self.status)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
 
 /// The run that closes a day.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct JobRun {}
+pub struct JobRun {
+    pub name: String,
+    pub run_key: String,
+    pub status: String,
+}
 
 /// A link with its token. Only this answer has the token, and `{:?}` does not show it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ShareLink {}
+pub struct ShareLink {
+    pub token: String,
+    pub expires_at: String,
+}
+
+impl fmt::Debug for ShareLink {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ShareLink")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
 
 /// What a link points to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SharedRef {}
+pub struct SharedRef {
+    pub kind: String,
+    pub ref_id: String,
+}

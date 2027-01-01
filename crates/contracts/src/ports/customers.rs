@@ -17,4 +17,13 @@ pub trait CustomersPort: Send + Sync {
 /// What a customer asked for about their data, and until when it is due.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DataRequest {}
+pub struct DataRequest {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub customer_name: Option<String>,
+    pub requested_at: String,
+    pub due_at: String,
+    pub resolved_at: Option<String>,
+    pub note: Option<String>,
+}

@@ -1,8 +1,10 @@
 //! The calls to channels.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use super::PortFuture;
+use super::{FreeRow, PortFuture};
 
 pub trait ChannelsPort: Send + Sync {
     /// Empty lists for an unknown customer.
@@ -11,5 +13,4 @@ pub trait ChannelsPort: Send + Sync {
 
 /// What channels keeps about a customer: lists of free rows, each with its name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CustomerData {}
+pub struct CustomerData(pub BTreeMap<String, Vec<FreeRow>>);

@@ -33,6 +33,7 @@ pub mod venue;
 use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 /// What each method of a port gives. A trait with `async fn` does not work behind `Arc<dyn ...>`.
@@ -62,4 +63,10 @@ impl PortError {
 /// The person who gives an order to another module.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StaffActor {}
+pub struct StaffActor {
+    pub staff_id: String,
+    pub staff_name: String,
+}
+
+/// A row that a module keeps about a customer. Its fields are up to the module.
+pub type FreeRow = Map<String, Value>;
