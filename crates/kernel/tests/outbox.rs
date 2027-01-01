@@ -6,6 +6,7 @@ mod common;
 use std::path::Path;
 
 use common::{database, run, texts};
+use contracts::events::ordering::ReleaseStock;
 use contracts::events::venue::VenueStatus;
 use kernel::audit::{Audit, AuditEntry, create_audit};
 use kernel::db::{DbPool, create_pool, with_transaction};
@@ -316,6 +317,32 @@ async fn a_refused_event_names_its_rule_and_no_value() {
     assert_refused(&error, "");
 
     assert_eq!(count(&pool, "SELECT COUNT(*) FROM outbox").await, 0);
+}
+
+/// The column of the bus has 64 characters. An event that does not fit there would hold up all
+/// later events of its module.
+#[tokio::test]
+async fn an_order_id_of_more_than_64_characters_is_refused() {
+    let pool = migrated("order_id").await;
+    let outbox = create_outbox("ordering", "bar-praza");
+    let fits = ReleaseStock {
+        order_id: "ó".repeat(64),
+    };
+    let too_long = ReleaseStock {
+        order_id: format!("{SECRET}{}", "ó".repeat(65 - SECRET.len())),
+    };
+
+    let error = enqueue(&pool, &outbox, "inventory.release_stock", &too_long)
+        .await
+        .expect_err("the id is too long");
+    assert_refused(&error, "order_id");
+    assert_refused(&error, "64");
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM outbox").await, 0);
+
+    enqueue(&pool, &outbox, "inventory.release_stock", &fits)
+        .await
+        .expect("64 characters fit");
+    assert_eq!(only_payload(&pool).await["data"]["order_id"], fits.order_id);
 }
 
 /// serde quotes a value in its error.

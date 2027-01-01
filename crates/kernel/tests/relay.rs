@@ -221,48 +221,53 @@ async fn the_bus_has_the_table_of_the_plan() {
     let folder = Path::new(BUS_MIGRATIONS);
     migrate_down(&stage.bus, 1, folder)
         .await
-        .expect("the table goes away");
+        .expect("the tables go away");
     run_migrations(&stage.bus, folder)
         .await
-        .expect("the table comes back");
+        .expect("the tables come back");
 
-    let columns = "SELECT CONCAT_WS(' ', COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT)
+    let columns =
+        "SELECT CONCAT_WS(' ', TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT)
                    FROM information_schema.COLUMNS
-                   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'queue_messages'
-                   ORDER BY COLUMN_NAME";
+                   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME <> 'schema_migrations'
+                   ORDER BY TABLE_NAME, COLUMN_NAME";
     let found = texts(&stage.bus, columns).await;
     let expected = [
-        "attempts int unsigned NO 0",
-        "died_at datetime(3) YES",
-        "last_error varchar(64) YES",
-        "leased_until datetime(3) YES",
-        "message_id char(36) NO",
-        "next_attempt_at datetime(3) NO",
-        "order_key varchar(64) YES",
-        "payload json NO",
-        "queue varchar(100) NO",
-        "seq bigint unsigned NO",
-        "state enum('waiting','dead') NO",
-        "traceparent varchar(55) YES",
-        "type varchar(100) NO",
+        "job_runs last_run_at datetime(3) ",
+        "job_runs name varchar(100) NO",
+        "queue_messages attempts int unsigned NO 0",
+        "queue_messages died_at datetime(3) YES",
+        "queue_messages last_error varchar(64) YES",
+        "queue_messages leased_until datetime(3) YES",
+        "queue_messages message_id char(36) NO",
+        "queue_messages next_attempt_at datetime(3) NO",
+        "queue_messages order_key varchar(64) YES",
+        "queue_messages payload json NO",
+        "queue_messages queue varchar(100) NO",
+        "queue_messages seq bigint unsigned NO",
+        "queue_messages state enum('waiting','dead') NO",
+        "queue_messages traceparent varchar(55) YES",
+        "queue_messages type varchar(100) NO",
     ];
     assert_eq!(found.len(), expected.len(), "{found:#?}");
     for (found, expected) in found.iter().zip(expected) {
-        // The plan names no default for the time and the state.
+        // The plan names no default for a time and the state, and no NOT NULL for last_run_at.
         assert!(found.starts_with(expected), "{found} is not {expected}");
     }
 
-    let keys = "SELECT CONCAT(IF(MAX(NON_UNIQUE), '', 'unique '), GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX))
+    let keys = "SELECT CONCAT(TABLE_NAME, ': ', IF(MAX(NON_UNIQUE), '', 'unique '),
+                GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX))
                 FROM information_schema.STATISTICS
-                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'queue_messages'
-                GROUP BY INDEX_NAME ORDER BY 1";
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME <> 'schema_migrations'
+                GROUP BY TABLE_NAME, INDEX_NAME ORDER BY 1";
     assert_eq!(
         texts(&stage.bus, keys).await,
         [
-            "queue,order_key,seq",
-            "queue,state,seq",
-            "unique queue,message_id",
-            "unique seq"
+            "job_runs: unique name",
+            "queue_messages: queue,order_key,seq",
+            "queue_messages: queue,state,seq",
+            "queue_messages: unique queue,message_id",
+            "queue_messages: unique seq"
         ]
     );
 }
