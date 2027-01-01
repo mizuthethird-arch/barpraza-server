@@ -567,13 +567,33 @@ async fn without_table(module: &str, drop: &str, old_rows: &'static str) {
 
 #[tokio::test]
 async fn an_error_in_the_clean_up_does_not_stop_the_batches() {
-    let stage = stage(file!(), "error_in_the_clean_up").await;
+    let left = clean_up_fails_with("error_in_the_clean_up", 1644).await;
+    assert!(left.is_empty(), "the other tables wait too: {left:?}");
+}
+
+/// Most often the database is lost then, and each further statement would wait for it.
+#[tokio::test]
+async fn a_lost_database_ends_the_clean_up() {
+    let left = clean_up_fails_with("lost_in_the_clean_up", 1205).await;
+    assert_eq!(left, ["inbox", "key"]);
+}
+
+/// The clean-up of the outbox fails with this code. Gives the old rows of the other tables that are
+/// still there.
+async fn clean_up_fails_with(module: &str, code: u16) -> Vec<String> {
+    let stage = stage(file!(), module).await;
+    let trigger = format!(
+        "CREATE TRIGGER refuse BEFORE DELETE ON outbox FOR EACH ROW
+         SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = {code}, MESSAGE_TEXT = 'no'"
+    );
+    run(&stage.pool, &trigger).await;
     run(
         &stage.pool,
         "INSERT INTO outbox (id, type, payload, occurred_at, published_at)
          VALUES ('old', 'venue.status', '{}', NOW(3) - INTERVAL 8 DAY, NOW(3) - INTERVAL 8 DAY);
-         CREATE TRIGGER refuse BEFORE DELETE ON outbox FOR EACH ROW
-         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'no'",
+         INSERT INTO inbox VALUES ('inbox', NOW(3) - INTERVAL 31 DAY);
+         INSERT INTO idempotency_keys (`key`, scope, request_hash, expires_at)
+         VALUES ('key', 's', '', NOW(3) - INTERVAL 1 MINUTE)",
     )
     .await;
 
@@ -587,9 +607,11 @@ async fn an_error_in_the_clean_up_does_not_stop_the_batches() {
     relay.stop().await;
 
     // One line, not one for each round.
-    let mut lines = stage.log();
-    lines.retain(|line| line.contains("mysql 1644"));
-    assert_eq!(lines.len(), 1, "{:#?}", stage.log());
+    let lines = stage.log();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(lines[0].contains(&format!("mysql {code}")), "{lines:#?}");
+    let left = "SELECT message_id FROM inbox UNION ALL SELECT `key` FROM idempotency_keys";
+    texts(&stage.pool, left).await
 }
 
 #[tokio::test]
