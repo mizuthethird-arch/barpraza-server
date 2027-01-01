@@ -42,6 +42,23 @@ impl DerefMut for Tx<'_> {
 
 /// The pool of a module. It opens no connection by itself.
 pub fn create_pool(config: &BaseConfig) -> DbPool {
+    // sqlx adds modes of its own. The session keeps those of the server.
+    pool_with_session(config, "SET SESSION sql_mode = @@GLOBAL.sql_mode")
+}
+
+/// The pool of the schema `bus`. As `create_pool`, but each connection runs at READ COMMITTED: many
+/// relays and workers write to the same table, and the gap locks of the default level could make
+/// them wait for each other.
+pub fn create_bus_pool(config: &BaseConfig) -> DbPool {
+    pool_with_session(
+        config,
+        "SET SESSION sql_mode = @@GLOBAL.sql_mode,
+         SESSION transaction_isolation = 'READ-COMMITTED'",
+    )
+}
+
+/// `session` is the statement that prepares each new connection.
+fn pool_with_session(config: &BaseConfig, session: &'static str) -> DbPool {
     let options = MySqlConnectOptions::new()
         .host(&config.db_host)
         .port(config.db_port)
@@ -56,12 +73,9 @@ pub fn create_pool(config: &BaseConfig) -> DbPool {
     MySqlPoolOptions::new()
         .max_connections(config.db_connection_limit)
         .acquire_timeout(CONNECT_TIMEOUT)
-        .after_connect(|connection, _| {
-            // sqlx adds modes of its own. The session keeps those of the server.
+        .after_connect(move |connection, _| {
             Box::pin(async move {
-                sqlx::query("SET SESSION sql_mode = @@GLOBAL.sql_mode")
-                    .execute(connection)
-                    .await?;
+                sqlx::query(session).execute(connection).await?;
                 Ok(())
             })
         })

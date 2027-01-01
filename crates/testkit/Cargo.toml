@@ -6,13 +6,17 @@ publish = false
 
 [dependencies]
 contracts.workspace = true
+kernel.workspace = true # its pool and its migration runner
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
+sha2.workspace = true # the names of the test databases
+sqlx.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] } # the lock of a test database
 uuid.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 toml.workspace = true
 
 [lints]

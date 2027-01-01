@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
-use kernel::db::{DbPool, create_pool, with_transaction};
+use kernel::config::BaseConfig;
+use kernel::db::{DbPool, create_bus_pool, create_pool, with_transaction};
 use kernel::error::AppError;
 use sqlx::mysql::MySqlPool;
 use tokio::time::{sleep, timeout};
@@ -16,6 +17,11 @@ use crate::common::{TestDb, database, run};
 
 const INSERT: &str = "INSERT INTO notes VALUES (?)";
 
+type CreatePool = fn(&BaseConfig) -> DbPool;
+
+/// The pool of a module and the one of the bus clean up in the same way.
+const POOLS: [(&str, CreatePool); 2] = [("module", create_pool), ("bus", create_bus_pool)];
+
 /// The statements are prepared already, as in a server that runs for a while.
 #[tokio::test]
 async fn a_caller_that_goes_away_leaves_a_clean_connection() {
@@ -23,13 +29,15 @@ async fn a_caller_that_goes_away_leaves_a_clean_connection() {
     let others = db.pool(1);
     let mut faults = Vec::new();
 
-    for polls in 1.. {
-        let pool = create_pool(&db.config(1));
-        add(&pool, "first", &AtomicBool::new(false))
-            .await
-            .expect("the first unit of work runs");
-        if go_away_after(polls, &pool, &others, &mut faults).await {
-            break;
+    for (name, create) in POOLS {
+        for polls in 1.. {
+            let pool = create(&db.config(1));
+            add(&pool, "first", &AtomicBool::new(false))
+                .await
+                .expect("the first unit of work runs");
+            if go_away_after(polls, name, &pool, &others, &mut faults).await {
+                break;
+            }
         }
     }
     assert!(faults.is_empty(), "{faults:#?}");
@@ -42,11 +50,13 @@ async fn a_caller_that_goes_away_from_a_new_statement_gives_its_place_back() {
     let others = db.pool(1);
     let mut faults = Vec::new();
 
-    for polls in 1.. {
-        let pool = create_pool(&db.config(1));
-        run(&pool, "SELECT 1").await;
-        if go_away_after(polls, &pool, &others, &mut faults).await {
-            break;
+    for (name, create) in POOLS {
+        for polls in 1.. {
+            let pool = create(&db.config(1));
+            run(&pool, "SELECT 1").await;
+            if go_away_after(polls, name, &pool, &others, &mut faults).await {
+                break;
+            }
         }
     }
     assert!(faults.is_empty(), "{faults:#?}");
@@ -56,11 +66,15 @@ async fn a_caller_that_goes_away_from_a_new_statement_gives_its_place_back() {
 /// True when the unit of work came to its end before.
 async fn go_away_after(
     polls: usize,
+    name: &str,
     pool: &DbPool,
     others: &MySqlPool,
     faults: &mut Vec<String>,
 ) -> bool {
-    let (dropped, next) = (format!("dropped {polls}"), format!("next {polls}"));
+    let (dropped, next) = (
+        format!("{name} dropped {polls}"),
+        format!("{name} next {polls}"),
+    );
     let work_is_done = AtomicBool::new(false);
     wait_for_the_connection(pool).await;
 
@@ -68,9 +82,13 @@ async fn go_away_after(
 
     let saved = sqlx::query(INSERT).bind(&next).execute(pool).await;
     if let Err(error) = saved {
-        faults.push(format!("poll {polls}: the next caller gets {error:?}"));
+        faults.push(format!(
+            "{name}, poll {polls}: the next caller gets {error:?}"
+        ));
     } else if !is_saved(others, &next).await {
-        faults.push(format!("poll {polls}: the row of the next caller is lost"));
+        faults.push(format!(
+            "{name}, poll {polls}: the row of the next caller is lost"
+        ));
     }
     let is_there = is_saved(others, &dropped).await;
     if let Some(result) = end {
@@ -81,7 +99,7 @@ async fn go_away_after(
     // After the work comes COMMIT: dropped there, the row can be saved or not.
     if is_there && !work_is_done.load(Ordering::SeqCst) {
         faults.push(format!(
-            "poll {polls}: the row of the dropped work is saved"
+            "{name}, poll {polls}: the row of the dropped work is saved"
         ));
     }
     false

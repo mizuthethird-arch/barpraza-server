@@ -50,6 +50,7 @@ async fn the_code_of_mysql_decides_what_is_unavailable() {
         (1203, ErrorCode::Unavailable),
         (1205, ErrorCode::Unavailable),
         (1213, ErrorCode::Unavailable),
+        (1226, ErrorCode::Unavailable),
         (4031, ErrorCode::Unavailable),
         (1064, ErrorCode::Internal),
         (1146, ErrorCode::Internal),
