@@ -175,13 +175,16 @@ async fn createaudit_replaces_secrets_in_data_before_they_reach_the_outbox() {
         data: data
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .into(),
+        ip_hash: text("0a1b2c"),
         ..action("password.reset")
     };
 
     write(&pool, entry).await.expect("the entry is saved");
 
+    let saved = only_payload(&pool).await["data"].take();
+    assert_eq!(saved["ip_hash"], "0a1b2c");
     assert_eq!(
-        only_payload(&pool).await["data"]["data"],
+        saved["data"],
         json!({ "password": "[REDACTED]", "pin": "[REDACTED]", "reason": "forgot" })
     );
 }
@@ -244,12 +247,15 @@ async fn audit_with_a_real_database_rolls_back_the_business_change_when_the_outb
 async fn the_envelope_and_the_column_hold_the_same_millisecond() {
     let pool = migrated("same_millisecond").await;
     let before = OffsetDateTime::now_utc();
+    let outbox = create_outbox("venue", "bar-dois");
     for _ in 0..20 {
-        enqueue(&pool, &venue(), "venue.status", &status())
+        enqueue(&pool, &outbox, "venue.status", &status())
             .await
             .expect("the event is saved");
     }
     let after = OffsetDateTime::now_utc();
+    let venues = "SELECT DISTINCT payload->>'$.venue_id' FROM outbox";
+    assert_eq!(texts(&pool, venues).await, ["bar-dois"]);
 
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT payload->>'$.occurred_at', CAST(UNIX_TIMESTAMP(occurred_at) * 1000 AS SIGNED)

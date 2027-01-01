@@ -310,6 +310,12 @@ async fn a_repeated_row_changes_nothing() {
     let before = texts(&stage.bus, row).await;
     stage.add("again").await;
     stage.add("other").await;
+    // The relay never gives an event up.
+    run(
+        &stage.pool,
+        "UPDATE outbox SET attempts = 100000 WHERE id = 'other'",
+    )
+    .await;
 
     let relay = stage.start(ONE_QUEUE);
     wait_for(&stage.pool, PUBLISHED, &["again", "other"]).await;
@@ -494,12 +500,17 @@ async fn the_clean_up_comes_again_after_an_hour() {
     run(&stage.pool, old).await;
     let relay = stage.start(ONE_QUEUE);
     wait_for(&stage.pool, inbox, &[]).await;
+    // Two events, one after the other: the round of the first clean-up is over.
+    stage.add("1").await;
+    wait_for(&stage.pool, PUBLISHED, &["1"]).await;
+    stage.add("2").await;
+    wait_for(&stage.pool, PUBLISHED, &["1", "2"]).await;
 
     run(&stage.pool, old).await;
-    stage.add("first").await;
-    wait_for(&stage.pool, PUBLISHED, &["first"]).await;
-    stage.add("second").await;
-    wait_for(&stage.pool, PUBLISHED, &["first", "second"]).await;
+    stage.add("3").await;
+    wait_for(&stage.pool, PUBLISHED, &["1", "2", "3"]).await;
+    stage.add("4").await;
+    wait_for(&stage.pool, PUBLISHED, &["1", "2", "3", "4"]).await;
     assert_eq!(texts(&stage.pool, inbox).await, ["old"], "not each round");
 
     pause();
@@ -511,15 +522,29 @@ async fn the_clean_up_comes_again_after_an_hour() {
 
 #[tokio::test]
 async fn a_module_without_keys_is_no_error() {
-    without_table("without_keys", "DROP TABLE idempotency_keys").await;
+    without_table(
+        "without_keys",
+        "DROP TABLE idempotency_keys;
+         INSERT INTO inbox VALUES ('old', NOW(3) - INTERVAL 31 DAY)",
+        "SELECT message_id FROM inbox",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn a_module_without_an_inbox_is_no_error() {
-    without_table("without_an_inbox", "DROP TABLE inbox").await;
+    without_table(
+        "without_an_inbox",
+        "DROP TABLE inbox;
+         INSERT INTO idempotency_keys (`key`, scope, request_hash, expires_at)
+         VALUES ('expired', 's', '', NOW(3) - INTERVAL 1 MINUTE)",
+        "SELECT `key` FROM idempotency_keys",
+    )
+    .await;
 }
 
-async fn without_table(module: &str, drop: &str) {
+/// `old_rows` reads the table that is still there: its old row goes all the same.
+async fn without_table(module: &str, drop: &str, old_rows: &'static str) {
     let stage = stage(file!(), module).await;
     run(&stage.pool, drop).await;
     run(
@@ -532,6 +557,7 @@ async fn without_table(module: &str, drop: &str) {
 
     let relay = stage.start(ONE_QUEUE);
     wait_for(&stage.pool, "SELECT id FROM outbox", &["new"]).await;
+    wait_for(&stage.pool, old_rows, &[]).await;
     stage.add("next").await;
     wait_for(&stage.pool, PUBLISHED, &["new", "next"]).await;
     relay.stop().await;
