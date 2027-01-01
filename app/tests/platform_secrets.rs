@@ -67,6 +67,39 @@ const NEW_KEYS: [&str; 6] = [
 const KEY_START: &str = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420";
 const POINT_START: &str = "a14403420004";
 
+/// The calls of `make secrets`. 1234 and 5678 are the user and the group of the stand-in for id.
+/// Only the second call sees the real folders: no build script runs beside the secrets.
+const SECRETS_CALLS: [&str; 2] = [
+    "docker compose run --rm --user 1234:5678 workspace \
+     cargo build --locked -p app --bin barpraza-server",
+    "docker compose run --rm --user 1234:5678 --volume ./secrets:/workspace/secrets \
+     --volume ./docker/mysql:/workspace/docker/mysql workspace \
+     target/debug/barpraza-server secrets",
+];
+
+/// What `make up only=infra` calls after the calls of `make secrets`.
+const INFRA_CALLS: [&str; 2] = [
+    "docker compose up -d --wait caddy mysql seaweedfs mailpit lgtm",
+    "docker compose run --rm seaweedfs-init",
+];
+
+/// For `Machine::make`: every call of docker works.
+const NO_CALL: usize = 0;
+
+/// Writes down how it was called. The call with the number FAILING_CALL ends with 7.
+const STAND_IN: &str = r#"#!/bin/sh
+echo "$(basename "$0") $*" >> "$CALLS_FILE"
+if [ "$(wc -l < "$CALLS_FILE")" -eq "$FAILING_CALL" ]; then exit 7; fi
+"#;
+
+/// A user that is never the real one, so a fixed number in a script is noticed.
+const STAND_IN_ID: &str = r#"#!/bin/sh
+case "$1" in
+    -u) echo 1234 ;;
+    -g) echo 5678 ;;
+esac
+"#;
+
 // MySQL secrets
 
 #[test]
@@ -294,33 +327,12 @@ fn generatesecrets_fails_when_an_env_example_is_missing() {
 #[test]
 fn scripts_secrets_sh_on_a_fresh_machine_runs_the_generator_with_plain_node_without_installing_packages_first()
  {
-    // The binary takes the place of node: make secrets runs it in the workspace container.
-    let machine = Machine::new("make_secrets");
-    for path in ["Makefile", "compose.yaml", "scripts"] {
-        copy(&repo_path(path), &machine.path(path));
-    }
-    let output = machine.make_with_stand_ins("secrets");
-    assert!(
-        output.status.success(),
-        "make secrets ends with {}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout)
-    );
-
-    let calls = machine.read("calls.txt");
-    let runs_the_generator = |call: &str| {
-        let in_workspace = call.starts_with("docker compose") && call.contains(" workspace ");
-        let names_the_server = call.contains("barpraza-server") || call.contains("-p app");
-        in_workspace && names_the_server && call.ends_with(" secrets")
-    };
-    assert!(
-        calls.lines().any(runs_the_generator),
-        "make secrets does not run the server with the word secrets in the workspace:\n{calls}"
-    );
-    for call in calls.lines() {
-        assert!(call.starts_with("docker "), "a program of the host: {call}");
-        assert!(!call.contains("install"), "packages are installed: {call}");
-    }
+    // The binary takes the place of node: make secrets builds and runs it in the workspace container.
+    let machine = Machine::with_make("make_secrets");
+    let output = machine.make(&["secrets"], NO_CALL);
+    assert!(output.status.success(), "it ends with {}", output.status);
+    // A program of the host, as cargo or npm, would be a call too.
+    assert_eq!(machine.calls(), SECRETS_CALLS);
 }
 
 #[test]
@@ -339,8 +351,7 @@ fn scripts_secrets_sh_on_a_fresh_machine_works_because_the_generator_uses_node_b
         assert!(machine.path(path).is_file(), "{path} is not written");
     }
 
-    let printed = [output.stdout, output.stderr].concat();
-    let printed = String::from_utf8_lossy(&printed);
+    let printed = printed(&output);
     for name in machine.secret_names() {
         assert!(
             !printed.contains(&machine.secret(&name)),
@@ -368,13 +379,71 @@ fn every_signing_secret_is_made() {
     let compose = fs::read_to_string(repo_path("compose.yaml")).expect("compose.yaml can be read");
     for name in machine.secret_names() {
         let file = format!("secrets/{name}.txt");
-        let mode = fs::metadata(machine.path(&file)).map(|data| data.permissions().mode() & 0o777);
-        assert_eq!(mode.ok(), Some(0o600), "the mode of {file}");
+        assert_eq!(machine.mode(&file), 0o600, "the mode of {file}");
         assert!(
             compose.contains(&format!("file: ./{file}\n")),
             "compose.yaml does not declare {name}"
         );
     }
+}
+
+// make secrets, make up and make down, with a stand-in for docker
+
+#[test]
+fn make_up_only_infra_makes_the_secrets_then_starts_five_services_then_makes_the_buckets() {
+    let machine = Machine::with_make("make_up_infra");
+    let output = machine.make(&["up", "only=infra"], NO_CALL);
+    assert!(output.status.success(), "it ends with {}", output.status);
+    assert_eq!(machine.calls(), up_calls());
+}
+
+#[test]
+fn make_secrets_and_make_up_stop_at_the_first_call_that_fails() {
+    let machine = Machine::with_make("make_stops");
+    let words: [(&[&str], Vec<&str>); 2] = [
+        (&["secrets"], SECRETS_CALLS.to_vec()),
+        (&["up", "only=infra"], up_calls()),
+    ];
+    for (words, calls) in words {
+        for failing in 1..=calls.len() {
+            let output = machine.make(words, failing);
+            let code = output.status.code();
+            assert_eq!(code, Some(2), "make {words:?}, call {failing} fails");
+            assert_eq!(machine.calls(), calls[..failing], "make {words:?}");
+        }
+    }
+}
+
+#[test]
+fn make_up_without_infra_says_what_to_type_and_does_nothing() {
+    let machine = Machine::with_make("make_up_refused");
+    let before = machine.files();
+    // The words of make, and what the sentence names beside `make up only=infra`.
+    let cases: [(&[&str], &str); 6] = [
+        (&["up"], "T030"),
+        (&["up", "only="], "T030"),
+        (&["up", "only=wrong"], "wrong"),
+        (&["up", "only=infrastructure"], "infrastructure"),
+        (&["up", "only=infra caddy"], "infra caddy"),
+        (&["up", "only=INFRA"], "INFRA"),
+    ];
+    for (words, named) in cases {
+        let output = machine.make(words, NO_CALL);
+        assert_eq!(output.status.code(), Some(2), "the end of make {words:?}");
+        let printed = printed(&output);
+        assert_contains(&printed, "make up only=infra");
+        assert_contains(&printed, named);
+        assert!(machine.calls().is_empty(), "make {words:?} calls a program");
+        assert_eq!(machine.files(), before, "the files after make {words:?}");
+    }
+}
+
+#[test]
+fn make_down_stops_the_stack_and_keeps_the_volumes() {
+    let machine = Machine::with_make("make_down");
+    let output = machine.make(&["down"], NO_CALL);
+    assert!(output.status.success(), "it ends with {}", output.status);
+    assert_eq!(machine.calls(), ["docker compose --profile tools down"]);
 }
 
 // A new machine
@@ -459,30 +528,76 @@ impl Machine {
         keys[0].clone()
     }
 
-    /// Runs make with programs that only write down how they were called.
-    fn make_with_stand_ins(&self, word: &str) -> Output {
-        let script = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$CALLS_FILE\"\n";
-        for program in ["docker", "cargo", "node", "npm", "pnpm"] {
-            let path = format!("stand-ins/{program}");
-            self.write(&path, script);
-            fs::set_permissions(self.path(&path), fs::Permissions::from_mode(0o755))
-                .expect("the stand-in can be made executable");
+    /// A machine with the real Makefile and scripts, and stand-ins for the programs they call.
+    fn with_make(name: &str) -> Self {
+        let machine = Self::new(name);
+        for path in ["Makefile", "compose.yaml", "scripts"] {
+            copy(&repo_path(path), &machine.path(path));
         }
+        for program in ["docker", "cargo", "node", "npm", "pnpm"] {
+            machine.write_program(program, STAND_IN);
+        }
+        machine.write_program("id", STAND_IN_ID);
+        machine.write("calls.txt", "");
+        machine
+    }
+
+    fn write_program(&self, name: &str, script: &str) {
+        let path = format!("stand-ins/{name}");
+        self.write(&path, script);
+        self.set_mode(&path, 0o755);
+    }
+
+    /// Runs make with the stand-ins. `failing_call` is the number of the call that fails.
+    fn make(&self, words: &[&str], failing_call: usize) -> Output {
         self.write("calls.txt", "");
         let old_path = std::env::var("PATH").expect("PATH is set");
         let stand_ins = self.path("stand-ins");
 
         Command::new("make")
-            .arg(word)
+            .args(words)
             .current_dir(&self.root)
             .env("PATH", format!("{}:{old_path}", stand_ins.display()))
             .env("CALLS_FILE", self.path("calls.txt"))
+            .env("FAILING_CALL", failing_call.to_string())
             // The test itself can be started by make, and that make hands down its options.
             .env_remove("MAKEFLAGS")
             .env_remove("MAKELEVEL")
+            .env_remove("only")
             .stdin(Stdio::null())
             .output()
             .unwrap_or_else(|error| panic!("make does not start: {error}"))
+    }
+
+    /// The calls of the last make, in their order.
+    fn calls(&self) -> Vec<String> {
+        self.read("calls.txt").lines().map(String::from).collect()
+    }
+
+    /// The paths of all files and folders of the machine.
+    fn files(&self) -> BTreeSet<PathBuf> {
+        let mut found = BTreeSet::new();
+        let mut folders = vec![self.root.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).expect("the folder can be read") {
+                let path = entry.expect("the entry can be read").path();
+                if path.is_dir() {
+                    folders.push(path.clone());
+                }
+                found.insert(path);
+            }
+        }
+        found
+    }
+
+    fn mode(&self, path: &str) -> u32 {
+        let data = fs::metadata(self.path(path)).expect("the path exists");
+        data.permissions().mode() & 0o777
+    }
+
+    fn set_mode(&self, path: &str, mode: u32) {
+        fs::set_permissions(self.path(path), fs::Permissions::from_mode(mode))
+            .expect("the mode can be set");
     }
 }
 
@@ -515,6 +630,17 @@ fn from_hex(text: &str) -> Vec<u8> {
 }
 
 // Checks
+
+/// All calls of `make up only=infra`.
+fn up_calls() -> Vec<&'static str> {
+    [SECRETS_CALLS, INFRA_CALLS].concat()
+}
+
+/// What a program printed, on both ways.
+fn printed(output: &Output) -> String {
+    let bytes = [output.stdout.as_slice(), &output.stderr].concat();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
 
 fn number_of_different<T: Ord>(values: &[T]) -> usize {
     values.iter().collect::<BTreeSet<_>>().len()
