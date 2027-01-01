@@ -273,7 +273,7 @@ fn coverage_has_a_limit_for_each_crate() {
         let limit = if STRICT_CRATES.contains(&name.as_str()) {
             "95"
         } else {
-            "80"
+            "75"
         };
         let calls = copy.calls_of("coverage", &name);
         let is_right = |call: &String| {

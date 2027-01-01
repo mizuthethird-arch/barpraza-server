@@ -9,7 +9,6 @@ opentelemetry = { version = "0.33.1", default-features = false, features = ["tra
 saphyr = { version = "=0.5.0", default-features = false } # reads YAML; knows anchor names defined twice
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
-serde_yaml_ng = "0.10.0" # reads the compose files in the tests
 thiserror = "2.0.28"
 time = { version = "0.3.55", features = ["formatting", "macros", "parsing"] } # the time of a log line
 tokio = "1.55.1" # each crate names the features it uses
