@@ -35,8 +35,8 @@ impl Worker {
         self.state.stop.closed().await;
     }
 
-    /// Ends the task of the worker and its running round from outside, as a fault would.
-    /// It starts again after 1 s, and never before the old round has ended.
+    /// Ends the running round from outside, as a fault would. The worker starts again after 1 s, and
+    /// never before the old round has ended. In the pause it changes nothing.
     pub fn abort(&self) {
         if let Some(round) = &lock(&self.state.progress).round {
             round.abort();
@@ -116,7 +116,8 @@ impl Progress {
 }
 
 /// Registers a worker in `Workers` and calls `round` again and again, each in its own task.
-/// A panic ends only its round, and the next one starts 1 s later. All waiting goes through `tokio::time`.
+/// A panic ends only its round, and the next one starts 1 s later, by the clock of `tokio::time`.
+/// A round that ends well is followed at once, so the round itself must wait for its work.
 pub fn supervise<F, R>(name: &str, round: F) -> Worker
 where
     F: Fn() -> R + Send + Sync + 'static,
