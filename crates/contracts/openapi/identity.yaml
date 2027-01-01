@@ -1678,6 +1678,151 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /.well-known/jwks.json:
+    get:
+      summary: The public keys that check an access token
+      operationId: getJwks
+      tags:
+        - identity
+      servers:
+        - url: /
+      responses:
+        "200":
+          description: The public keys. No private part.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Jwks"
+      x-access: pub
+  /staff/auth/people:
+    get:
+      summary: The people of the team, with the signed-in person marked
+      operationId: staffAuthPeople
+      tags:
+        - staff-auth
+      security:
+        - staffAccessCookie: []
+      responses:
+        "200":
+          description: The people. is_self marks the signed-in person.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffAuthPeople"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+      x-access: auth
+  /staff/auth/invite/details:
+    post:
+      summary: Show who an invitation link is for
+      operationId: staffInviteDetails
+      tags:
+        - staff-auth
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteToken"
+      responses:
+        "200":
+          description: The invitation. A late or used link shows its state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteDetails"
+        "400":
+          description: The link is not valid (invalid_link), or the body is malformed (validation_error).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Missing or mismatched CSRF header (csrf).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Too many requests (rate_limited). Retry after the Retry-After delay.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+      x-access: pub
+  /staff/auth/invite/accept:
+    post:
+      summary: Accept an invitation with a password and a PIN
+      operationId: staffInviteAccept
+      tags:
+        - staff-auth
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteAccept"
+      responses:
+        "200":
+          description: Accepted and signed in. Sets the same cookies as the login.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Set-Cookie:
+              description: bp_s_at, bp_s_rt (and bp_csrf) cookies.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffSessionResponse"
+        "400":
+          description: The link is not valid (invalid_link), or the body is malformed (validation_error).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Missing or mismatched CSRF header (csrf).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: The link was used, expired, or replaced by a newer one (link_expired).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: The password (weak_password) or the PIN (weak_pin) breaks the rules. Lists the reasons.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/WeakPasswordError"
+                  - $ref: "#/components/schemas/WeakPinError"
+        "429":
+          description: Too many requests (rate_limited). Retry after the Retry-After delay.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+      x-access: pub
 components:
   securitySchemes:
     staffAccessCookie:
@@ -2297,6 +2442,139 @@ components:
                 locked_until:
                   type: string
                   format: date-time
+    Jwks:
+      type: object
+      additionalProperties: false
+      required:
+        - keys
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - kty
+              - crv
+              - x
+              - y
+              - kid
+              - use
+              - alg
+            properties:
+              kty:
+                type: string
+              crv:
+                type: string
+              x:
+                type: string
+              y:
+                type: string
+              kid:
+                type: string
+              use:
+                type: string
+                const: sig
+              alg:
+                type: string
+                const: ES256
+    StaffAuthPeople:
+      type: object
+      additionalProperties: false
+      required:
+        - people
+      properties:
+        people:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - display_name
+              - role_name
+              - is_self
+            properties:
+              id:
+                type: string
+                format: uuid
+              display_name:
+                type: string
+              role_name:
+                type: string
+                description: Role display name.
+              is_self:
+                type: boolean
+                description: True for the signed-in person.
+    InviteToken:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The raw token from the invitation link. Sent in the body, never in the URL.
+    InviteDetails:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - display_name
+        - email
+        - role_name
+        - invited_by_name
+        - sent_at
+        - expires_at
+      properties:
+        state:
+          type: string
+          description: State of the link.
+        display_name:
+          type: string
+        email:
+          type: string
+        role_name:
+          type: string
+          description: Role display name.
+        invited_by_name:
+          type:
+            - string
+            - "null"
+        sent_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    InviteAccept:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+        - password
+        - pin
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The raw token from the invitation link. Sent in the body, never in the URL.
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        pin:
+          type: string
+          maxLength: 64
+          description: Exactly four digits, sent as a string.
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Replaces the name of the invitation.
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
