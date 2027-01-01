@@ -1,7 +1,13 @@
-//! Helpers for the events of asyncapi.yaml.
+//! Helpers for the events of asyncapi.yaml. How a task adds its table, as events_orders.rs does:
+//! 1. One `Sample` for each event, with every field that its schema names: no null, no empty list.
+//!    What is required, may be null or may be negative comes from the schema.
+//! 2. One test for each of `assert_events_follow_the_contract`, `assert_structs_refuse_by_themselves`
+//!    and `assert_structs_write_back_what_they_read`. The second one takes the name of its own test.
+//! 3. The structs, and their lines in `check_struct`.
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::{env, fs};
 
 use contracts::events::{self, EventEnvelope, EventError};
@@ -48,17 +54,10 @@ pub fn assert_no_event(name: &str) {
 }
 
 /// An event with every field that asyncapi.yaml declares.
-/// The lists name places inside of its data, such as items/0/qty.
 pub struct Sample {
     pub event_type: &'static str,
     pub producer: &'static str,
     pub data: Value,
-    /// The contract requires these fields. Every other one may be missing.
-    pub required: &'static [&'static str],
-    /// These fields may be null. No other one may.
-    pub nullable: &'static [&'static str],
-    /// These numbers may not be below zero. Every other one may.
-    pub not_negative: &'static [&'static str],
     /// The struct of the event, such as `write_back::<OrderCreated>`.
     pub write_back: fn(&Value) -> Result<Value, String>,
 }
@@ -86,13 +85,35 @@ impl Sample {
         Some(format!("{}, {what}: {problem}", self.event_type))
     }
 
-    /// The fields of the envelope are all required.
+    /// The schema of a place in the event. A place that the contract does not know stops the test:
+    /// an empty answer would read as "not required" and skip checks without a word.
+    fn schema_at(&self, place: &str) -> &'static Value {
+        place
+            .split('/')
+            .skip(1)
+            .try_fold(payload(self.event_type), |schema, key| {
+                let items = schema.get("items");
+                items.or_else(|| schema.get("properties")?.get(key))
+            })
+            .unwrap_or_else(|| panic!("{}: the contract has no {place}", self.event_type))
+    }
+
+    // `contract_faults` compares these three answers with what the contract really accepts.
+
     fn requires(&self, field: &str) -> bool {
-        in_data(field).is_none_or(|place| self.required.contains(&place))
+        let (object, key) = field.rsplit_once('/').expect("a field has a place");
+        let required = self.schema_at(object)["required"].as_array();
+        required.is_some_and(|names| names.contains(&json!(key)))
     }
 
     fn may_be_null(&self, field: &str) -> bool {
-        in_data(field).is_some_and(|place| self.nullable.contains(&place))
+        let types = self.schema_at(field)["type"].as_array();
+        types.is_some_and(|types| types.contains(&json!("null")))
+    }
+
+    fn may_be_negative(&self, field: &str) -> bool {
+        let minimum = self.schema_at(field)["minimum"].as_i64();
+        minimum.is_none_or(|minimum| minimum < 0)
     }
 
     fn with_required_fields_only(&self) -> Value {
@@ -117,6 +138,38 @@ impl Sample {
     }
 }
 
+/// The schema of an event, as asyncapi.yaml has it. `open_asyncapi` keeps it under `contract`.
+fn payload(event_type: &str) -> &'static Value {
+    static DOCUMENT: OnceLock<Value> = OnceLock::new();
+    let message = &DOCUMENT.get_or_init(asyncapi)["components"]["messages"][event_type];
+    message.get("contract").unwrap_or(&message["payload"])
+}
+
+/// What a sample lacks of its schema. No other check sees a field that its struct lacks too.
+fn gaps(value: &Value, schema: &Value, place: &str) -> Vec<String> {
+    match value {
+        Value::Null => vec![format!("{place} is null in the sample")],
+        Value::Array(items) if items.is_empty() => {
+            vec![format!("{place} is an empty list in the sample")]
+        }
+        Value::Array(_) => inside(value, place)
+            .iter()
+            .flat_map(|(item_place, item)| gaps(item, &schema["items"], item_place))
+            .collect(),
+        Value::Object(object) => {
+            let Some(properties) = schema["properties"].as_object() else {
+                return vec![format!("the schema names no fields for {place}")];
+            };
+            let gaps_of = |(key, schema): (&String, &Value)| match object.get(key) {
+                Some(inner) => gaps(inner, schema, &format!("{place}/{key}")),
+                None => vec![format!("{place}/{key} is missing in the sample")],
+            };
+            properties.iter().flat_map(gaps_of).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Changes each full event in one place at a time. The contract accepts or refuses each change.
 pub fn assert_events_follow_the_contract(samples: &[Sample]) {
     assert_no_faults(samples.iter().flat_map(contract_faults).collect());
@@ -133,19 +186,27 @@ fn assert_no_faults(faults: Vec<String>) {
 
 fn contract_faults(sample: &Sample) -> Vec<String> {
     let full = sample.event();
+    let mut faults: Vec<String> = gaps(&full, payload(sample.event_type), "")
+        .iter()
+        .map(|gap| format!("{}: {gap}", sample.event_type))
+        .collect();
+    faults.extend(sample.fault(&full, true, "every field"));
     // Without a full event that is accepted, a refusal of a changed one says nothing.
-    if let Some(fault) = sample.fault(&full, true, "every field") {
-        return vec![fault];
+    if !faults.is_empty() {
+        return faults;
     }
 
-    let mut faults = Vec::new();
     let mut check = |event: &Value, is_allowed: bool, what: &str| {
         faults.extend(sample.fault(event, is_allowed, what));
     };
     let required_only = sample.with_required_fields_only();
     check(&required_only, true, "only the required fields");
-    let other_producer = with_value(&full, "/producer", json!("intel"));
-    check(&other_producer, false, "produced by intel");
+    let other = match sample.producer {
+        "intel" => "ordering",
+        _ => "intel",
+    };
+    let other_producer = with_value(&full, "/producer", json!(other));
+    check(&other_producer, false, &format!("produced by {other}"));
     let other_type = with_value(&full, "/type", json!("order.lost"));
     check(&other_type, false, "with another type");
 
@@ -165,17 +226,15 @@ fn contract_faults(sample: &Sample) -> Vec<String> {
             &format!("{field} is null"),
         );
     }
-    for (what, changed) in with_other_texts(sample.event_type, &full) {
+    for (what, changed) in with_other_texts(sample, &full) {
         check(&changed, true, &what);
     }
     for field in places_in(&full, "", Value::is_number) {
-        let may_be_negative =
-            !in_data(&field).is_some_and(|place| sample.not_negative.contains(&place));
         let rows = [
             (json!(1250.5), false),
             (json!(1250.0), false),
             (json!(5_000_000_000_i64), true),
-            (json!(-1), may_be_negative),
+            (json!(-1), sample.may_be_negative(&field)),
         ];
         for (number, is_allowed) in rows {
             let changed = with_value(&full, &field, number.clone());
@@ -187,11 +246,14 @@ fn contract_faults(sample: &Sample) -> Vec<String> {
 
 /// The schema of asyncapi.yaml refuses a bad body before the struct sees it.
 /// Here the schemas accept every body, so only the struct is left to refuse.
-/// The test `name` runs itself again in a child process, because CONTRACTS_DIR belongs to a whole process.
+/// `name` is the test that makes this call. It runs itself again in a child process,
+/// because CONTRACTS_DIR belongs to a whole process.
 pub fn assert_structs_refuse_by_themselves(name: &str, samples: &[Sample]) {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let is_child = env::var_os("CONTRACTS_DIR").is_some_and(|value| value == folder.as_os_str());
+    let started = format!("the structs of {name} are checked");
     if is_child {
+        println!("{started}");
         let names = names_and_values(samples);
         let faults = samples
             .iter()
@@ -211,6 +273,10 @@ pub fn assert_structs_refuse_by_themselves(name: &str, samples: &[Sample]) {
     let output = String::from_utf8_lossy(&child.stdout);
     let problem = String::from_utf8_lossy(&child.stderr);
     assert!(
+        output.contains(&started),
+        "{name} is not the name of the test that makes this call:\n{output}"
+    );
+    assert!(
         output.contains("1 passed"),
         "with schemas that accept every body:\n{problem}"
     );
@@ -223,6 +289,7 @@ fn open_asyncapi() -> String {
         .as_object_mut()
         .expect("asyncapi.yaml has messages");
     for message in messages.values_mut() {
+        message["contract"] = message["payload"].take();
         message["payload"] = json!({ "type": "object" });
     }
     document.to_string()
@@ -346,18 +413,16 @@ fn events_to_write_back(sample: &Sample) -> Vec<(String, Value)> {
             events.push((format!("{list} is unsorted, with a text twice"), unsorted));
         }
     }
-    events.extend(with_other_texts(sample.event_type, &full));
+    events.extend(with_other_texts(sample, &full));
     events
 }
 
 /// The event with each text of its data replaced: by every value of its `enum`,
 /// or by any other text when the schema sets no rule for it.
-fn with_other_texts(event_type: &str, event: &Value) -> Vec<(String, Value)> {
-    let document = asyncapi();
-    let payload = &document["components"]["messages"][event_type]["payload"];
+fn with_other_texts(sample: &Sample, event: &Value) -> Vec<(String, Value)> {
     let mut events = Vec::new();
     for place in places_in(&event["data"], "/data", Value::is_string) {
-        let schema = schema_at(payload, &place);
+        let schema = sample.schema_at(&place);
         let has_rule = ["format", "pattern"]
             .iter()
             .any(|rule| schema.get(rule).is_some());
@@ -374,21 +439,7 @@ fn with_other_texts(event_type: &str, event: &Value) -> Vec<(String, Value)> {
     events
 }
 
-/// The schema of a place in an event. It is null when the contract does not know the place.
-fn schema_at<'a>(payload: &'a Value, place: &str) -> &'a Value {
-    place.split('/').skip(1).fold(payload, |schema, key| {
-        schema
-            .get("items")
-            .unwrap_or_else(|| &schema["properties"][key])
-    })
-}
-
 // Places in an event, as JSON pointers
-
-/// The place of a field inside of data: items/0/qty for /data/items/0/qty. The envelope has none.
-fn in_data(field: &str) -> Option<&str> {
-    field.strip_prefix("/data/")
-}
 
 /// Every place whose value is of a kind, also inside of lists. The value itself stands at `place`.
 fn places_in(value: &Value, place: &str, is_kind: fn(&Value) -> bool) -> Vec<String> {
