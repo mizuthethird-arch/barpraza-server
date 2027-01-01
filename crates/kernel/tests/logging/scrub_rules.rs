@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use axum::extract::Request;
 use axum::http::HeaderMap;
+use axum::response::IntoResponse;
+use kernel::error::AppError;
 use kernel::scrub::scrub;
 use serde_json::{Value, json};
 
@@ -124,6 +126,40 @@ fn the_password_of_a_url_is_hidden() {
         assert!(clean.contains("mysql://"), "{clean}");
         assert!(clean.contains("db:3306/bar"), "{clean}");
     }
+}
+
+// a password from a file often ends with a line break
+#[test]
+fn a_line_break_does_not_end_the_password_of_a_url() {
+    let expected = "connect mysql://app:[REDACTED]@db failed";
+    let mut faults = Vec::new();
+    for sign in ["\n", "\r", "\t", "\u{c}", "\r\n"] {
+        for password in [
+            format!("{sign}{SECRET}"),
+            format!("{SECRET}{sign}{SECRET}"),
+            format!("{SECRET}{sign}"),
+        ] {
+            let text = format!("connect mysql://app:{password}@db failed");
+            let results = [
+                ("scrub", json!(scrub(&text))),
+                ("message", log_message(&text)),
+                ("field", log_field(&text)),
+                ("cause", log_cause(&text)),
+            ];
+            for (place, clean) in results {
+                if clean != expected {
+                    faults.push(format!("{place}: {clean}"));
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+// the port is no password, and the `@` belongs to a later word
+#[test]
+fn a_space_ends_the_search_for_the_password_of_a_url() {
+    assert_scrubbed("http://bar.example:3000 failed,\nmail to ana@bar.example");
 }
 
 // the names that count only as a whole, each one alone
@@ -703,4 +739,12 @@ fn log_message(text: &str) -> Value {
 fn log_field(text: &str) -> Value {
     let output = log_of(|| tracing::info!(text, "test"));
     output.line("test")["text"].clone()
+}
+
+/// The text as the cause of an error that a route gives.
+fn log_cause(text: &str) -> Value {
+    let output = log_of(|| {
+        let _answer = AppError::internal(text.into()).into_response();
+    });
+    output.line("unhandled request error")["cause"].clone()
 }
