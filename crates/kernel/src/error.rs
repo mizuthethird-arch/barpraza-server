@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use contracts::ports::PortError;
 use serde_json::json;
 
 /// Every error code that the server sends.
@@ -30,6 +31,9 @@ pub enum ErrorCode {
     RateLimited,
     RefreshReuse,
     SessionExpired,
+    SplitOpen,
+    /// Too busy to begin, or a part that is needed does not answer.
+    Unavailable,
     ValidationError,
     WeakPassword,
     WeakPin,
@@ -58,6 +62,8 @@ pub const ERROR_CODES: &[ErrorCode] = &[
     ErrorCode::RateLimited,
     ErrorCode::RefreshReuse,
     ErrorCode::SessionExpired,
+    ErrorCode::SplitOpen,
+    ErrorCode::Unavailable,
     ErrorCode::ValidationError,
     ErrorCode::WeakPassword,
     ErrorCode::WeakPin,
@@ -94,6 +100,8 @@ impl ErrorCode {
             Self::RateLimited => ("rate_limited", Status::TOO_MANY_REQUESTS),
             Self::RefreshReuse => ("refresh_reuse", Status::UNAUTHORIZED),
             Self::SessionExpired => ("session_expired", Status::UNAUTHORIZED),
+            Self::SplitOpen => ("split_open", Status::CONFLICT),
+            Self::Unavailable => ("unavailable", Status::SERVICE_UNAVAILABLE),
             Self::ValidationError => ("validation_error", Status::BAD_REQUEST),
             Self::WeakPassword => ("weak_password", Status::UNPROCESSABLE_ENTITY),
             Self::WeakPin => ("weak_pin", Status::UNPROCESSABLE_ENTITY),
@@ -161,6 +169,21 @@ impl From<JsonRejection> for AppError {
             Self::new(ErrorCode::PayloadTooLarge, "Request body too large")
         } else {
             Self::new(ErrorCode::BadRequest, "Malformed request")
+        }
+    }
+}
+
+/// The answer of a port. The log gets the cause of an unknown result, the caller does not.
+/// The code decides and not the status: 502 `provider_error` is a certain no.
+impl From<AppError> for PortError {
+    fn from(error: AppError) -> Self {
+        match error.code {
+            ErrorCode::NotFound => Self::NotFound,
+            ErrorCode::Internal | ErrorCode::Unavailable => {
+                error.log();
+                Self::Unavailable
+            }
+            code => Self::Refused(code.as_str().to_string()),
         }
     }
 }

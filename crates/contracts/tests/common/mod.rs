@@ -1,14 +1,18 @@
-//! Helpers of the contract tests: the openapi documents as they are written, and the events.
+//! Helpers of the contract tests: the openapi documents as they are written, the events
+//! and the values of the ports.
 //! Each test file is a program of its own and uses only some of them.
 #![allow(dead_code)]
 
 mod events;
+mod ports;
 
 use contracts::openapi::{self, Document};
 use serde_json::{Value, json};
 
 #[allow(unused_imports)]
 pub use events::*;
+#[allow(unused_imports)]
+pub use ports::*;
 
 // The openapi documents
 

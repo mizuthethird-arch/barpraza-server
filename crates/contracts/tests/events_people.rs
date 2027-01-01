@@ -54,7 +54,7 @@ fn events() -> [Sample; 12] {
                 "staff_id": "staff-1",
                 "device_id": "device-1",
                 "method": "pin",
-                "surface": "console",
+                "surface": "panel",
             }),
             write_back: write_back::<StaffSignedIn>,
         },
@@ -82,7 +82,11 @@ fn events() -> [Sample; 12] {
         Sample {
             event_type: "permissions.changed",
             producer: "identity",
-            data: json!({ "role_id": "role-1", "permission_keys": "orders.view" }),
+            // One text with all keys of the role, joined with commas.
+            data: json!({
+                "role_id": "role-1",
+                "permission_keys": "orders.cancel,orders.view",
+            }),
             write_back: write_back::<PermissionsChanged>,
         },
         Sample {

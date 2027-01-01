@@ -4,7 +4,15 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+[dependencies]
+contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+uuid.workspace = true
+
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 toml.workspace = true
 
 [lints]

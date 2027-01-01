@@ -354,7 +354,8 @@ fn events_keep_the_body_out_of_the_error() {
     );
 }
 
-/// asyncapi.yaml of another folder declares an event that no struct belongs to.
+/// asyncapi.yaml of another folder declares an event that no struct belongs to, as after a new event
+/// in the document. In ours each event has one: see all_contracts.rs.
 /// The test runs itself again in a child process, because CONTRACTS_DIR belongs to a whole process.
 #[test]
 fn events_refuse_a_type_without_a_struct() {

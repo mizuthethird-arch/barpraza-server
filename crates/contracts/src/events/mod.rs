@@ -37,6 +37,7 @@ pub enum EventError {
     Document(String),
     #[error("there is no event {0}")]
     UnknownType(String),
+    /// asyncapi.yaml has the event, `check_struct` has no line for it yet: a new event in the document.
     #[error("the event {0} has no data struct yet")]
     NoStruct(String),
     #[error("{event_type} is refused: {reason}")]
