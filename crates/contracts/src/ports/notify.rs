@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::{FreeRow, PortFuture};
 
-/// `Refused(send_failed)` means: the provider said no. When it did not answer, or failed itself, the
-/// result is `Unavailable`.
+/// `Refused(send_failed)` means: the provider said no, or the message could not be built. When the
+/// provider did not answer, or failed itself, the result is `Unavailable`.
 pub trait NotifyPort: Send + Sync {
     /// The same key never sends twice and gives the same answer. It stays `Unavailable` as long as
     /// nobody knows if the message went out.
@@ -30,7 +30,8 @@ pub trait NotifyPort: Send + Sync {
 
     /// The order is the key: there is one request for an order, also with another `review_url`.
     /// `Refused(no_consent)` for a guest, without an address or without the marketing consent.
-    /// Else `Refused(send_failed)` or `Refused(validation_error)`.
+    /// Else `Refused(send_failed)`, also when the text of the message is not stored, or
+    /// `Refused(validation_error)`.
     fn send_review_request<'a>(
         &'a self,
         order_id: Uuid,

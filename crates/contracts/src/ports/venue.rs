@@ -64,7 +64,7 @@ pub struct VenueTable {
     pub is_active: bool,
 }
 
-/// What everybody may know: open or closed, and since when.
+/// What everybody may know: open or closed, when it closes, and when it opens next today.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicVenueStatus {

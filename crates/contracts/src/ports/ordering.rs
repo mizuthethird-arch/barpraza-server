@@ -9,8 +9,9 @@ pub trait OrderingPort: Send + Sync {
     fn total<'a>(&'a self, order_id: &'a str) -> PortFuture<'a, Option<OrderTotal>>;
 
     /// Ok also when the order is cancelled already, so twice does no harm. `NotFound` for an unknown
-    /// order, `Refused(invalid_transition)` for one that is collected or paid, or
-    /// `Refused(validation_error)`. `reason` has 1 to 200 characters.
+    /// order, `Refused(invalid_transition)` for a status that does not allow it, such as `collected`
+    /// or `paid`, or `Refused(validation_error)`. An order that was paid in advance can be cancelled:
+    /// its status is not `paid`. `reason` has 1 to 200 characters.
     fn cancel<'a>(
         &'a self,
         order_id: &'a str,
