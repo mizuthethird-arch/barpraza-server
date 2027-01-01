@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::planted::{Checked, Planted, long_text, repo_crates, rows};
+use crate::planted::{Checked, Planted, Run, long_text, repo_crates, rows};
 
 const SCRIPT: &str = "ci-coverage.sh";
 const HEADER: &str = "| Crate | Lines | Limit | Result |";
@@ -41,6 +41,12 @@ fn table(lines: &str) -> String {
 
 /// What llvm-cov prints for a crate without a line to measure, such as one with only traits.
 const NOTHING_TO_MEASURE: &str = "TOTAL 0 0 - 0 0 - 0 0 - 0 0 -\n";
+
+/// The last line of make when a crate is under its limit: cargo llvm-cov ends with 1 then.
+const UNDER_THE_LIMIT: &str = "make: *** [Makefile:46: coverage] Error 1\n";
+
+/// What cargo writes behind a failing test.
+const TEST_FAILED: &str = "error: test failed, to rerun pass `-p kernel --lib`\n";
 
 /// A workspace whose crates have code and are covered well.
 fn workspace(name: &str, crates: &[&str]) -> Checked<Planted> {
@@ -229,6 +235,31 @@ fn run_that_measures_nothing_is_red() -> Checked {
     Ok(())
 }
 
+/// `under target` is a measured crate too, so a run without any `ok` is green.
+#[test]
+fn run_with_every_crate_under_the_target_is_green() -> Checked {
+    let planted = workspace("coverage-all-under-target", &["app", "crates/kernel"])?;
+    planted.answer("app", &table("75.00"), 0)?;
+    planted.answer("kernel", &table("79.99"), 0)?;
+    let run = planted.run_script(SCRIPT, &[])?;
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert_row(&run.summary, ["app", "75.00", "75", "under target"]);
+    assert_row(&run.summary, ["kernel", "79.99", "75", "under target"]);
+    Ok(())
+}
+
+/// A green test wrote an empty row, and the last row is the one of llvm-cov.
+#[test]
+fn real_table_behind_an_empty_row_counts() -> Checked {
+    let planted = workspace("coverage-real-behind", &["app"])?;
+    let output = format!("{NOTHING_TO_MEASURE}{}", table("98.76"));
+    planted.answer("app", &output, 0)?;
+    let run = planted.run_script(SCRIPT, &[])?;
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert_row(&run.summary, ["app", "98.76", "75", "ok"]);
+    Ok(())
+}
+
 /// A crate is only `ok` with a table and without an error, and the others are measured all
 /// the same.
 #[test]
@@ -238,6 +269,7 @@ fn crate_without_a_table_or_with_an_error_is_red() -> Checked {
     for (what, output, code) in [
         ("does not build", "error: could not compile\n", 2),
         ("has no table", "Nothing to show.\n", 0),
+        ("has no percent", "TOTAL 0 0 - 0 0 - 7 7 - 0 0 -\n", 0),
         ("has a failing test", &table, 2),
         ("ends with another number", &table, 1),
         ("is killed", &table, 137),
@@ -259,10 +291,9 @@ fn add_trait_crate(planted: &Planted, folder: &str) -> Checked {
         "pub trait Clock {\n    fn now(&self);\n}\n",
     )?;
     let name = folder.rsplit('/').next().unwrap_or(folder);
-    planted.answer(name, NOTHING_TO_MEASURE, 2)
+    planted.answer(name, &format!("{NOTHING_TO_MEASURE}{UNDER_THE_LIMIT}"), 2)
 }
 
-/// The number of make does not matter then.
 #[test]
 fn crate_without_a_line_to_measure_has_no_code_yet() -> Checked {
     let planted = workspace("coverage-traits", &["app"])?;
@@ -271,21 +302,61 @@ fn crate_without_a_line_to_measure_has_no_code_yet() -> Checked {
     // Only the lines count, not the regions and the functions.
     let only_lines = "TOTAL 3 0 100.00% 1 0 100.00% 0 0 - 0 0 -\n";
     let long = format!("{}{NOTHING_TO_MEASURE}{}", long_text(), long_text());
-    // Only at the start of a line these words mean that a test failed.
-    let words =
-        format!("the words test result: FAILED and error: test failed\n{NOTHING_TO_MEASURE}");
-    for output in [NOTHING_TO_MEASURE, only_lines, &long, &words] {
-        for code in [0, 1, 2, 101] {
-            planted.answer("kernel", output, code)?;
+    // cargo writes another sentence behind a failing test.
+    let words = format!("the words error: test failed\n{NOTHING_TO_MEASURE}");
+    let no_test = format!("test result: ok. 0 passed\n{NOTHING_TO_MEASURE}");
+    // The first row comes from a test, and the last one from llvm-cov.
+    let two_rows = format!("{NOTHING_TO_MEASURE}test result: ok. 1 passed\n{NOTHING_TO_MEASURE}");
+    // The last line of make counts, also when a test printed another one.
+    let two_errors = format!("make: *** [Makefile:46: coverage] Error 101\n{NOTHING_TO_MEASURE}");
+    for output in [
+        NOTHING_TO_MEASURE,
+        only_lines,
+        &long,
+        &words,
+        &no_test,
+        &two_rows,
+        &two_errors,
+    ] {
+        // Inside of another make it has a number, and a line stands behind the error.
+        let inner = UNDER_THE_LIMIT.replace("make:", "make[1]:");
+        let inner = format!("{inner}make[1]: Leaving directory '/work'\n");
+        // A program left its last line unfinished.
+        let unfinished = format!("x{UNDER_THE_LIMIT}");
+        for error in [UNDER_THE_LIMIT, &inner, &unfinished] {
+            planted.answer("kernel", &format!("{output}{error}"), 2)?;
             let run = planted.run_script(SCRIPT, &[])?;
             let printed = planted.run_script_with(SCRIPT, &[], false)?;
             for (run, table) in [(&run, &run.summary), (&printed, &printed.text)] {
-                assert_eq!(run.code, Some(0), "make ends with {code}: {}", run.text);
+                assert_eq!(run.code, Some(0), "{}", run.text);
                 assert_row(table, ["app", "98.76", "75", "ok"]);
                 assert_row(table, ["kernel", "-", "75", "no code yet"]);
                 assert_row(table, ["identity", "-", "95", "no code yet"]);
             }
         }
+    }
+    Ok(())
+}
+
+/// Prints the line of its error in English only when the script asks for it.
+const MAKE_WITH_LANGUAGES: &str = r#"#!/bin/sh
+case "$*:$LC_ALL" in
+*m=app:*) cat "$ANSWERS/app.txt"; exit 0 ;;
+*:C) cat "$ANSWERS/kernel.txt" ;;
+*) sed 's/Error/Fehler/' "$ANSWERS/kernel.txt" ;;
+esac
+exit 2
+"#;
+
+#[test]
+fn make_answers_in_english_on_every_machine() -> Checked {
+    let planted = workspace("coverage-language", &["app"])?;
+    add_trait_crate(&planted, "crates/kernel")?;
+    planted.stand_in("make", MAKE_WITH_LANGUAGES)?;
+    for variables in [&[][..], &[("LC_ALL", "de_DE.UTF-8")]] {
+        let run = planted.run_script(SCRIPT, variables)?;
+        assert_eq!(run.code, Some(0), "{variables:?}: {}", run.text);
+        assert_row(&run.summary, ["kernel", "-", "75", "no code yet"]);
     }
     Ok(())
 }
@@ -306,8 +377,23 @@ fn crate_without_a_line_to_measure_hides_no_red_one() -> Checked {
     Ok(())
 }
 
+/// This crate is FAIL with this output of make, and app is measured all the same.
+#[track_caller]
+fn assert_fails(planted: &Planted, name: &str, output: &str, code: i32) -> Checked<Run> {
+    planted.answer(name, output, code)?;
+    let output: String = output.chars().take(200).collect();
+    let run = planted.assert_red(&format!("{output:?} with {code}"), SCRIPT, &[])?;
+    let mut rows = rows(HEADER, &run.summary);
+    rows.retain(|row| row[0] == name);
+    assert_eq!(rows.len(), 1, "{output:?}: {}", run.summary);
+    assert_eq!(rows[0][3], "FAIL", "{output:?}: {}", run.summary);
+    assert_row(&run.summary, ["app", "98.76", "75", "ok"]);
+    Ok(run)
+}
+
 /// Only 0 lines and `-` in the last row TOTAL mean that there is nothing to measure, and only
-/// when no test failed: a failing test can print such a row itself.
+/// when no test failed: a failing test can print such a row itself. The line of make is the
+/// good one each time, so only the table or the failed test makes the crate red.
 #[test]
 fn table_that_only_looks_empty_is_red() -> Checked {
     let planted = workspace("coverage-looks-empty", &["app", "crates/kernel"])?;
@@ -323,18 +409,72 @@ fn table_that_only_looks_empty_is_red() -> Checked {
         "TOTAL 0 0 - 0 0 - 7 7 0.00% 0 0 -\n",
         "TOTAL 0 0 - 0 0 - 10 0 100.00% 0 0 -\n",
         &format!("{NOTHING_TO_MEASURE}{failed}"),
-        &format!("{NOTHING_TO_MEASURE}error: test failed\n"),
-        &format!("{failed}{NOTHING_TO_MEASURE}{}", long_text()),
+        &format!("{NOTHING_TO_MEASURE}{TEST_FAILED}"),
+        &format!("{failed}{TEST_FAILED}{NOTHING_TO_MEASURE}{}", long_text()),
         &real_row_behind,
     ] {
-        planted.answer("kernel", output, 2)?;
-        let output: String = output.chars().take(100).collect();
-        let run = planted.assert_red(&format!("the output {output:?}"), SCRIPT, &[])?;
-        let mut rows = rows(HEADER, &run.summary);
-        rows.retain(|row| row[0] == "kernel");
-        assert_eq!(rows.len(), 1, "{output:?}: {}", run.summary);
-        assert_eq!(rows[0][3], "FAIL", "{output:?}: {}", run.summary);
-        assert_row(&run.summary, ["app", "98.76", "75", "ok"]);
+        let output = format!("{output}{UNDER_THE_LIMIT}");
+        assert_fails(&planted, "kernel", &output, 2)?;
+    }
+    Ok(())
+}
+
+/// A test can print the empty row itself. So the row counts only when make ends with 2 and says
+/// that the crate is under its limit, when no test failed, and when it stands behind all tests.
+/// Each answer breaks one of these four.
+#[test]
+fn empty_table_of_a_run_that_failed_is_red() -> Checked {
+    let planted = workspace("coverage-failed-empty", &["app", "crates/kernel"])?;
+    let row = NOTHING_TO_MEASURE;
+    let make = "make: *** [Makefile:46: coverage]";
+    let failed = "test result: FAILED. 0 passed; 1 failed\n";
+    let passed = "test result: ok. 1 passed\n";
+    let good = format!("{row}{UNDER_THE_LIMIT}");
+    for (output, code) in [
+        // 1. Every command that fails ends make with 2, so make itself was killed or is wrong.
+        (good.clone(), 0),
+        (good.clone(), 1),
+        (good.clone(), 101),
+        (good, 137),
+        // 2. The last line of make has another error, or there is none.
+        (format!("{row}{make} Error 101\n"), 2),
+        (format!("{row}{make} Error 137\n"), 2),
+        (format!("{row}{make} Error 2\n"), 2),
+        (format!("{row}{make} Killed\n"), 2),
+        (format!("{row}{make} Terminated\n"), 2),
+        (format!("{row}make: *** [Makefile:30: db] Error 1\n"), 2),
+        (format!("{UNDER_THE_LIMIT}{row}{make} Error 101\n"), 2),
+        (format!("{UNDER_THE_LIMIT}{row}x{make} Error 101\n"), 2),
+        // The only answer that breaks two: no line of make, and make ends with 0.
+        (row.to_string(), 0),
+        (row.to_string(), 2),
+        // 3. A test failed, and its program ended with 1. It left its last line unfinished.
+        (format!("x{TEST_FAILED}{row}{UNDER_THE_LIMIT}"), 2),
+        // The same without the sentence of cargo.
+        (format!("{failed}{row}{UNDER_THE_LIMIT}"), 2),
+        (format!("x{failed}{row}{UNDER_THE_LIMIT}"), 2),
+        // 4. A green test wrote the row, and llvm-cov ended without a table.
+        (format!("{row}{passed}{UNDER_THE_LIMIT}"), 2),
+        (format!("{row}x{passed}{UNDER_THE_LIMIT}"), 2),
+        (format!("{passed}{row}{passed}{UNDER_THE_LIMIT}"), 2),
+        (
+            format!("{row}test result: ok. 0 passed\n{UNDER_THE_LIMIT}"),
+            2,
+        ),
+    ] {
+        assert_fails(&planted, "kernel", &output, code)?;
+    }
+    Ok(())
+}
+
+/// Half a good answer is FAIL, also when the crate before it had the other half.
+#[test]
+fn nothing_is_kept_from_the_crate_before() -> Checked {
+    let planted = workspace("coverage-crate-before", &["app", "modules/venue"])?;
+    add_trait_crate(&planted, "crates/kernel")?;
+    for half in [NOTHING_TO_MEASURE, UNDER_THE_LIMIT] {
+        let run = assert_fails(&planted, "venue", half, 2)?;
+        assert_row(&run.summary, ["kernel", "-", "75", "no code yet"]);
     }
     Ok(())
 }

@@ -12,8 +12,17 @@ has_code() { # <folder of a crate>
     [ -d "$1/src" ] && grep -RqF 'fn ' "$1/src"
 }
 
-a_test_failed() { # <output of make>
-    grep -qE '^(test result: FAILED|error: test failed)' <<< "$1"
+# A crate with only traits has no line to measure: llvm-cov writes an empty row TOTAL and
+# ends with 1, and then make ends with 2. A test can print each of these lines itself, so
+# the row has to stand behind the last result of a test, and only the last line of make counts.
+has_nothing_to_measure() { # <exit code of make> <output of make>
+    [ "$1" -eq 2 ] && awk '
+        $1 == "TOTAL" { total = $8 " " $10 }
+        /test result:/ { total = "" }
+        /\*\*\* \[/ { last_error = $0 }
+        /error: test failed, to rerun pass|test result: FAILED/ { failed = 1 }
+        END { exit (failed || total != "0 -" || last_error !~ /coverage\] Error 1$/) }
+    ' <<< "$2"
 }
 
 for folder in app crates/* modules/*; do
@@ -30,16 +39,15 @@ for folder in app crates/* modules/*; do
 
     if has_code "$folder"; then
         code=0
-        output=$(make -f Makefile coverage "m=$name" 2>&1) || code=$?
+        # With LC_ALL=C the error line of make is English on every machine.
+        output=$(LC_ALL=C make -f Makefile coverage "m=$name" 2>&1) || code=$?
         printf '%s\n' "$output"
         # The row TOTAL holds regions, functions and lines, each as: all, missed, percent.
         # This takes the number of all lines and the percent from the last one.
         total=$(awk '$1 == "TOTAL" { total = $8 " " $10 } END { print total }' <<< "$output")
         lines=${total#* }
         lines=${lines%\%}
-        # A crate with only traits has no line to measure, and llvm-cov ends with an error.
-        # A failing test can print such a row itself.
-        if [ "$total" = '0 -' ] && ! a_test_failed "$output"; then
+        if has_nothing_to_measure "$code" "$output"; then
             result='no code yet'
         elif [ "$code" -ne 0 ] || [[ ! $lines =~ ^[0-9]+\.[0-9]+$ ]] || [ "${lines%.*}" -lt "$limit" ]; then
             result=FAIL

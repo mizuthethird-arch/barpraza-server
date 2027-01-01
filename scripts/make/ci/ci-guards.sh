@@ -26,10 +26,10 @@ if ! grep -q '^parent ' <<< "$header"; then
     exit 0
 fi
 
-# One name in each line, also when it holds a line end, and without the signs that would
-# hide a part of the summary.
+# One name in each line, also when it holds a line end. The signs that would hide a part of
+# the summary become `?`, so a name made only of them is still listed.
 one_in_each_line() {
-    tr '\001-\037\177' ' ' | tr '\0' '\n' | tr -d '`<|'
+    tr '\001-\037\177' ' ' | tr '\0' '\n' | tr '`<|' '???'
 }
 
 guards=$(git diff --name-only --no-renames -z 'HEAD^1' HEAD -- "${guard_files[@]}" | one_in_each_line)
