@@ -27,8 +27,14 @@ pub struct StockReserved {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RecipeUpdated {}
+pub struct RecipeUpdated {
+    pub product_id: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StockLow {}
+pub struct StockLow {
+    pub stock_item_id: String,
+    pub on_hand: String,
+    pub min_level: String,
+}
