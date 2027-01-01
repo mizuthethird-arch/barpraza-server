@@ -134,16 +134,10 @@ impl AppError {
             Some(cause) => cause_chain(cause.as_ref()),
             None => self.message.clone(),
         };
-        // The rules that hide a secret end at a real line break, and a password from a file often
-        // has one. So these signs are written out, as a debug text does it: a form feed is `\u{c}`,
-        // because the rules would read the `f` of `\f` as the first letter of the next name.
-        let cause = cause
-            .replace('\n', "\\n")
-            .replace('\r', "\\r")
-            .replace('\t', "\\t")
-            .replace('\u{c}', "\\u{c}");
-        // A plain field: the JSON line escapes line breaks, so one error stays on one line.
-        tracing::error!(cause, "unhandled request error");
+        // `?` writes the cause as quoted text with its line breaks escaped: one error stays on one
+        // line, a password with a line break is hidden whole, and a cause that is JSON is not read
+        // as JSON.
+        tracing::error!(?cause, "unhandled request error");
     }
 }
 
