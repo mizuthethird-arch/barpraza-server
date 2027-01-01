@@ -45,7 +45,7 @@ fn events() -> [Sample; 4] {
         Sample {
             event_type: "venue.hours_changed",
             producer: "venue",
-            data: json!({ "venue_id": "venue-1", "weekday": 5, "applies_to": "bar" }),
+            data: json!({ "venue_id": "venue-1", "weekday": 5, "applies_to": "venue" }),
             write_back: write_back::<VenueHoursChanged>,
         },
         Sample {

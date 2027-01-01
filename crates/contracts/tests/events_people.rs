@@ -75,7 +75,7 @@ fn events() -> [Sample; 12] {
                 "user_id": "user-1",
                 "venue_id": "venue-1",
                 "email": "ana@example.com",
-                "consents": "privacy",
+                "consents": "[\"privacy\"]",
             }),
             write_back: write_back::<CustomerRegistered>,
         },
