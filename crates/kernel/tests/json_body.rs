@@ -115,10 +115,16 @@ fn json_is_read_whatever_the_form_of_its_content_type() {
             "application/json;charset=UTF-8",
             "Application/JSON",
             "APPLICATION/JSON ; charset=utf-8",
+            "application/json; charset=\"utf-8\"",
         ] {
             let request = body_of("/open", content_type, r#"{"name":"Anna"}"#);
             let answer = send(&app(), request).await;
             assert_eq!(answer.json(), json!({ "name": "Anna" }), "{content_type}");
+        }
+        for charset in ["iso-8859-1", "utf-16", "UTF-16LE", "windows-1252"] {
+            let content_type = format!("application/json; charset={charset}");
+            let request = body_of("/open", &content_type, r#"{"name":"Anna"}"#);
+            assert_malformed(&send(&app(), request).await, charset);
         }
     });
 }
@@ -141,12 +147,16 @@ fn a_bare_value_is_refused_and_a_list_is_not() {
 }
 
 #[test]
-fn an_empty_json_body_is_an_empty_object() {
+fn an_empty_json_body_is_an_empty_object_only_with_its_length() {
     run("silent", async {
         let mut request = json_to("/echo", "");
         request.headers_mut().insert("content-length", 0.into());
         let answer = send(&app(), request).await;
         assert_eq!(answer.json(), json!({ "raw": "", "parsed": {} }));
+
+        // Without the header there is no body.
+        let answer = send(&app(), json_to("/echo", "")).await;
+        assert_eq!(answer.json(), json!({ "raw": "", "parsed": null }));
     });
 }
 
@@ -159,6 +169,14 @@ fn a_compressed_body_is_refused() {
             let value = encoding.parse().expect("the header is valid");
             request.headers_mut().insert("content-encoding", value);
             assert_malformed(&send(&app(), request).await, encoding);
+        }
+        // `identity` means that it is not compressed.
+        for encoding in ["identity", "Identity"] {
+            let mut request = json_to("/echo", r#"{"a":1}"#);
+            let value = encoding.parse().expect("the header is valid");
+            request.headers_mut().insert("content-encoding", value);
+            let answer = send(&app(), request).await;
+            assert_eq!(answer.json()["parsed"], json!({ "a": 1 }), "{encoding}");
         }
     });
 }
