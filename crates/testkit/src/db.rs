@@ -41,8 +41,8 @@ const MYSQL_LOCK_WAIT_TIMEOUT: u16 = 1205;
 const CLEAN_UP_KEYS: [(&str, &str); 2] =
     [("inbox", "received_at"), ("idempotency_keys", "expires_at")];
 
-/// A database with the tables and the rows of its migrations. Until this is dropped, no other test
-/// of the same file gets one from `file_database`.
+/// A database with the tables and the rows of its migrations. Until this is dropped, nobody else in
+/// this process gets the database of this name.
 pub struct TestDb {
     pub name: String,
     pub pool: DbPool,
