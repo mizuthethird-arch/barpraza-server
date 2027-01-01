@@ -1,7 +1,8 @@
 use contracts::ports::PortFuture;
 use contracts::ports::booking::{BookingPort, CustomerData, QrTable};
+use serde_json::json;
 
-use super::{FakeCalls, not_built};
+use super::FakeCalls;
 
 #[derive(Debug, Default)]
 pub struct FakeBooking {
@@ -9,11 +10,13 @@ pub struct FakeBooking {
 }
 
 impl BookingPort for FakeBooking {
-    fn resolve_qr<'a>(&'a self, _token: &'a str) -> PortFuture<'a, QrTable> {
-        not_built()
+    fn resolve_qr<'a>(&'a self, token: &'a str) -> PortFuture<'a, QrTable> {
+        let arguments = json!({ "token": token });
+        self.calls.answer("resolve_qr", arguments)
     }
 
-    fn customer_data<'a>(&'a self, _customer_id: &'a str) -> PortFuture<'a, CustomerData> {
-        not_built()
+    fn customer_data<'a>(&'a self, customer_id: &'a str) -> PortFuture<'a, CustomerData> {
+        let arguments = json!({ "customer_id": customer_id });
+        self.calls.answer("customer_data", arguments)
     }
 }

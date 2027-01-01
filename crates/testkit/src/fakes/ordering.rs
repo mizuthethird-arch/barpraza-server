@@ -3,8 +3,9 @@ use contracts::ports::ordering::{
     OrderPage, OrderTotal, OrderingPort,
 };
 use contracts::ports::{PortFuture, StaffActor};
+use serde_json::json;
 
-use super::{FakeCalls, not_built};
+use super::FakeCalls;
 
 #[derive(Debug, Default)]
 pub struct FakeOrdering {
@@ -12,55 +13,68 @@ pub struct FakeOrdering {
 }
 
 impl OrderingPort for FakeOrdering {
-    fn total<'a>(&'a self, _order_id: &'a str) -> PortFuture<'a, Option<OrderTotal>> {
-        not_built()
+    fn total<'a>(&'a self, order_id: &'a str) -> PortFuture<'a, Option<OrderTotal>> {
+        let arguments = json!({ "order_id": order_id });
+        self.calls.answer("total", arguments)
     }
 
     fn cancel<'a>(
         &'a self,
-        _order_id: &'a str,
-        _venue_id: &'a str,
-        _actor: StaffActor,
-        _reason: &'a str,
+        order_id: &'a str,
+        venue_id: &'a str,
+        actor: StaffActor,
+        reason: &'a str,
     ) -> PortFuture<'a, ()> {
-        not_built()
+        let arguments = json!({
+            "order_id": order_id,
+            "venue_id": venue_id,
+            "actor": actor,
+            "reason": reason,
+        });
+        self.calls.answer("cancel", arguments)
     }
 
     fn set_status<'a>(
         &'a self,
-        _order_id: &'a str,
-        _venue_id: &'a str,
-        _actor: StaffActor,
-        _to: NextStatus,
+        order_id: &'a str,
+        venue_id: &'a str,
+        actor: StaffActor,
+        to: NextStatus,
     ) -> PortFuture<'a, MoveAnswer> {
-        not_built()
+        let arguments = json!({
+            "order_id": order_id,
+            "venue_id": venue_id,
+            "actor": actor,
+            "to": to,
+        });
+        self.calls.answer("set_status", arguments)
     }
 
     fn place_channel_order<'a>(
         &'a self,
-        _key: &'a str,
-        _order: ChannelOrder,
+        key: &'a str,
+        order: ChannelOrder,
     ) -> PortFuture<'a, ChannelOrderPlaced> {
-        not_built()
+        let arguments = json!({ "key": key, "order": order });
+        self.calls.answer("place_channel_order", arguments)
     }
 
-    fn export_page<'a>(
-        &'a self,
-        _cursor: Option<&'a str>,
-        _limit: u32,
-    ) -> PortFuture<'a, OrderPage> {
-        not_built()
+    fn export_page<'a>(&'a self, cursor: Option<&'a str>, limit: u32) -> PortFuture<'a, OrderPage> {
+        let arguments = json!({ "cursor": cursor, "limit": limit });
+        self.calls.answer("export_page", arguments)
     }
 
     fn history<'a>(
         &'a self,
-        _after: Option<&'a str>,
-        _limit: u32,
+        after: Option<&'a str>,
+        limit: u32,
     ) -> PortFuture<'a, OrderHistoryPage> {
-        not_built()
+        let arguments = json!({ "after": after, "limit": limit });
+        self.calls.answer("history", arguments)
     }
 
-    fn customer_orders<'a>(&'a self, _customer_id: &'a str) -> PortFuture<'a, Vec<CustomerOrder>> {
-        not_built()
+    fn customer_orders<'a>(&'a self, customer_id: &'a str) -> PortFuture<'a, Vec<CustomerOrder>> {
+        let arguments = json!({ "customer_id": customer_id });
+        self.calls.answer("customer_orders", arguments)
     }
 }

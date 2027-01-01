@@ -1,7 +1,8 @@
 use contracts::ports::PortFuture;
 use contracts::ports::procurement::{CostRefresh, ProcurementPort};
+use serde_json::json;
 
-use super::{FakeCalls, not_built};
+use super::FakeCalls;
 
 #[derive(Debug, Default)]
 pub struct FakeProcurement {
@@ -10,6 +11,6 @@ pub struct FakeProcurement {
 
 impl ProcurementPort for FakeProcurement {
     fn cost_refresh(&self) -> PortFuture<'_, CostRefresh> {
-        not_built()
+        self.calls.answer("cost_refresh", json!({}))
     }
 }

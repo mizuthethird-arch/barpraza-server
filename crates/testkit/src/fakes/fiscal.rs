@@ -1,7 +1,8 @@
 use contracts::ports::PortFuture;
 use contracts::ports::fiscal::{ChainCheck, FiscalPort};
+use serde_json::json;
 
-use super::{FakeCalls, not_built};
+use super::FakeCalls;
 
 #[derive(Debug, Default)]
 pub struct FakeFiscal {
@@ -10,6 +11,6 @@ pub struct FakeFiscal {
 
 impl FiscalPort for FakeFiscal {
     fn verify_chain(&self) -> PortFuture<'_, ChainCheck> {
-        not_built()
+        self.calls.answer("verify_chain", json!({}))
     }
 }

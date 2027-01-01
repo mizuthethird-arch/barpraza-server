@@ -1,7 +1,8 @@
 use contracts::ports::PortFuture;
 use contracts::ports::channels::{ChannelsPort, CustomerData};
+use serde_json::json;
 
-use super::{FakeCalls, not_built};
+use super::FakeCalls;
 
 #[derive(Debug, Default)]
 pub struct FakeChannels {
@@ -9,7 +10,8 @@ pub struct FakeChannels {
 }
 
 impl ChannelsPort for FakeChannels {
-    fn customer_data<'a>(&'a self, _customer_id: &'a str) -> PortFuture<'a, CustomerData> {
-        not_built()
+    fn customer_data<'a>(&'a self, customer_id: &'a str) -> PortFuture<'a, CustomerData> {
+        let arguments = json!({ "customer_id": customer_id });
+        self.calls.answer("customer_data", arguments)
     }
 }

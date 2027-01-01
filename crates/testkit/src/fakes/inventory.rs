@@ -1,7 +1,8 @@
 use contracts::ports::PortFuture;
 use contracts::ports::inventory::{InventoryPort, RecipeLine, StockItemView};
+use serde_json::json;
 
-use super::{FakeCalls, not_built};
+use super::FakeCalls;
 
 #[derive(Debug, Default)]
 pub struct FakeInventory {
@@ -10,10 +11,10 @@ pub struct FakeInventory {
 
 impl InventoryPort for FakeInventory {
     fn recipes(&self) -> PortFuture<'_, Vec<RecipeLine>> {
-        not_built()
+        self.calls.answer("recipes", json!({}))
     }
 
     fn stock_items(&self) -> PortFuture<'_, Vec<StockItemView>> {
-        not_built()
+        self.calls.answer("stock_items", json!({}))
     }
 }

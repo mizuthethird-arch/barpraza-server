@@ -3,8 +3,9 @@ use contracts::ports::payments::{
     SaleMethod,
 };
 use contracts::ports::{PortFuture, StaffActor};
+use serde_json::json;
 
-use super::{FakeCalls, not_built};
+use super::FakeCalls;
 
 #[derive(Debug, Default)]
 pub struct FakePayments {
@@ -14,58 +15,85 @@ pub struct FakePayments {
 impl PaymentsPort for FakePayments {
     fn comp_approved<'a>(
         &'a self,
-        _key: &'a str,
-        _order_id: &'a str,
-        _venue_id: &'a str,
-        _actor: StaffActor,
-        _comp: CompInput,
+        key: &'a str,
+        order_id: &'a str,
+        venue_id: &'a str,
+        actor: StaffActor,
+        comp: CompInput,
     ) -> PortFuture<'a, Comp> {
-        not_built()
+        let arguments = json!({
+            "key": key,
+            "order_id": order_id,
+            "venue_id": venue_id,
+            "actor": actor,
+            "comp": comp,
+        });
+        self.calls.answer("comp_approved", arguments)
     }
 
     fn customer_data<'a>(
         &'a self,
-        _customer_id: &'a str,
-        _order_ids: &'a [String],
+        customer_id: &'a str,
+        order_ids: &'a [String],
     ) -> PortFuture<'a, CustomerData> {
-        not_built()
+        let arguments = json!({ "customer_id": customer_id, "order_ids": order_ids });
+        self.calls.answer("customer_data", arguments)
     }
 
     fn history<'a>(
         &'a self,
-        _after: Option<&'a str>,
-        _limit: u32,
+        after: Option<&'a str>,
+        limit: u32,
     ) -> PortFuture<'a, PaymentHistoryPage> {
-        not_built()
+        let arguments = json!({ "after": after, "limit": limit });
+        self.calls.answer("history", arguments)
     }
 
     fn open_gift_session<'a>(
         &'a self,
-        _card_id: &'a str,
-        _venue_id: &'a str,
-        _amount_cents: i64,
+        card_id: &'a str,
+        venue_id: &'a str,
+        amount_cents: i64,
     ) -> PortFuture<'a, GiftCardSession> {
-        not_built()
+        let arguments = json!({
+            "card_id": card_id,
+            "venue_id": venue_id,
+            "amount_cents": amount_cents,
+        });
+        self.calls.answer("open_gift_session", arguments)
     }
 
     fn sell_gift_card<'a>(
         &'a self,
-        _card_id: &'a str,
-        _venue_id: &'a str,
-        _actor: StaffActor,
-        _method: SaleMethod,
-        _amount_cents: i64,
+        card_id: &'a str,
+        venue_id: &'a str,
+        actor: StaffActor,
+        method: SaleMethod,
+        amount_cents: i64,
     ) -> PortFuture<'a, ()> {
-        not_built()
+        let arguments = json!({
+            "card_id": card_id,
+            "venue_id": venue_id,
+            "actor": actor,
+            "method": method,
+            "amount_cents": amount_cents,
+        });
+        self.calls.answer("sell_gift_card", arguments)
     }
 
     fn pay_with_gift<'a>(
         &'a self,
-        _order_id: &'a str,
-        _venue_id: &'a str,
-        _payment_id: &'a str,
-        _max_cents: i64,
+        order_id: &'a str,
+        venue_id: &'a str,
+        payment_id: &'a str,
+        max_cents: i64,
     ) -> PortFuture<'a, GiftPayment> {
-        not_built()
+        let arguments = json!({
+            "order_id": order_id,
+            "venue_id": venue_id,
+            "payment_id": payment_id,
+            "max_cents": max_cents,
+        });
+        self.calls.answer("pay_with_gift", arguments)
     }
 }

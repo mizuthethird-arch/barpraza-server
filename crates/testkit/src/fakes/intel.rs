@@ -1,7 +1,8 @@
 use contracts::ports::PortFuture;
 use contracts::ports::intel::{ForecastRun, IntelPort, WeatherRun};
+use serde_json::json;
 
-use super::{FakeCalls, not_built};
+use super::FakeCalls;
 
 #[derive(Debug, Default)]
 pub struct FakeIntel {
@@ -10,10 +11,10 @@ pub struct FakeIntel {
 
 impl IntelPort for FakeIntel {
     fn weather_sync(&self) -> PortFuture<'_, WeatherRun> {
-        not_built()
+        self.calls.answer("weather_sync", json!({}))
     }
 
     fn forecast_tomorrow(&self) -> PortFuture<'_, ForecastRun> {
-        not_built()
+        self.calls.answer("forecast_tomorrow", json!({}))
     }
 }
