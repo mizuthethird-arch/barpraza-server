@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
-use axum::http::{Extensions, HeaderValue};
-use axum::routing::{get, post};
+use axum::http::{Extensions, HeaderValue, StatusCode};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use common::database;
 use http_tools::{Answer, ask, bare, error, run, send, serve};
@@ -300,6 +300,13 @@ fn a_known_path_with_another_method_is_404_everywhere() {
         }
         // The header would show that the path exists.
         assert!(with_allow.is_empty(), "404 with Allow: {with_allow:#?}");
+        // A route that answers for itself says what it wants.
+        for (method, status) in [("PUT", 405), ("OPTIONS", 204)] {
+            let answer = send(&app, bare(method, "/own")).await;
+            assert_eq!(answer.status, status, "{method}");
+            let allow = answer.headers.get("allow");
+            assert_eq!(allow, Some(&HeaderValue::from_static("GET")), "{method}");
+        }
         assert_eq!(send(&app, bare("GET", "/v2/inner/thing")).await.status, 200);
     });
 }
@@ -483,7 +490,11 @@ fn failing_ping() -> Result<(), &'static str> {
 
 fn app(options: ServiceOptions) -> Router {
     let inner = Router::new().route("/thing", get(|| async { "inner" }));
+    let allow = [("allow", "GET")];
+    let own = put(async move || (StatusCode::METHOD_NOT_ALLOWED, allow))
+        .options(async move || (StatusCode::NO_CONTENT, allow));
     let routes = Router::new()
+        .route("/own", own)
         .route("/boom", get(boom))
         .route("/crash", get(crash))
         .route("/ip", get(ip))

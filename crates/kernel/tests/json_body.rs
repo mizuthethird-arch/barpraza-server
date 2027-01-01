@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::Extensions;
 use axum::middleware::{Next, from_fn};
@@ -262,13 +262,19 @@ fn the_body_is_checked_before_the_route_is_known() {
 
 // a photo or a file goes to its route, which has a limit of its own
 #[test]
-fn a_body_of_another_type_reaches_the_route_untouched() {
+fn a_route_that_reads_the_body_itself_gets_its_exact_bytes() {
     run("silent", async {
-        let text = "x".repeat(2 * LIMIT);
-        let request = body_of("/text", "text/plain", text.clone());
-        let answer = send(&app(), request).await;
-        assert_eq!(answer.status, 200);
-        assert_eq!(answer.text, text);
+        // Spaces, a line end and a name that comes twice: each is gone in a text made from the value.
+        let json = " {\"name\" : \"Anna\",\n \"name\":\"\\u0041na\"}\n";
+        for (content_type, text) in [
+            ("text/plain", "x".repeat(2 * LIMIT)),
+            ("application/json", json.to_string()),
+        ] {
+            let request = body_of("/bytes", content_type, text.clone());
+            let answer = send(&app(), request).await;
+            assert_eq!(answer.status, 200, "{content_type}");
+            assert_eq!(answer.text, text, "{content_type}");
+        }
     });
 }
 
@@ -361,7 +367,7 @@ fn app() -> Router {
     let routes = Router::new()
         .route("/open", post(thing))
         .route("/echo", post(echo))
-        .route("/text", post(|text: String| async { text }))
+        .route("/bytes", post(|bytes: Bytes| async { bytes }))
         .merge(guarded);
     create_service(ServiceOptions::new(|| async { true }), routes)
 }
