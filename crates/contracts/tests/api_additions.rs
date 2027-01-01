@@ -11,7 +11,9 @@ mod common;
 
 use std::fmt::Write;
 
-use common::{answer_schema, keys, load, operation, operation_named, request_schema, statuses};
+use common::{
+    answer_schema, follow, keys, load, operation, operation_named, request_schema, statuses,
+};
 use contracts::openapi::{Document, Operation};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -197,6 +199,41 @@ fn the_schemas_of_the_added_operations_take_a_good_body_and_no_unknown_field() {
         }
         check(&mut faults, &what, &schema, &error, true);
         check(&mut faults, &what, &schema, &json!({}), false);
+    }
+
+    // An owner still owes the second step, as after a login.
+    let what = "staffInviteAccept 403";
+    let schema = body_schema(&identity, "staffInviteAccept", Some("403"));
+    let mut owes = json!({ "error": {
+        "code": "second_factor_required", "message": "Some text", "step": "setup", "methods": ["totp"],
+    } });
+    check(&mut faults, what, &schema, &owes, true);
+    let error = owes["error"].as_object_mut().expect("the error");
+    error.remove("step");
+    check(&mut faults, what, &schema, &owes, false);
+    let headers = |operation: &Value| {
+        let refusal = follow(&identity, &operation["responses"]["403"]);
+        refusal["headers"].clone()
+    };
+    let (found, wanted) = (headers(accepted), headers(login));
+    for name in keys(&wanted) {
+        if found[name] != wanted[name] {
+            faults.push(format!("{what}: {name} is not that of staffLogin"));
+        }
+    }
+
+    // The keys may be kept for five minutes.
+    let jwks = &identity.resolved["paths"]["/.well-known/jwks.json"]["get"]["responses"]["200"];
+    let what = "getJwks 200, Cache-Control";
+    match &jwks["headers"]["Cache-Control"]["schema"] {
+        Value::Null => faults.push(format!("{what}: is missing")),
+        schema => check(
+            &mut faults,
+            what,
+            schema,
+            &json!("public, max-age=300"),
+            true,
+        ),
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
