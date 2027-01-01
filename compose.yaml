@@ -1,3 +1,5 @@
+# The local stack: `make up only=infra`. It calls `make secrets` first, which writes the secrets
+# and env/dev.env. migrate and server do nothing yet, so no script starts them.
 services:
   workspace:
     # A tool for `docker compose run`: `docker compose up` does not start it.
@@ -7,8 +9,370 @@ services:
       dockerfile: workspace.Dockerfile
     working_dir: /workspace
     volumes:
+      # The two tmpfs hide the real secrets and the SQL with the passwords. Only the second call of
+      # scripts/make/stack/secrets.sh puts the real folders in their place.
       - .:/workspace
       - cargo-registry:/usr/local/cargo/registry
+      - {type: tmpfs, target: /workspace/secrets}
+      - {type: tmpfs, target: /workspace/docker/mysql}
+    # `test` is the network of the MySQL of the tests (compose.test.yaml).
+    networks: [default, test]
+    environment:
+      BP_TEST_MYSQL_URL: mysql://root:barpraza-test@mysql-test:3306
+
+  # Only Caddy may be opened to the Wi-Fi of the bar, with LAN_BIND.
+  caddy:
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    ports:
+      - "${LAN_BIND:-127.0.0.1}:80:80"
+      - "${LAN_BIND:-127.0.0.1}:443:443"
+    volumes:
+      - caddy-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2019/config/"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mysql:
+    image: mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+    command:
+      - --binlog-expire-logs-seconds=604800
+      - --max-connections=400
+      - --innodb-buffer-pool-size=1G
+    environment:
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
+    secrets:
+      - mysql_root_password
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      # The schemas and users. MySQL runs it at the first start, on an empty volume.
+      - type: bind
+        source: ./docker/mysql/01-databases.sql
+        target: /docker-entrypoint-initdb.d/01-databases.sql
+        read_only: true
+        bind:
+          create_host_path: false
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # A real login: `mysqladmin ping` is green even with a wrong password. The password is not
+      # behind -p, because the process list would show it.
+      test: ["CMD-SHELL", "MYSQL_PWD=$$(cat /run/secrets/mysql_root_password) mysql -h 127.0.0.1 -uroot -e 'select 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    command: ["server", "-s3", "-dir=/data"]
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9333/cluster/status && wget -q --spider http://127.0.0.1:8888/"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Makes the buckets and ends. `make up only=infra` runs it after the stack is healthy.
+  seaweedfs-init:
+    profiles: [tools]
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for bucket in bp-media bp-photos bp-exports bp-invoices; do
+          echo s3.bucket.list | weed shell -master=seaweedfs:9333 | grep -qw "$$bucket" || echo "s3.bucket.create -name $$bucket" | weed shell -master=seaweedfs:9333
+        done
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    restart: "no"
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  lgtm:
+    image: grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
+    environment:
+      ENABLE_LOGS_GRAFANA: "true"
+      GF_LOG_LEVEL: warn
+    ports:
+      - "127.0.0.1:3001:3000"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - lgtm-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # The migrations of all schemas, each with its migrator user.
+  migrate:
+    build:
+      context: docker
+      dockerfile: workspace.Dockerfile
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - cargo-registry:/usr/local/cargo/registry
+      - {type: tmpfs, target: /workspace/secrets}
+      - {type: tmpfs, target: /workspace/docker/mysql}
+    env_file: [env/dev.env]
+    command: ["cargo", "run", "-p", "app", "--bin", "barpraza-server", "--", "migrate", "up"]
+    secrets:
+      - db_migrator_password_booking
+      - db_migrator_password_bus
+      - db_migrator_password_catalog
+      - db_migrator_password_channels
+      - db_migrator_password_content
+      - db_migrator_password_customers
+      - db_migrator_password_fiscal
+      - db_migrator_password_growth
+      - db_migrator_password_hardware
+      - db_migrator_password_identity
+      - db_migrator_password_intel
+      - db_migrator_password_inventory
+      - db_migrator_password_notify
+      - db_migrator_password_ops
+      - db_migrator_password_ordering
+      - db_migrator_password_payments
+      - db_migrator_password_procurement
+      - db_migrator_password_reports
+      - db_migrator_password_staffing
+      - db_migrator_password_venue
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: "no"
+
+  server:
+    build:
+      context: docker
+      dockerfile: workspace.Dockerfile
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - cargo-registry:/usr/local/cargo/registry
+      - {type: tmpfs, target: /workspace/secrets}
+      - {type: tmpfs, target: /workspace/docker/mysql}
+    env_file: [env/dev.env]
+    command: ["cargo", "run", "-p", "app", "--bin", "barpraza-server", "--", "serve"]
+    secrets:
+      - source: db_password_booking
+        target: booking_db_password
+      - source: db_password_bus
+        target: bus_db_password
+      - source: db_password_catalog
+        target: catalog_db_password
+      - source: db_password_channels
+        target: channels_db_password
+      - source: db_password_content
+        target: content_db_password
+      - source: db_password_customers
+        target: customers_db_password
+      - source: db_password_fiscal
+        target: fiscal_db_password
+      - source: db_password_growth
+        target: growth_db_password
+      - source: db_password_hardware
+        target: hardware_db_password
+      - source: db_password_identity
+        target: identity_db_password
+      - source: db_password_intel
+        target: intel_db_password
+      - source: db_password_inventory
+        target: inventory_db_password
+      - source: db_password_notify
+        target: notify_db_password
+      - source: db_password_ops
+        target: ops_db_password
+      - source: db_password_ordering
+        target: ordering_db_password
+      - source: db_password_payments
+        target: payments_db_password
+      - source: db_password_procurement
+        target: procurement_db_password
+      - source: db_password_reports
+        target: reports_db_password
+      - source: db_password_staffing
+        target: staffing_db_password
+      - source: db_password_venue
+        target: venue_db_password
+      - jwt_signing_keys
+      - jwt_active_kid
+      - jwt_public_keys
+      - magic_link_code_pepper
+      - mfa_secret_key
+      - vapid_public_key
+      - vapid_private_key
+      - gift_card_code_secret
+      - channels_encryption_key
+      - print_token_kitchen
+      - payments_sim_webhook_secret
+      - customer_phone_pepper
+      - recipient_hash_salt
+      - sms_auth_token
+      - whatsapp_app_secret
+      - whatsapp_verify_token
+      - whatsapp_token
+      - content_instagram_token
+      - google_business_token
+    depends_on:
+      mysql:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3000"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
 volumes:
   cargo-registry:
+  caddy-data:
+  mysql-data:
+  seaweedfs-data:
+  lgtm-data:
+
+networks:
+  test:
+    name: barpraza-test
+
+secrets:
+  mysql_root_password:
+    file: ./secrets/mysql_root_password.txt
+  db_password_monitor:
+    file: ./secrets/db_password_monitor.txt
+  jwt_signing_keys:
+    file: ./secrets/jwt_signing_keys.txt
+  jwt_active_kid:
+    file: ./secrets/jwt_active_kid.txt
+  jwt_public_keys:
+    file: ./secrets/jwt_public_keys.txt
+  magic_link_code_pepper:
+    file: ./secrets/magic_link_code_pepper.txt
+  mfa_secret_key:
+    file: ./secrets/mfa_secret_key.txt
+  vapid_public_key:
+    file: ./secrets/vapid_public_key.txt
+  vapid_private_key:
+    file: ./secrets/vapid_private_key.txt
+  gift_card_code_secret:
+    file: ./secrets/gift_card_code_secret.txt
+  channels_encryption_key:
+    file: ./secrets/channels_encryption_key.txt
+  print_token_kitchen:
+    file: ./secrets/print_token_kitchen.txt
+  payments_sim_webhook_secret:
+    file: ./secrets/payments_sim_webhook_secret.txt
+  customer_phone_pepper:
+    file: ./secrets/customer_phone_pepper.txt
+  recipient_hash_salt:
+    file: ./secrets/recipient_hash_salt.txt
+  sms_auth_token:
+    file: ./secrets/sms_auth_token.txt
+  whatsapp_app_secret:
+    file: ./secrets/whatsapp_app_secret.txt
+  whatsapp_verify_token:
+    file: ./secrets/whatsapp_verify_token.txt
+  whatsapp_token:
+    file: ./secrets/whatsapp_token.txt
+  content_instagram_token:
+    file: ./secrets/content_instagram_token.txt
+  google_business_token:
+    file: ./secrets/google_business_token.txt
+  db_password_booking:
+    file: ./secrets/db_password_booking.txt
+  db_password_bus:
+    file: ./secrets/db_password_bus.txt
+  db_password_catalog:
+    file: ./secrets/db_password_catalog.txt
+  db_password_channels:
+    file: ./secrets/db_password_channels.txt
+  db_password_content:
+    file: ./secrets/db_password_content.txt
+  db_password_customers:
+    file: ./secrets/db_password_customers.txt
+  db_password_fiscal:
+    file: ./secrets/db_password_fiscal.txt
+  db_password_growth:
+    file: ./secrets/db_password_growth.txt
+  db_password_hardware:
+    file: ./secrets/db_password_hardware.txt
+  db_password_identity:
+    file: ./secrets/db_password_identity.txt
+  db_password_intel:
+    file: ./secrets/db_password_intel.txt
+  db_password_inventory:
+    file: ./secrets/db_password_inventory.txt
+  db_password_notify:
+    file: ./secrets/db_password_notify.txt
+  db_password_ops:
+    file: ./secrets/db_password_ops.txt
+  db_password_ordering:
+    file: ./secrets/db_password_ordering.txt
+  db_password_payments:
+    file: ./secrets/db_password_payments.txt
+  db_password_procurement:
+    file: ./secrets/db_password_procurement.txt
+  db_password_reports:
+    file: ./secrets/db_password_reports.txt
+  db_password_staffing:
+    file: ./secrets/db_password_staffing.txt
+  db_password_venue:
+    file: ./secrets/db_password_venue.txt
+  db_migrator_password_booking:
+    file: ./secrets/db_migrator_password_booking.txt
+  db_migrator_password_bus:
+    file: ./secrets/db_migrator_password_bus.txt
+  db_migrator_password_catalog:
+    file: ./secrets/db_migrator_password_catalog.txt
+  db_migrator_password_channels:
+    file: ./secrets/db_migrator_password_channels.txt
+  db_migrator_password_content:
+    file: ./secrets/db_migrator_password_content.txt
+  db_migrator_password_customers:
+    file: ./secrets/db_migrator_password_customers.txt
+  db_migrator_password_fiscal:
+    file: ./secrets/db_migrator_password_fiscal.txt
+  db_migrator_password_growth:
+    file: ./secrets/db_migrator_password_growth.txt
+  db_migrator_password_hardware:
+    file: ./secrets/db_migrator_password_hardware.txt
+  db_migrator_password_identity:
+    file: ./secrets/db_migrator_password_identity.txt
+  db_migrator_password_intel:
+    file: ./secrets/db_migrator_password_intel.txt
+  db_migrator_password_inventory:
+    file: ./secrets/db_migrator_password_inventory.txt
+  db_migrator_password_notify:
+    file: ./secrets/db_migrator_password_notify.txt
+  db_migrator_password_ops:
+    file: ./secrets/db_migrator_password_ops.txt
+  db_migrator_password_ordering:
+    file: ./secrets/db_migrator_password_ordering.txt
+  db_migrator_password_payments:
+    file: ./secrets/db_migrator_password_payments.txt
+  db_migrator_password_procurement:
+    file: ./secrets/db_migrator_password_procurement.txt
+  db_migrator_password_reports:
+    file: ./secrets/db_migrator_password_reports.txt
+  db_migrator_password_staffing:
+    file: ./secrets/db_migrator_password_staffing.txt
+  db_migrator_password_venue:
+    file: ./secrets/db_migrator_password_venue.txt

@@ -1,0 +1,100 @@
+# The checks of every pull request and of every push to dev and main.
+# What a step does stands in the Makefile: the same command runs on every machine.
+name: ci
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops its older run. Every other run has a group of its own.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pull-{0}', github.event.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # One job, so no check can be skipped beside a green one.
+  ci:
+    # A run by hand must not stand in for the check of a pull request.
+    name: ${{ github.event_name == 'workflow_dispatch' && 'ci by hand' || 'ci' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    # Every step runs after a fault too, so one run shows every fault.
+    # The first steps run no code of the pull request.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Commits and files
+        if: ${{ !cancelled() }}
+        env:
+          # On a pull request HEAD is the test merge of GitHub, not a commit of the branch.
+          CI_END: ${{ github.event_name == 'pull_request' && 'HEAD^2' || 'HEAD' }}
+        run: make -f Makefile ci-commits
+
+      - name: Guard files
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-guards
+
+      - name: Image
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-image
+
+      - name: Format
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-format
+
+      - name: Leaks
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-leaks
+
+      - name: Packages
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-audit
+
+      - name: Lint
+        if: ${{ !cancelled() }}
+        run: make -f Makefile lint
+
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: make -f Makefile build
+
+      - name: Test database
+        if: ${{ !cancelled() }}
+        run: make -f Makefile test-db
+
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-unit
+
+      - name: Integration tests
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-integration
+
+      - name: Smoke tests
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-smoke
+
+      - name: End to end tests
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-e2e
+
+      - name: Coverage
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-coverage
+
+      - name: Tests of the blueprint tools
+        if: ${{ !cancelled() }}
+        run: make -f Makefile ci-blueprint
