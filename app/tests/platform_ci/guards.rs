@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
-use crate::planted::{Checked, Planted, Run, assert_no_orders};
+use crate::planted::{Checked, Planted, Run, assert_no_orders, long_text};
 
 const SCRIPT: &str = "ci-guards.sh";
 
@@ -43,9 +43,16 @@ const OTHER_FILES: [&str; 11] = [
     "scripts/other.sh",
 ];
 
+/// A run puts the real scripts into the repository. They are no part of a later commit.
+fn empty_repository(name: &str) -> Checked<Planted> {
+    let planted = Planted::with_git(name)?;
+    planted.write(".git/info/exclude", "ci-*.sh\n")?;
+    Ok(planted)
+}
+
 /// A repository with one commit that holds all these files.
 fn repository(name: &str) -> Checked<Planted> {
-    let planted = Planted::with_git(name)?;
+    let planted = empty_repository(name)?;
     write_all(&planted, "Before\n")?;
     planted.commit("Start")?;
     Ok(planted)
@@ -148,6 +155,141 @@ fn guard_file_with_another_type_or_mode_is_listed() -> Checked {
     Ok(())
 }
 
+// Links
+
+fn link(planted: &Planted, path: &str, target: &str) -> Checked {
+    let link = planted.root().join(path);
+    let failed = |error: std::io::Error| format!("cannot make the link {path}: {error}");
+    if let Some(folder) = link.parent() {
+        fs::create_dir_all(folder).map_err(failed)?;
+    }
+    if link.is_symlink() || link.is_file() {
+        fs::remove_file(&link).map_err(failed)?;
+    } else if link.is_dir() {
+        fs::remove_dir_all(&link).map_err(failed)?;
+    }
+    symlink(target, link).map_err(failed)
+}
+
+/// Lists exactly these names, each once.
+#[track_caller]
+fn assert_lists_only(what: &str, text: &str, names: &[&str]) {
+    let mut found: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("- `")?.strip_suffix('`'))
+        .collect();
+    found.sort_unstable();
+    let mut expected = names.to_vec();
+    expected.sort_unstable();
+    assert_eq!(found, expected, "{what}: the names in:\n{text}");
+}
+
+/// The files below it are gone, and only those that are guard files are listed beside it.
+#[test]
+fn folder_that_becomes_a_link_is_listed() -> Checked {
+    for (folder, target) in [
+        (".github", "blueprint"),
+        ("docker", "blueprint"),
+        // The scripts run from there, so the folder has to exist.
+        ("scripts", "blueprint"),
+        ("scripts/make", "../blueprint"),
+        // No guard file lies below it.
+        ("crates/kernel/src", "../../app/src"),
+    ] {
+        let planted = repository("guards-folder-links")?;
+        link(&planted, folder, target)?;
+        planted.commit("Make a link of a folder")?;
+        let below = format!("{folder}/");
+        let mut expected = GUARD_FILES.to_vec();
+        expected.retain(|file| file.starts_with(&below));
+        expected.push(folder);
+        assert_lists_only(folder, &run_green(&planted)?.summary, &expected);
+
+        let printed = planted.run_script_with(SCRIPT, &[], false)?;
+        assert_eq!(printed.code, Some(0), "{folder}: {}", printed.text);
+        assert_lists_only(folder, &printed.text, &expected);
+    }
+    Ok(())
+}
+
+/// A link counts wherever it is, also when it leads nowhere.
+#[test]
+fn new_link_and_link_with_another_target_are_listed() -> Checked {
+    let links = [
+        "linked",
+        "scripts/linked.sh",
+        "app/src/linked.rs",
+        "blueprint/a/b/linked",
+        // A guard file and a link: listed once.
+        "docker/linked",
+        "crates/linked/Cargo.toml",
+    ];
+    let planted = repository("guards-links")?;
+    for path in links {
+        link(&planted, path, "nowhere")?;
+    }
+    planted.write("scripts/other.sh", "After\n")?;
+    planted.commit("Add links")?;
+    assert_lists_only("new links", &run_green(&planted)?.summary, &links);
+
+    planted.write("scripts/other.sh", "Once more\n")?;
+    planted.commit("Change no link")?;
+    assert_lists_only("the same links", &run_green(&planted)?.summary, &[]);
+
+    for path in links {
+        link(&planted, path, "elsewhere")?;
+    }
+    planted.write("scripts/other.sh", "The last time\n")?;
+    planted.commit("Change the targets")?;
+    assert_lists_only("other targets", &run_green(&planted)?.summary, &links);
+    Ok(())
+}
+
+#[test]
+fn file_that_becomes_a_link_is_listed() -> Checked {
+    let planted = repository("guards-file-links")?;
+    link(&planted, "README.md", "Cargo.lock")?;
+    link(&planted, "Makefile", "README.md")?;
+    planted.commit("Make links of files")?;
+    let links = ["Makefile", "README.md"];
+    assert_lists_only("two files", &run_green(&planted)?.summary, &links);
+
+    // After this commit README.md is no link any more.
+    fs::remove_file(planted.root().join("README.md")).map_err(|error| error.to_string())?;
+    planted.write("README.md", "A file again\n")?;
+    planted.commit("Make a file of a link")?;
+    assert_lists_only("a file again", &run_green(&planted)?.summary, &[]);
+    Ok(())
+}
+
+#[test]
+fn odd_names_of_links_are_listed_and_are_no_orders() -> Checked {
+    let planted = repository("guards-odd-links")?;
+    // 120000 is the mode of a link, and here it is only a name.
+    planted.write("blueprint/ 120000 A", "")?;
+    planted.write("120000", "")?;
+    link(&planted, "::error::linked", "nowhere")?;
+    link(&planted, "blueprint/linked\n::error::name", "nowhere")?;
+    link(&planted, "blueprint/linked-ñandú", "nowhere")?;
+    link(&planted, "blueprint/linked-`|<b>", "nowhere")?;
+    planted.commit("Add links with odd names")?;
+    let printed = planted.run_script_with(SCRIPT, &[], false)?;
+    assert_no_orders("the output without a summary", &printed.text);
+    for text in [run_green(&planted)?.summary, printed.text] {
+        assert_lists_only(
+            "odd names",
+            &text,
+            &[
+                "::error::linked",
+                "blueprint/linked ::error::name",
+                "blueprint/linked-ñandú",
+                "blueprint/linked-b>",
+            ],
+        );
+    }
+    Ok(())
+}
+
 /// GitHub makes a merge for a pull request: its first parent is dev, its second the branch.
 #[test]
 fn changes_of_dev_are_not_listed() -> Checked {
@@ -207,6 +349,70 @@ fn first_commit_has_nothing_to_compare() -> Checked {
             "`nothing to compare` is missing: {run:?}"
         );
     }
+    Ok(())
+}
+
+/// The words of a message are no parents, and a pipe that stops early is red for a long one.
+#[test]
+fn message_is_not_taken_for_a_parent() -> Checked {
+    let long = format!("Start\n\n{}", long_text());
+    for message in [
+        "parent abc",
+        "Start\n\nparent abc\n",
+        "",
+        long.as_str(),
+        &format!("{long}parent abc\n"),
+    ] {
+        let planted = empty_repository("guards-messages")?;
+        planted.write("Makefile", "Before\n")?;
+        planted.commit(message)?;
+        let what: String = message.chars().take(20).collect();
+        let run = run_green(&planted)?;
+        assert!(says_nothing_to_compare(&run), "first, {what:?}: {run:?}");
+
+        planted.write("Makefile", "After\n")?;
+        planted.commit(message)?;
+        let run = run_green(&planted)?;
+        assert!(!says_nothing_to_compare(&run), "second, {what:?}: {run:?}");
+        assert_lists_only("the second commit", &run.summary, &["Makefile"]);
+    }
+    Ok(())
+}
+
+/// The newest commits of this repository, as `fetch-depth` gives them. Without `file://` git
+/// ignores the depth.
+fn shallow_clone(planted: &Planted, name: &str, depth: &str) -> Checked<Planted> {
+    let clone = Planted::new(name)?;
+    let address = format!("file://{}", planted.root().display());
+    clone.git(&["clone", "--quiet", "--depth", depth, &address, "."])?;
+    Ok(clone)
+}
+
+/// The commit has a parent, but the clone does not hold it.
+#[test]
+fn clone_without_the_parent_is_red() -> Checked {
+    let planted = repository("guards-shallow")?;
+    let clone = shallow_clone(&planted, "guards-shallow-first", "1")?;
+    let run = run_green(&clone)?;
+    assert!(says_nothing_to_compare(&run), "a first commit: {run:?}");
+
+    planted.write("Makefile", "After\n")?;
+    planted.commit("Change one guard file")?;
+    let clone = shallow_clone(&planted, "guards-shallow-one", "1")?;
+    let run = clone.assert_red("a clone without the parent", SCRIPT, &[])?;
+    assert!(!says_nothing_to_compare(&run), "{run:?}");
+    let clone = shallow_clone(&planted, "guards-shallow-two", "2")?;
+    let run = run_green(&clone)?;
+    assert_lists_only("a clone with the parent", &run.summary, &["Makefile"]);
+
+    planted.git(&["checkout", "--quiet", "-b", "pull-request", "HEAD^1"])?;
+    planted.write("README.md", "After\n")?;
+    planted.commit("Change README.md")?;
+    planted.git(&["checkout", "--quiet", "dev"])?;
+    planted.merge("pull-request", "Merge")?;
+    let clone = shallow_clone(&planted, "guards-shallow-merge", "1")?;
+    let run = clone.assert_red("a merge without its parents", SCRIPT, &[])?;
+    assert!(!says_nothing_to_compare(&run), "{run:?}");
     Ok(())
 }
 
