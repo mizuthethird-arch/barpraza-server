@@ -92,6 +92,18 @@ fn lock_survives_a_panic() {
     assert_eq!(*numbers, [1, 2, 3, 4]);
 }
 
+// the handle only steers the worker
+#[test]
+fn worker_goes_on_without_its_handle() {
+    run(async {
+        let (worker, rounds) = start("is-dropped");
+        drop(worker);
+        sleep(ROUND * 3 + ROUND / 2).await;
+        assert_eq!(rounds.started(), 4);
+        assert!(!is_stopped("is-dropped"), "it runs");
+    });
+}
+
 // stop() waits for the round in progress
 #[test]
 fn stop_ends_the_worker_after_its_round() {
@@ -115,6 +127,30 @@ fn stop_ends_the_worker_after_its_round() {
         sleep(Duration::from_secs(5)).await;
         assert_eq!(ended.started(), 3, "no round follows");
         assert!(!is_stopped("is-stopped"), "it should not run");
+    });
+}
+
+// a stop() that was given up changes nothing for the next one
+#[test]
+fn every_stop_waits_for_the_round() {
+    let ended = Rounds::default();
+    let counter = ended.clone();
+
+    run(async move {
+        let worker = supervise("is-stopped-again", move || {
+            let ended = counter.clone();
+            async move {
+                sleep(ROUND).await;
+                ended.next();
+            }
+        });
+        sleep(ROUND / 2).await;
+        let given_up = timeout(Duration::from_millis(10), worker.stop()).await;
+        assert!(given_up.is_err(), "the round goes on");
+
+        worker.stop().await;
+        assert_eq!(ended.started(), 1, "the round in progress ended");
+        stop_at_once(&worker).await;
     });
 }
 
@@ -157,6 +193,26 @@ fn worker_stops_at_once_in_the_pause_after_a_panic() {
         sleep(Duration::from_secs(5)).await;
         assert_eq!(rounds.started(), 1);
         assert!(!is_stopped("stopped-after-a-panic"));
+    });
+}
+
+// abort() in the pause: it goes on, and it counts once
+#[test]
+fn abort_in_the_pause_changes_nothing() {
+    run(async {
+        let (worker, rounds) = start("aborted-in-the-pause");
+        sleep(ROUND / 2).await;
+        worker.abort();
+        sleep(ROUND).await;
+        for _ in 0..3 {
+            worker.abort();
+        }
+
+        // The pause ends 900 ms later. Then come one round and half of the next one.
+        sleep(Duration::from_secs(1) + ROUND / 2).await;
+        assert_eq!(rounds.started(), 3);
+        assert!(!is_stopped("aborted-in-the-pause"), "1 restart");
+        worker.stop().await;
     });
 }
 
@@ -272,6 +328,7 @@ async fn wait_for(rounds: &Rounds, number: usize) {
 /// Stops a worker that waits and checks that no time passes.
 async fn stop_at_once(worker: &Worker) {
     let start = Instant::now();
-    worker.stop().await;
-    assert!(start.elapsed() < Duration::from_millis(10), "stop() waits");
+    let stopped = timeout(ROUND, worker.stop()).await;
+    let at_once = start.elapsed() < Duration::from_millis(10);
+    assert!(stopped.is_ok() && at_once, "stop() waits");
 }

@@ -13,7 +13,7 @@ fn stopped_worker_is_named() {
     run(async {
         let (worker, _) = start("is-named");
         let (other, _) = start("goes-on");
-        sleep(ROUND).await;
+        sleep(ROUND / 2).await;
         assert!(!is_stopped("is-named"), "it runs");
 
         worker.abort();
@@ -34,6 +34,7 @@ fn worker_that_starts_again_too_often_is_named() {
     run(async {
         let name = "starts-too-often";
         let (worker, _) = start(name);
+        sleep(ROUND / 2).await;
         // One start again every 10 s: after 10, 20, 30 and 40 s.
         for restarts in 1..=4 {
             sleep(Duration::from_secs(9)).await;
@@ -48,6 +49,27 @@ fn worker_that_starts_again_too_often_is_named() {
         sleep(Duration::from_secs(4)).await;
         assert!(!is_stopped(name), "72 s: 3 in the last minute");
         worker.stop().await;
+    });
+}
+
+// each worker is one of its own, also with the name of another one
+#[test]
+fn two_workers_with_one_name_are_two() {
+    run(async {
+        let (first, _) = start("twins");
+        let (second, _) = start("twins");
+        sleep(ROUND / 2).await;
+        assert!(!is_stopped("twins"), "both run");
+
+        first.abort();
+        sleep(Duration::from_millis(10)).await;
+        assert!(is_stopped("twins"), "the first one does not run");
+        second.stop().await;
+        assert!(is_stopped("twins"), "only the second one left the list");
+
+        sleep(Duration::from_secs(1)).await;
+        assert!(!is_stopped("twins"), "the first one runs again");
+        first.stop().await;
     });
 }
 
@@ -114,5 +136,53 @@ fn worker_that_panics_too_often_is_named() {
         sleep(Duration::from_secs(4)).await;
         assert!(!is_stopped(name), "72 s: 3 in the last minute");
         worker.stop().await;
+    });
+}
+
+// two starts after a panic and two after an end are four
+#[test]
+fn starts_after_panics_and_ends_count_together() {
+    let rounds = Rounds::default();
+    let counter = rounds.clone();
+
+    run(async move {
+        let name = "panics-and-ends";
+        let worker = supervise(name, move || {
+            let number = counter.next();
+            async move {
+                sleep(ROUND).await;
+                assert!(number > 2, "{SECRET}");
+            }
+        });
+        // Two rounds that panic, a pause after each, and half of the third round.
+        sleep(Duration::from_secs(2) + ROUND * 2 + ROUND / 2).await;
+        assert_eq!(worker.panics(), 2);
+        assert!(!is_stopped(name), "2 restarts");
+
+        for restarts in 3..=4 {
+            worker.abort();
+            sleep(Duration::from_secs(1) + ROUND / 2).await;
+            assert_eq!(rounds.started(), restarts + 1, "a round runs");
+            assert_eq!(is_stopped(name), restarts > 3, "{restarts} restarts");
+        }
+        worker.stop().await;
+    });
+}
+
+// it left the list, so its old restarts do not count
+#[test]
+fn stopped_worker_is_not_named_for_its_restarts() {
+    run(async {
+        let name = "stopped-after-restarts";
+        let (worker, _) = start(name);
+        sleep(ROUND / 2).await;
+        for _ in 0..4 {
+            worker.abort();
+            sleep(Duration::from_secs(1) + ROUND / 2).await;
+        }
+        assert!(is_stopped(name), "4 restarts");
+
+        worker.stop().await;
+        assert!(!is_stopped(name), "it should not run");
     });
 }

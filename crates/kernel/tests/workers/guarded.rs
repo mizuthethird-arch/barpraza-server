@@ -10,10 +10,12 @@ use axum::response::IntoResponse;
 use kernel::error::{AppError, ErrorCode};
 use kernel::workers::{guarded, supervise};
 use tokio::time::sleep;
-use tracing::Instrument;
+use tracing::{Instrument, Level};
 
-use super::tools::{ROUND, SECRET, free, run};
+use super::tools::{ROUND, SECRET, free, run, run_with_log};
 
+/// The text of a panic that no worker and no guarded work has.
+const OUTSIDE: &str = "outside of a worker";
 /// Set in the second process of a test.
 const SECOND_PROCESS: &str = "WORKERS_TEST_SECOND_PROCESS";
 
@@ -66,10 +68,10 @@ fn cause_of_an_error_never_reaches_an_answer() {
     });
 }
 
-// The panic hook belongs to the process, so this test runs itself in a second one.
+// not for guarded() and not for a round; other panics are printed
 #[test]
 fn text_of_a_panic_does_not_reach_stderr() {
-    if std::env::var_os(SECOND_PROCESS).is_some() {
+    let stderr = second_process("text_of_a_panic_does_not_reach_stderr", || {
         run(async {
             let work = async { odd_message::<()>(&AtomicU32::new(0)) };
             let error = guarded(work).await.expect_err("the work panics");
@@ -81,26 +83,53 @@ fn text_of_a_panic_does_not_reach_stderr() {
             assert_eq!(worker.panics(), 1);
             worker.stop().await;
         });
-        let outside = std::thread::spawn(|| panic!("outside of a worker"));
-        assert!(outside.join().is_err());
-        return;
-    }
-
-    let program = std::env::current_exe().expect("the test has a file");
-    let output = Command::new(program)
-        .args([
-            "--exact",
-            "workers::guarded::text_of_a_panic_does_not_reach_stderr",
-        ])
-        .arg("--nocapture")
-        .env(SECOND_PROCESS, "yes")
-        .output()
-        .expect("the second process runs");
-
-    let text = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{text}");
+        panic_in_a_thread();
+    });
+    let Some(text) = stderr else { return };
     assert!(!text.contains(SECRET), "{text}");
-    assert!(text.contains("outside of a worker"), "other panics: {text}");
+    assert!(text.contains(OUTSIDE), "other panics: {text}");
+}
+
+// a panic hook for each call would end the process at the next panic: its stack is too small
+#[test]
+fn guarded_can_run_many_times() {
+    let stderr = second_process("guarded_can_run_many_times", || {
+        run(async {
+            for _ in 0..100_000 {
+                guarded(async { Ok(()) }).await.expect("the work is fine");
+            }
+        });
+        panic_in_a_thread();
+    });
+    let Some(text) = stderr else { return };
+    assert!(text.contains(OUTSIDE), "other panics: {text}");
+}
+
+// on one thread, while guarded work waits: what is silent is the task, not the thread
+#[test]
+fn only_guarded_work_panics_in_silence() {
+    let stderr = second_process("only_guarded_work_panics_in_silence", || {
+        run(async {
+            let odd = guarded(async {
+                sleep(ROUND * 3).await;
+                odd_message::<()>(&AtomicU32::new(0))
+            });
+            let fine = guarded(async {
+                sleep(ROUND).await;
+                Ok(())
+            });
+            let plain = async {
+                sleep(ROUND / 2).await;
+                tokio::spawn(async { panic!("{OUTSIDE}") }).await
+            };
+            let (odd, fine, plain) = tokio::join!(odd, fine, plain);
+            assert_eq!(cause_of(&odd.expect_err("the work panics")), "panic");
+            assert!(fine.is_ok() && plain.is_err());
+        });
+    });
+    let Some(text) = stderr else { return };
+    assert!(!text.contains(SECRET), "{text}");
+    assert!(text.contains(OUTSIDE), "other panics: {text}");
 }
 
 // the name of the worker and the place in the code, never the text
@@ -128,6 +157,19 @@ fn log_line_of_a_panic_has_name_and_place() {
     assert!(log[0].contains("leaves-a-line"), "{log:?}");
     assert!(log[0].contains(&place_of(&place)), "{log:?}");
     assert!(!log[0].contains(SECRET), "{log:?}");
+}
+
+// the name does not get lost when the log writes only errors
+#[test]
+fn log_of_errors_names_the_worker() {
+    let log = run_with_log(Level::ERROR, async {
+        let worker = supervise("leaves-an-error", || async { panic!("{SECRET}") });
+        sleep(ROUND).await;
+        worker.stop().await;
+    });
+
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].contains("leaves-an-error"), "{log:?}");
 }
 
 // a subscriber runs each message in guarded() inside its round
@@ -198,4 +240,30 @@ fn other_odd_message<T>(line: &AtomicU32) -> Result<T, AppError> {
 /// The place as it stands in a log line, for example `tests/workers/guarded.rs:12`.
 fn place_of(line: &AtomicU32) -> String {
     format!("tests/workers/guarded.rs:{}", line.load(Ordering::SeqCst))
+}
+
+/// The panic hook belongs to the process, so a test of it runs itself in a second one.
+/// Returns what that one wrote to stderr, and `None` in the second process.
+fn second_process(name: &str, test: impl FnOnce()) -> Option<String> {
+    if std::env::var_os(SECOND_PROCESS).is_some() {
+        test();
+        return None;
+    }
+
+    let program = std::env::current_exe().expect("the test has a file");
+    let output = Command::new(program)
+        .args(["--exact", &format!("workers::guarded::{name}")])
+        .arg("--nocapture")
+        .env(SECOND_PROCESS, "yes")
+        .output()
+        .expect("the second process runs");
+
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{text}");
+    Some(text)
+}
+
+fn panic_in_a_thread() {
+    let outside = std::thread::spawn(|| panic!("{OUTSIDE}"));
+    assert!(outside.join().is_err());
 }

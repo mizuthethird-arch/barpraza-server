@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::error::AppError;
 
-/// A running worker.
+/// The handle of a worker. It only steers it: a worker whose handle is dropped goes on.
 pub struct Worker {}
 
 impl Worker {
@@ -47,6 +47,11 @@ where
 /// Runs `work` in its own task. A panic becomes an internal `AppError` with the cause `panic` and
 /// one log line with the name of the worker and the place in the code. The text of the panic goes
 /// neither to the log nor to stderr. All other panics are printed as before.
+///
+/// The name comes from the tracing span `worker`, level error, field `name`. `supervise` opens it;
+/// outside of a worker `guarded` takes the span of its caller.
+///
+/// Work that blocks its thread cannot be ended from outside: `abort()` ends it only when it waits.
 pub async fn guarded<T>(
     _work: impl Future<Output = Result<T, AppError>> + Send + 'static,
 ) -> Result<T, AppError>

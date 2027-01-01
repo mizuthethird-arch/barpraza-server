@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use kernel::workers::{Worker, Workers, supervise};
 use tokio::time::{sleep, timeout};
+use tracing::Level;
 
 /// How long a round of the tests lasts. The clock is paused, so nobody waits for it.
 pub const ROUND: Duration = Duration::from_millis(100);
@@ -49,11 +50,17 @@ pub fn is_stopped(name: &str) -> bool {
 
 /// Runs a test on this thread with a paused clock and returns the lines that it logged.
 pub fn run(test: impl Future<Output = ()>) -> Vec<String> {
+    run_with_log(Level::INFO, test)
+}
+
+/// The same with a log that writes only the lines from this level on.
+pub fn run_with_log(level: Level, test: impl Future<Output = ()>) -> Vec<String> {
     let _lock = free(&LOG_LOCK);
     let log = Log::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
+        .with_max_level(level)
         .with_writer(move || writer.clone())
         .finish();
     let runtime = tokio::runtime::Builder::new_current_thread()
