@@ -5,6 +5,7 @@ members = ["app", "crates/*", "modules/*"]
 [workspace.dependencies]
 axum = "0.8.9" # routes and answers
 base64 = "0.22.1" # writes the keys of the secret generator
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] } # reads photos: only the three formats that the old services accept; MIT or Apache-2.0
 jsonschema = { version = "0.68.0", default-features = false } # checks events; loads nothing over the network
 jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] } # trace ids of the log lines
@@ -22,6 +23,7 @@ tower = "0.5.3" # sends a request to a router in the tests
 tracing = "0.1.45" # log lines
 tracing-subscriber = "0.3.24" # writes the log lines
 uuid = { version = "1.30.1", features = ["v4", "v7"] } # v4 for request ids, v7 for event ids: they sort by time
+webp = { version = "0.3.1", default-features = false } # writes small WebP files: `image` writes only lossless ones; MIT or Apache-2.0, libwebp inside is BSD-3-Clause
 
 kernel = { path = "crates/kernel" }
 contracts = { path = "crates/contracts" }
@@ -71,6 +73,31 @@ debug = false
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# Without optimisation a large photo takes minutes in a test.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.image-webp]
+opt-level = 3
+
+[profile.dev.package.zune-core]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.libwebp-sys]
 opt-level = 3
 
 [profile.release]

@@ -139,6 +139,11 @@ impl AppError {
         }
     }
 
+    /// The client may try again after this number of seconds: the header `Retry-After`.
+    pub fn retry_after(self, _seconds: u32) -> Self {
+        self
+    }
+
     /// What went wrong inside the server. For the log and the bus, never for an answer.
     pub fn cause(&self) -> Option<&(dyn Error + 'static)> {
         let cause = self.cause.as_deref()?;

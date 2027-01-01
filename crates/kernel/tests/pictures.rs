@@ -1,0 +1,474 @@
+//! Small WebP copies of photos. The tests make their pictures themselves.
+
+use std::fs;
+use std::io::Cursor;
+use std::path::Path;
+use std::process::Command;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
+use image::codecs::webp::WebPEncoder;
+use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
+use kernel::pictures::{Copy, webp_copies};
+
+/// 200 MB in kB: all that one picture may take, from the first byte to the last copy.
+const MEMORY: u64 = 195_312;
+/// The file that the test program reads when `memory_of` starts it.
+const CHILD: &str = "PICTURES_TEST_FILE";
+const SECRET: &[u8] = b"leak-gps-42.24,-8.72";
+
+const RED: [u8; 3] = [220, 30, 30];
+const GREEN: [u8; 3] = [30, 200, 30];
+const BLUE: [u8; 3] = [30, 30, 220];
+const WHITE: [u8; 3] = [240, 240, 240];
+
+#[tokio::test]
+async fn picture_is_turned_and_made_smaller() {
+    // 400 x 200 on the sensor and 200 x 400 for the eye: the width counts after the turn.
+    let photo = jpeg(&four_colours(400, 200), 6);
+    let copies = copies_of(&photo, &[100, 40]).await;
+    assert_eq!(sizes(&copies), [(100, 200), (40, 80)]);
+    for copy in &copies {
+        assert_eq!(corners(copy), [BLUE, RED, WHITE, GREEN]);
+    }
+}
+
+#[tokio::test]
+async fn picture_is_never_made_bigger() {
+    let photo = jpeg(&four_colours(300, 200), 1);
+    let copies = copies_of(&photo, &[1600, 301, 300, 150]).await;
+    assert_eq!(
+        sizes(&copies),
+        [(300, 200), (300, 200), (300, 200), (150, 100)]
+    );
+    // On its side it is 200 wide.
+    let turned = copies_of(&jpeg(&four_colours(300, 200), 8), &[250, 100]).await;
+    assert_eq!(sizes(&turned), [(200, 300), (100, 150)]);
+}
+
+#[tokio::test]
+async fn picture_over_the_limit_gives_none() {
+    // 50 million pixels and one line more
+    let on_the_limit = copies_of(&black(10_000, 5_000), &[100]).await;
+    assert_eq!(sizes(&on_the_limit), [(100, 50)]);
+    assert_none(black(10_000, 5_001), "one line over the limit").await;
+    assert_none(black(8_500, 6_000), "51 million pixels").await;
+
+    // A small file that claims 20,000 x 20,000 pixels is not even unpacked.
+    let claims = claims_to_be(20_000, 20_000);
+    assert!(claims.len() < 2_000);
+    let (sizes, grown) = memory_of("claims_much", &claims);
+    assert_eq!(sizes, "None");
+    assert!(grown < 20_000, "{grown} kB for a picture that is refused");
+
+    // 30 million pixels of 8 bytes are 240 MB.
+    let deep = png_of(6_000, 5_000, ExtendedColorType::Rgba16, 8);
+    let (sizes, grown) = memory_of("deep_colours", &deep);
+    assert_eq!(sizes, "None");
+    assert!(grown < 20_000, "{grown} kB for a picture that is refused");
+}
+
+#[tokio::test]
+async fn photo_of_a_phone_passes() {
+    let copies = copies_of(&phone_photo(1), &[1600, 400]).await;
+    assert_eq!(sizes(&copies), [(1600, 1200), (400, 300)]);
+}
+
+#[test]
+fn turned_photo_stays_in_its_memory() {
+    if let Some(path) = std::env::var_os(CHILD) {
+        return report_memory(Path::new(&path));
+    }
+    let (sizes, grown) = memory_of("turned_photo", &phone_photo(6));
+    assert_eq!(sizes, "1600x2133 400x533");
+    // The photo alone is 144 MB, so there is no room for a second one.
+    assert!(grown < MEMORY, "{grown} kB");
+}
+
+// 49 million pixels, but the clear PNG takes 196 MB before its first copy
+#[test]
+fn a_picture_near_the_limit_stays_in_its_memory_or_is_refused() {
+    let clear = png_of(7_000, 7_000, ExtendedColorType::Rgba8, 4);
+    let photo = webp::Encoder::from_rgb(&vec![90; 7_000 * 7_000 * 3], 7_000, 7_000).encode(80.0);
+    for (name, file) in [("clear_png", &clear[..]), ("large_webp", &photo[..])] {
+        let (sizes, grown) = memory_of(name, file);
+        assert!(grown < MEMORY, "{name}: {grown} kB for {sizes}");
+        // Refused or finished, but never half a result.
+        assert!(
+            ["None", "1600x1600 400x400"].contains(&sizes.as_str()),
+            "{name}: {sizes}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn picture_loses_its_metadata() {
+    let picture = four_colours(80, 40);
+    for (name, file) in [
+        ("JPEG", jpeg(&picture, 6)),
+        ("PNG", png(&picture, 6)),
+        ("WebP", webp(&picture, 6)),
+    ] {
+        assert!(holds(&file, SECRET), "{name} of the test");
+        for copy in copies_of(&file, &[80, 20]).await {
+            assert!(!holds(&copy.bytes, SECRET), "{name}");
+            for block in [&b"EXIF"[..], b"Exif", b"XMP ", b"ICCP"] {
+                assert!(!holds(&copy.bytes, block), "{name} {block:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn broken_picture_gives_none() {
+    let picture = four_colours(400, 200);
+    let files = [jpeg(&picture, 1), png(&picture, 1), webp(&picture, 1)];
+    for file in &files {
+        assert_eq!(copies_of(file, &[100]).await.len(), 1);
+        let (half, start) = (file.len() / 2, 30);
+        assert_none(file[..half].to_vec(), "half a file").await;
+        assert_none(file[..start].to_vec(), "only the start").await;
+    }
+    assert_none(Vec::new(), "nothing").await;
+    assert_none(b"this is no picture".to_vec(), "text").await;
+    assert_none(vec![0; 10_000], "zeros").await;
+    assert_none(b"%PDF-1.7 and so on".to_vec(), "a PDF").await;
+    // The three formats of the old services and no other one.
+    let gif =
+        b"GIF89a\x01\0\x01\0\x80\0\0\xff\xff\xff\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    assert_none(gif.to_vec(), "a GIF").await;
+}
+
+// the eight ways in which a phone can be held, in all three formats
+#[tokio::test]
+async fn every_orientation_comes_out_upright() {
+    let expected = [
+        [RED, GREEN, BLUE, WHITE],
+        [GREEN, RED, WHITE, BLUE],
+        [WHITE, BLUE, GREEN, RED],
+        [BLUE, WHITE, RED, GREEN],
+        [RED, BLUE, GREEN, WHITE],
+        [BLUE, RED, WHITE, GREEN],
+        [WHITE, GREEN, BLUE, RED],
+        [GREEN, WHITE, RED, BLUE],
+    ];
+    let picture = four_colours(160, 80);
+    for (orientation, colours) in (1..=8).zip(expected) {
+        let size = if orientation < 5 { (40, 20) } else { (40, 80) };
+        for (name, file) in [
+            ("JPEG", jpeg(&picture, orientation)),
+            ("PNG", png(&picture, orientation)),
+            ("WebP", webp(&picture, orientation)),
+        ] {
+            let copies = copies_of(&file, &[40]).await;
+            assert_eq!(sizes(&copies), [size], "{name} {orientation}");
+            assert_eq!(corners(&copies[0]), colours, "{name} {orientation}");
+        }
+    }
+    // A number that means nothing leaves the picture as it is.
+    for orientation in [0, 9] {
+        let copies = copies_of(&jpeg(&picture, orientation), &[40]).await;
+        assert_eq!(corners(&copies[0]), expected[0], "{orientation}");
+    }
+}
+
+#[tokio::test]
+async fn every_kind_of_colour_is_accepted() {
+    let picture = DynamicImage::from(four_colours(80, 40));
+    for (name, picture, format) in [
+        (
+            "grey JPEG",
+            DynamicImage::from(picture.to_luma8()),
+            ImageFormat::Jpeg,
+        ),
+        (
+            "grey PNG",
+            DynamicImage::from(picture.to_luma8()),
+            ImageFormat::Png,
+        ),
+        (
+            "PNG without alpha",
+            DynamicImage::from(picture.to_rgb8()),
+            ImageFormat::Png,
+        ),
+        (
+            "PNG of 16 bits",
+            DynamicImage::from(picture.to_rgba16()),
+            ImageFormat::Png,
+        ),
+        (
+            "WebP without alpha",
+            DynamicImage::from(picture.to_rgb8()),
+            ImageFormat::WebP,
+        ),
+    ] {
+        let mut file = Cursor::new(Vec::new());
+        let written = picture.write_to(&mut file, format);
+        written.expect("the picture is written");
+        let copies = copies_of(&file.into_inner(), &[20]).await;
+        assert_eq!(sizes(&copies), [(20, 10)], "{name}");
+    }
+}
+
+// a logo keeps its clear background
+#[tokio::test]
+async fn clear_pixels_stay_clear() {
+    let clear = RgbaImage::from_pixel(60, 60, Rgba([0, 0, 0, 0]));
+    let copies = copies_of(&png(&clear, 1), &[30]).await;
+    let copy = read(&copies[0]);
+    assert_eq!(copy.get_pixel(15, 15).0[3], 0);
+}
+
+#[tokio::test]
+async fn copies_are_lossy_with_quality_80_by_default() {
+    let mut picture = four_colours(200, 200);
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        let noise = u8::try_from((x * 31 + y * 17 + x * y) % 97).expect("it is small");
+        pixel.0[0] = pixel.0[0].wrapping_add(noise);
+    }
+    let file = png(&picture, 1);
+    let of = async |quality| {
+        let copies = webp_copies(file.clone(), &[200], quality).await;
+        copies.expect("the picture is good").remove(0).bytes
+    };
+    let usual = of(None).await;
+    assert_eq!(usual, of(Some(80.0)).await);
+    assert!(of(Some(20.0)).await.len() < usual.len());
+    assert!(usual.len() < of(Some(95.0)).await.len());
+    // `VP8 ` holds lossy pixels, `VP8L` exact ones.
+    assert!(holds(&usual, b"VP8 ") && !holds(&usual, b"VP8L"));
+}
+
+#[tokio::test]
+async fn widths_at_the_edge() {
+    let photo = jpeg(&four_colours(300, 200), 1);
+    assert_eq!(copies_of(&photo, &[]).await, []);
+    assert_eq!(sizes(&copies_of(&photo, &[60, 60]).await), [(60, 40); 2]);
+    assert_eq!(sizes(&copies_of(&photo, &[1]).await), [(1, 1)]);
+    assert_eq!(webp_copies(photo, &[100, 0], None).await, None);
+
+    // A flat line keeps one pixel of height.
+    assert_eq!(sizes(&copies_of(&black(3000, 1), &[100]).await), [(100, 1)]);
+    // WebP ends at 16,383 pixels.
+    let long = black(20_000, 10);
+    assert_eq!(webp_copies(long.clone(), &[20_000], None).await, None);
+    assert_eq!(sizes(&copies_of(&long, &[2000]).await), [(2000, 1)]);
+}
+
+/// What the process does that `memory_of` starts.
+fn report_memory(path: &Path) {
+    let runtime = tokio::runtime::Runtime::new().expect("the runtime starts");
+    let file = fs::read(path).expect("the file of the parent is there");
+    println!("child read {} bytes", file.len());
+    let before = peak_memory();
+    let copies = runtime.block_on(webp_copies(file, &[1600, 400], None));
+    let grown = peak_memory() - before;
+    let sizes = match copies {
+        Some(copies) => sizes(&copies)
+            .iter()
+            .map(|(width, height)| format!("{width}x{height}"))
+            .collect::<Vec<String>>()
+            .join(" "),
+        None => "None".to_string(),
+    };
+    println!("child result {sizes}");
+    println!("child grew {grown} kB");
+}
+
+/// Makes the copies 1600 and 400 in a process of its own, because the peak of the memory belongs
+/// to the whole process. Gives the sizes, or `None`, and by how many kB the peak has grown.
+fn memory_of(name: &str, file: &[u8]) -> (String, u64) {
+    let name = format!("{name}-{}", std::process::id());
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::write(&path, file).expect("the file is written");
+    let output = Command::new(std::env::current_exe().expect("the program has a path"))
+        .args(["--exact", "turned_photo_stays_in_its_memory", "--nocapture"])
+        .env(CHILD, &path)
+        .output()
+        .expect("the test program starts");
+    fs::remove_file(&path).expect("the file goes away");
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    let fact = |start: &str| {
+        let fact = text.lines().find_map(|line| line.split_once(start));
+        let (_, fact) = fact.unwrap_or_else(|| panic!("no {start:?} in {text}"));
+        fact.to_string()
+    };
+    // The child had the same file in its hands.
+    assert_eq!(fact("child read "), format!("{} bytes", file.len()));
+    let grown = fact("child grew ").replace(" kB", "");
+    (
+        fact("child result "),
+        grown.parse().expect("this is a number"),
+    )
+}
+
+/// The largest memory that this process ever had, in kB.
+fn peak_memory() -> u64 {
+    let status = fs::read_to_string("/proc/self/status").expect("Linux has this file");
+    let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+    let peak = line.expect("the peak has a line").trim();
+    peak.trim_end_matches(" kB")
+        .parse()
+        .expect("this is a number")
+}
+
+async fn copies_of(file: &[u8], widths: &[u32]) -> Vec<Copy> {
+    let copies = webp_copies(file.to_vec(), widths, None).await;
+    let copies = copies.expect("the picture is good");
+    assert_eq!(copies.len(), widths.len(), "one copy for each width");
+    for copy in &copies {
+        let picture = read(copy);
+        assert_eq!(picture.dimensions(), (copy.width, copy.height));
+    }
+    copies
+}
+
+async fn assert_none(file: Vec<u8>, name: &str) {
+    let copies = webp_copies(file, &[100], None).await;
+    assert!(copies.is_none(), "{name}: {:?}", copies.map(|c| sizes(&c)));
+}
+
+fn sizes(copies: &[Copy]) -> Vec<(u32, u32)> {
+    copies
+        .iter()
+        .map(|copy| (copy.width, copy.height))
+        .collect()
+}
+
+fn read(copy: &Copy) -> RgbaImage {
+    let picture = image::load_from_memory_with_format(&copy.bytes, ImageFormat::WebP);
+    picture.expect("the copy is WebP").into_rgba8()
+}
+
+/// The colours of the four quarters: top left, top right, bottom left, bottom right.
+fn corners(copy: &Copy) -> [[u8; 3]; 4] {
+    let picture = read(copy);
+    let (right, bottom) = (copy.width * 3 / 4, copy.height * 3 / 4);
+    let (left, top) = (copy.width / 4, copy.height / 4);
+    [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| {
+        let found = picture.get_pixel(x, y).0;
+        let is_near = |colour: &[u8; 3]| {
+            let parts = found.iter().zip(colour);
+            parts.into_iter().all(|(a, b)| a.abs_diff(*b) < 40)
+        };
+        let known = [RED, GREEN, BLUE, WHITE].into_iter().find(is_near);
+        known.unwrap_or([found[0], found[1], found[2]])
+    })
+}
+
+/// Red and green above blue and white.
+fn four_colours(width: u32, height: u32) -> RgbaImage {
+    RgbaImage::from_fn(width, height, |x, y| {
+        let [red, green, blue] = match (x < width / 2, y < height / 2) {
+            (true, true) => RED,
+            (false, true) => GREEN,
+            (true, false) => BLUE,
+            (false, false) => WHITE,
+        };
+        Rgba([red, green, blue, 255])
+    })
+}
+
+fn jpeg(picture: &RgbaImage, orientation: u8) -> Vec<u8> {
+    let picture = DynamicImage::from(picture.clone()).into_rgb8();
+    let (width, height) = picture.dimensions();
+    jpeg_of(picture.as_raw(), width, height, orientation)
+}
+
+fn jpeg_of(pixels: &[u8], width: u32, height: u32, orientation: u8) -> Vec<u8> {
+    let mut file = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut file, 90);
+    write(
+        encoder,
+        pixels,
+        (width, height),
+        ExtendedColorType::Rgb8,
+        orientation,
+    );
+    file
+}
+
+fn png(picture: &RgbaImage, orientation: u8) -> Vec<u8> {
+    let mut file = Vec::new();
+    let encoder = PngEncoder::new(&mut file);
+    write(
+        encoder,
+        picture,
+        picture.dimensions(),
+        ExtendedColorType::Rgba8,
+        orientation,
+    );
+    file
+}
+
+fn webp(picture: &RgbaImage, orientation: u8) -> Vec<u8> {
+    let mut file = Vec::new();
+    let encoder = WebPEncoder::new_lossless(&mut file);
+    write(
+        encoder,
+        picture,
+        picture.dimensions(),
+        ExtendedColorType::Rgba8,
+        orientation,
+    );
+    file
+}
+
+fn write(
+    mut encoder: impl ImageEncoder,
+    pixels: &[u8],
+    (width, height): (u32, u32),
+    colour: ExtendedColorType,
+    orientation: u8,
+) {
+    encoder
+        .set_exif_metadata(exif(orientation))
+        .expect("the format has a place for EXIF");
+    encoder
+        .write_image(pixels, width, height, colour)
+        .expect("the picture is written");
+}
+
+/// EXIF with one entry, the orientation, and a secret behind it.
+fn exif(orientation: u8) -> Vec<u8> {
+    let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+    exif.extend(SECRET);
+    exif
+}
+
+/// 48 million pixels, as from the camera of a phone.
+fn phone_photo(orientation: u8) -> Vec<u8> {
+    let pixels = vec![90; 8_000 * 6_000 * 3];
+    jpeg_of(&pixels, 8_000, 6_000, orientation)
+}
+
+/// A grey PNG of this size: many pixels in a small file.
+fn black(width: u32, height: u32) -> Vec<u8> {
+    png_of(width, height, ExtendedColorType::L8, 1)
+}
+
+fn png_of(width: u32, height: u32, colour: ExtendedColorType, bytes_per_pixel: u32) -> Vec<u8> {
+    let bytes = usize::try_from(width * height * bytes_per_pixel).expect("it fits");
+    let mut file = Vec::new();
+    let written = PngEncoder::new(&mut file).write_image(&vec![0; bytes], width, height, colour);
+    written.expect("the picture is written");
+    file
+}
+
+/// A small JPEG whose header claims another size.
+fn claims_to_be(width: u16, height: u16) -> Vec<u8> {
+    let mut file = jpeg(&four_colours(16, 16), 1);
+    let frame = file.windows(2).position(|bytes| bytes == [0xff, 0xc0]);
+    // The marker, 2 bytes of length and 1 of depth stand before the height and the width.
+    let size = frame.expect("the JPEG has a frame") + 5;
+    file[size..size + 2].copy_from_slice(&height.to_be_bytes());
+    file[size + 2..size + 4].copy_from_slice(&width.to_be_bytes());
+    file
+}
+
+fn holds(file: &[u8], text: &[u8]) -> bool {
+    file.windows(text.len()).any(|bytes| bytes == text)
+}
