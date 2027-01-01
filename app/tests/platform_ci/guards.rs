@@ -392,6 +392,7 @@ fn odd_and_long_messages_are_not_taken_for_a_parent() -> Checked {
     for message in [
         "parent abc",
         "Start\n\nparent abc\n",
+        "Start\n\nparent abc\n\nmore\n",
         "",
         long.as_str(),
         &format!("{long}parent abc\n"),

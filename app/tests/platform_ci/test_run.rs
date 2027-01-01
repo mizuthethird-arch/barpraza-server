@@ -698,6 +698,11 @@ fn mod_line_in_another_place_does_not_count() -> Checked {
             "app/tests/units.rs",
         ),
         ("unit", "modules/venue/src/vat.rs", "app/src/lib.rs"),
+        // Only tests/ itself has the rule of any file, not a folder src/tests/.
+        ("unit", "app/src/tests/vat.rs", "app/tests/units.rs"),
+        ("unit", "app/src/tests/vat/mod.rs", "app/tests/units.rs"),
+        // A dot stands for any sign in a search, but this is another name.
+        ("unit", "app/src/v.t.rs", "app/src/lib.rs"),
         // The file itself.
         (
             "integration",
@@ -813,6 +818,8 @@ fn every_lost_file_is_found() -> Checked {
         // Names that are no name of a module.
         ("integration", "app/tests/old bills/vat.rs", ""),
         ("integration", "app/tests/.old/vat.rs", ""),
+        ("integration", "app/tests/.vat.rs", ""),
+        ("unit", "app/src/mod.rs", ""),
         // This crate has no src/lib.rs.
         ("unit", "modules/bare/src/vat-rules.rs", ""),
     ] {
@@ -928,7 +935,7 @@ fn link_in_a_crate_is_red() -> Checked {
         ("crates/kernel/tests/old", ".."),
         ("crates/notes.md", "kernel/Cargo.toml"),
         ("modules/venue/a/b/c/deep", "nowhere"),
-        ("modules/old\n::error::x", "nowhere"),
+        ("modules/old\r\n::error::x", "nowhere"),
         // This folder holds a link and a lost file, and nobody may look into it.
         ("app/src/outside", "../../outside"),
     ] {
@@ -936,7 +943,7 @@ fn link_in_a_crate_is_red() -> Checked {
         planted.write("outside/src/lost.rs", "")?;
         link(&planted, "outside/inner", "nowhere")?;
         link(&planted, path, target)?;
-        let name = path.replace('\n', " ");
+        let name = path.replace(char::is_control, " ");
         for kind in ["unit", "integration"] {
             assert_links(&planted, kind, &[&name], path)?;
             let ran = files_that_ran(&planted)?;
@@ -1014,6 +1021,14 @@ fn workspace_without_a_link_or_a_folder_is_green() -> Checked {
     Ok(())
 }
 
+/// cargo has nothing to run then, but the step must not say `no test yet`.
+#[test]
+fn link_without_an_integration_test_is_red() -> Checked {
+    let planted = workspace_without("tests-link-alone", "integration")?;
+    link(&planted, "app/linked", "nowhere")?;
+    assert_links(&planted, "integration", &["app/linked"], "only a link")
+}
+
 /// Only the search for links fails, and the other ones work.
 #[test]
 fn failing_search_for_links_is_red() -> Checked {
@@ -1089,6 +1104,17 @@ fn other_lines_of_cargo_toml_are_green() -> Checked {
         assert_eq!(run.code, Some(0), "{line}: {}", run.text);
         assert!(own_targets(&run).is_empty(), "{line}: {}", run.text);
     }
+    Ok(())
+}
+
+#[test]
+fn own_test_target_with_an_odd_path_is_no_order() -> Checked {
+    let planted = workspace("tests-own-target-order")?;
+    planted.write("crates/a\n::error::x/Cargo.toml", "[[test]]\n")?;
+    let run = assert_red_and_all_ran(&planted, "integration", "a line end in a path")?;
+    assert_no_orders("a line end in a path", &run.text);
+    let expected = ["integration tests: own test target: crates/a ::error::x/Cargo.toml"];
+    assert_eq!(own_targets(&run), expected);
     Ok(())
 }
 
