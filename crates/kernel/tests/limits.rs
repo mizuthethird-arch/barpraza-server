@@ -286,9 +286,9 @@ fn the_text_of_a_panic_goes_nowhere() {
         .filter(|line| line["msg"] == "guarded work panicked")
         .map(|line| line["place"].clone())
         .collect();
-    assert_eq!(places.len(), 3, "{output}");
+    assert_eq!(places.len(), 4, "{output}");
     places.dedup();
-    assert_eq!(places.len(), 3, "{places:?}");
+    assert_eq!(places.len(), 4, "{places:?}");
     for place in &places {
         let place = place.as_str().unwrap_or_default();
         assert!(place.contains("tests/limits.rs:"), "{places:?}");
@@ -322,6 +322,22 @@ fn panic_in_every_place() {
         // On the thread that had the silent one before.
         let ordinary = tokio::task::spawn_blocking(|| panic!("an ordinary panic"));
         assert!(ordinary.await.is_err());
+
+        // The caller has gone when this work panics. The end of the runtime waits for its line.
+        let (started, starts) = tokio::sync::oneshot::channel();
+        let (open, gate) = mpsc::channel::<()>();
+        let caller = tokio::spawn(picture_decode(move || {
+            let _ = started.send(());
+            let _ = gate.recv_timeout(Duration::from_secs(20));
+            panic!("without a caller {SECRET}");
+        }));
+        starts.await.expect("the work runs");
+        caller.abort();
+        let gone = caller
+            .await
+            .map(|result: Result<(), AppError>| result.is_ok());
+        assert!(gone.is_err_and(|error| error.is_cancelled()));
+        drop(open);
     });
 }
 
