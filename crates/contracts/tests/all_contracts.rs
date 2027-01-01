@@ -536,6 +536,14 @@ fn broken_documents() -> Vec<(&'static str, String, Vec<&'static str>)> {
             vec!["$ref", "#/components/schemas/Gone"],
         ),
         (
+            "a $ref without target in a list",
+            good_with(
+                "Order: { type: object }",
+                "Order: { anyOf: [{ $ref: '#/components/schemas/Gone' }] }",
+            ),
+            vec!["$ref", "#/components/schemas/Gone"],
+        ),
+        (
             "a $ref to another file",
             good_with("#/components/schemas/Order", "other.yaml#/Order"),
             vec!["$ref", "other.yaml#/Order"],
@@ -579,6 +587,11 @@ fn broken_documents() -> Vec<(&'static str, String, Vec<&'static str>)> {
             "an error code with a dash",
             good_with("code: not_found", "code: not-found"),
             vec!["error code", "not-found"],
+        ),
+        (
+            "an error code that begins with a digit",
+            good_with("code: not_found", "code: 3ds_failed"),
+            vec!["error code", "3ds_failed"],
         ),
         (
             "no YAML",
