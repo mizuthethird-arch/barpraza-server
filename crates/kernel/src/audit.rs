@@ -1,6 +1,7 @@
 //! Writes who did what, as an event in the transaction of the change.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde_json::json;
 
@@ -10,7 +11,7 @@ use crate::messaging::outbox::Outbox;
 use crate::redact::redact;
 
 /// One entry of the audit log. Only `action` must be there.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct AuditEntry {
     pub actor_kind: Option<String>,
     pub actor_id: Option<String>,
@@ -22,6 +23,17 @@ pub struct AuditEntry {
     pub data: BTreeMap<String, String>,
     pub ip_hash: Option<String>,
     pub request_id: Option<String>,
+}
+
+/// Without the fields that can name or describe a person.
+impl fmt::Debug for AuditEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuditEntry")
+            .field("action", &self.action)
+            .field("entity", &self.entity)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Writes the audit entries of one module.
