@@ -27,6 +27,7 @@ use tracing_subscriber::registry::LookupSpan;
 use uuid::Uuid;
 
 use crate::scrub::{percent_decoded, read_json, scrub, scrub_query_value, scrub_value};
+use crate::telemetry::send_line;
 
 /// The headers that helmet 8.3.0 sets without options.
 const SECURITY_HEADERS: [(&str, &str); 12] = [
@@ -281,6 +282,7 @@ where
         let text = format!("{line}\n");
         // A logger has nowhere to report that it cannot write.
         let _ = self.output.make_writer().write_all(text.as_bytes());
+        send_line(&line);
     }
 }
 
