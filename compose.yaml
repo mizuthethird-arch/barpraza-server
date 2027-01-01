@@ -83,6 +83,7 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        set -e
         for bucket in bp-media bp-photos bp-exports bp-invoices; do
           echo s3.bucket.list | weed shell -master=seaweedfs:9333 | grep -qw "$$bucket" || echo "s3.bucket.create -name $$bucket" | weed shell -master=seaweedfs:9333
         done
