@@ -129,6 +129,12 @@ impl AppError {
         }
     }
 
+    /// What went wrong inside the server. For the log and the bus, never for an answer.
+    pub fn cause(&self) -> Option<&(dyn Error + 'static)> {
+        let cause = self.cause.as_deref()?;
+        Some(cause)
+    }
+
     fn log(&self) {
         let cause = match &self.cause {
             Some(cause) => cause_chain(cause.as_ref()),
