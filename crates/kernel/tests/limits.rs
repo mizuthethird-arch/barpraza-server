@@ -7,14 +7,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use axum::body::to_bytes;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::Request;
+use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use kernel::error::{AppError, ErrorCode};
 use kernel::limits::{Busy, HashPlace, password_place, picture_decode, pin_place};
-use kernel::logging::create_logger;
+use kernel::logging::{create_logger, request_log};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
+use tower::ServiceExt;
 
 const WAIT: Duration = Duration::from_secs(10);
 const SECRET: &str = "leak-me";
@@ -280,19 +285,23 @@ fn the_text_of_a_panic_goes_nowhere() {
     assert!(output.contains("causes: panic, panic, panic"), "{output}");
     assert!(!output.contains(SECRET), "{output}");
     // One line for each panic, with the place of its own `panic!` in this file.
-    let mut places: Vec<Value> = output
+    let panicked: Vec<Value> = output
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|line| line["msg"] == "guarded work panicked")
-        .map(|line| line["place"].clone())
         .collect();
-    assert_eq!(places.len(), 4, "{output}");
+    let mut places: Vec<&Value> = panicked.iter().map(|line| &line["place"]).collect();
+    assert_eq!(places.len(), 5, "{output}");
     places.dedup();
-    assert_eq!(places.len(), 4, "{places:?}");
+    assert_eq!(places.len(), 5, "{places:?}");
     for place in &places {
         let place = place.as_str().unwrap_or_default();
         assert!(place.contains("tests/limits.rs:"), "{places:?}");
     }
+    // The line of the one that a request has asked for says which request it was.
+    let urls: Vec<&Value> = panicked.iter().map(|line| &line["req"]["url"]).collect();
+    let none = &Value::Null;
+    assert_eq!(urls, [none, none, none, &json!("/photo"), none], "{output}");
     // Any other panic is printed as before.
     assert!(output.contains("an ordinary panic"), "{output}");
 }
@@ -318,6 +327,16 @@ fn panic_in_every_place() {
             })
             .collect();
         writeln!(stderr(), "causes: {}", causes.join(", ")).expect("stderr is open");
+
+        let photo = async || -> Result<(), AppError> {
+            picture_decode(|| panic!("request {SECRET}")).await
+        };
+        let app = Router::new()
+            .route("/photo", get(photo))
+            .layer(from_fn(request_log));
+        let request = Request::get("/photo").body(Body::empty());
+        let answer = app.oneshot(request.expect("the request is valid")).await;
+        assert_eq!(answer.expect("the router answers").status(), 500);
 
         // On the thread that had the silent one before.
         let ordinary = tokio::task::spawn_blocking(|| panic!("an ordinary panic"));

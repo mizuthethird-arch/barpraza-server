@@ -116,27 +116,19 @@ fn a_tall_photo_stays_in_its_memory() {
 fn a_noisy_photo_stays_in_its_memory() {
     let noise = noise(1_600 * 16_000 * 3);
     let mut faults = Vec::new();
-    for (name, height, colour, bytes_per_pixel, expected) in [
+    let (photo, clear) = ((ExtendedColorType::Rgb8, 3), (ExtendedColorType::Rgba8, 4));
+    for (height, (colour, bytes_per_pixel), widths, expected) in [
+        (6_500, photo, &[1600][..], &["1600x6500"][..]),
+        (16_000, photo, &[1600], &["None", "1600x16000"]),
+        // The largest clear one, and the height that took too much before.
+        (3_044, clear, &[1600, 400], &["1600x3044 400x761"]),
+        (3_298, clear, &[1600], &["None"]),
+        // The largest copy is still there while the second one is written.
         (
-            "photo",
-            6_500,
-            ExtendedColorType::Rgb8,
-            3,
-            &["1600x6500"][..],
-        ),
-        (
-            "tall",
-            16_000,
-            ExtendedColorType::Rgb8,
-            3,
-            &["None", "1600x16000"],
-        ),
-        (
-            "clear",
-            4_500,
-            ExtendedColorType::Rgba8,
-            4,
-            &["None", "1600x4500"],
+            3_044,
+            clear,
+            &[1600, 1599],
+            &["None", "1600x3044 1599x3042"],
         ),
     ] {
         // PNG, because the JPEG encoder of a test needs seconds for it.
@@ -149,9 +141,11 @@ fn a_noisy_photo_stays_in_its_memory() {
             colour,
             1,
         );
-        let (sizes, grown) = memory_of(&format!("noisy_{name}"), &file, &[1600]);
+        let (sizes, grown) = memory_of(&format!("noisy_{height}"), &file, widths);
         if !expected.contains(&sizes.as_str()) || grown >= MEMORY {
-            faults.push(format!("{name}: {grown} kB for {sizes}"));
+            faults.push(format!(
+                "{height} {colour:?} {widths:?}: {grown} kB for {sizes}"
+            ));
         }
     }
     assert!(faults.is_empty(), "{faults:#?}");
@@ -211,11 +205,14 @@ fn a_colour_profile_cannot_fill_the_memory() {
 }
 
 // 49 million pixels, but the clear PNG takes 196 MB before its first copy. The lossless WebP has
-// fewer, and its decoder keeps a second picture.
+// fewer, and its decoder keeps a second picture. So does that of a lossy one for its alpha.
 #[test]
 fn a_picture_near_the_limit_stays_in_its_memory_or_is_refused() {
     let clear = png_of(7_000, 7_000, ExtendedColorType::Rgba8, 4);
     let photo = webp::Encoder::from_rgb(&vec![90; 7_000 * 7_000 * 3], 7_000, 7_000).encode(80.0);
+    let pixels = vec![90; 5_400 * 5_400 * 4];
+    let clear_photo = webp::Encoder::from_rgba(&pixels, 5_400, 5_400).encode(80.0);
+    assert!(holds(&clear_photo[..100], b"ALPH"), "it has its alpha");
     let mut lossless = Vec::new();
     let pixels = vec![90; 5_400 * 5_400 * 3];
     let encoder = WebPEncoder::new_lossless(&mut lossless);
@@ -223,6 +220,7 @@ fn a_picture_near_the_limit_stays_in_its_memory_or_is_refused() {
     for (name, file) in [
         ("clear_png", &clear[..]),
         ("large_webp", &photo[..]),
+        ("clear_webp", &clear_photo[..]),
         ("lossless_webp", &lossless[..]),
     ] {
         let (sizes, grown) = memory_of(name, file, &[1600, 400]);
@@ -294,24 +292,41 @@ async fn colours_come_out_in_srgb() {
     let p3 = p3.expect("the profile is written");
     for (in_p3, in_srgb) in colours {
         for (profile, pixel, expected) in [(Some(&p3), in_p3, in_srgb), (None, in_p3, in_p3)] {
-            let pixels = pixel.repeat(64 * 64);
-            let mut photo = Vec::new();
-            let mut encoder = JpegEncoder::new_with_quality(&mut photo, 95);
-            if let Some(profile) = profile {
-                let set = encoder.set_icc_profile(profile.clone());
-                set.expect("a JPEG has a place for a profile");
-            }
-            write(encoder, &pixels, (64, 64), ExtendedColorType::Rgb8, 1);
-            for copy in copies_of(&photo, &[64, 16]).await {
-                let found = read(&copy).get_pixel(8, 8).0;
-                let is_near = expected
-                    .iter()
-                    .zip(found)
-                    .all(|(a, b)| b.abs_diff(*a) <= 10);
-                assert!(is_near, "{pixel:?} became {found:?}, not {expected:?}");
+            let (mut photo, mut clear) = (Vec::new(), Vec::new());
+            let encoder = JpegEncoder::new_with_quality(&mut photo, 95);
+            write_flat(encoder, profile, &pixel, ExtendedColorType::Rgb8);
+            let [red, green, blue] = pixel;
+            let encoder = PngEncoder::new(&mut clear);
+            let half_clear = [red, green, blue, 128];
+            write_flat(encoder, profile, &half_clear, ExtendedColorType::Rgba8);
+
+            for (file, alpha) in [(photo, 255), (clear, 128)] {
+                for copy in copies_of(&file, &[64, 16]).await {
+                    let found = read(&copy).get_pixel(8, 8).0;
+                    let mut pairs = expected.iter().chain([&alpha]).zip(found);
+                    let is_near = pairs.all(|(a, b)| b.abs_diff(*a) <= 10);
+                    assert!(
+                        is_near,
+                        "{pixel:?} {alpha} became {found:?}, not {expected:?}"
+                    );
+                }
             }
         }
     }
+}
+
+/// Writes 64 x 64 pixels of one colour.
+fn write_flat(
+    mut encoder: impl ImageEncoder,
+    profile: Option<&Vec<u8>>,
+    pixel: &[u8],
+    colour: ExtendedColorType,
+) {
+    if let Some(profile) = profile {
+        let set = encoder.set_icc_profile(profile.clone());
+        set.expect("the format has a place for a profile");
+    }
+    write(encoder, &pixel.repeat(64 * 64), (64, 64), colour, 1);
 }
 
 // The photo is worth more than its exact colours.
@@ -482,15 +497,20 @@ async fn copies_are_lossy_with_quality_80_by_default() {
     }
     let file = png(&picture, 1);
     let of = async |quality| {
-        let copies = webp_copies(file.clone(), &[200], quality).await;
-        copies.expect("the picture is good").remove(0).bytes
+        let copies = webp_copies(file.clone(), &[200, 100], quality).await;
+        copies.expect("the picture is good")
     };
     let usual = of(None).await;
     assert_eq!(usual, of(Some(80.0)).await);
-    assert!(of(Some(20.0)).await.len() < usual.len());
-    assert!(usual.len() < of(Some(95.0)).await.len());
-    // `VP8 ` holds lossy pixels, `VP8L` exact ones.
-    assert!(holds(&usual, b"VP8 ") && !holds(&usual, b"VP8L"));
+    let (low, high) = (of(Some(20.0)).await, of(Some(95.0)).await);
+    for ((usual, low), high) in usual.iter().zip(&low).zip(&high) {
+        let width = usual.width;
+        assert!(low.bytes.len() < usual.bytes.len(), "{width}");
+        assert!(usual.bytes.len() < high.bytes.len(), "{width}");
+        // `VP8 ` holds lossy pixels, `VP8L` exact ones.
+        let (lossy, exact) = (holds(&usual.bytes, b"VP8 "), holds(&usual.bytes, b"VP8L"));
+        assert!(lossy && !exact, "{width}");
+    }
 }
 
 // a picture that gives up in the line would be lost without an error
