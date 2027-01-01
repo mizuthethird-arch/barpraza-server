@@ -1,10 +1,10 @@
 //! Only one runner works on a database at a time.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kernel::migrate::{MigrateError, migrate_down, run_migrations};
-use sqlx::mysql::{MySqlConnection, MySqlPool, MySqlPoolOptions};
-use sqlx::{Executor, raw_sql};
+use sqlx::mysql::{MySqlConnection, MySqlPool};
+use sqlx::raw_sql;
 
 use crate::tools::setup;
 
@@ -48,37 +48,22 @@ async fn up_and_down_wait_for_the_lock() {
     assert_eq!(reverted, ["0001_a.sql"]);
 }
 
-/// The session ends the wait early: the runner does not get the lock and must not go on.
+/// Takes a minute: MySQL itself counts the time, so no test clock can shorten it.
 #[tokio::test]
-async fn without_the_lock_nothing_runs() {
-    let setup = setup(file!(), "without_the_lock").await;
+async fn a_runner_gives_up_after_60_seconds() {
+    let setup = setup(file!(), "gives_up_after_60_seconds").await;
     setup.write("0001_a.sql", "CREATE TABLE a (id INT);");
     let mut other = setup.pool.acquire().await.expect("a connection");
     lock(&mut other, TAKE).await;
-    let impatient = MySqlPoolOptions::new()
-        .after_connect(|connection, _| {
-            Box::pin(async move {
-                let limit = "SET SESSION max_execution_time = 300";
-                connection.execute(limit).await?;
-                Ok(())
-            })
-        })
-        .connect_lazy_with((*setup.pool.connect_options()).clone());
 
-    let result = run_migrations(&impatient, &setup.folder).await;
+    let start = Instant::now();
+    let error = setup.up().await.expect_err("another runner has the lock");
 
-    result.expect_err("another runner has the lock");
-    assert!(setup.tables().await.is_empty());
-
-    lock(&mut other, RELEASE).await;
-    assert_eq!(setup.up().await.expect("up runs"), ["0001_a.sql"]);
-}
-
-#[test]
-fn a_busy_lock_says_what_is_going_on() {
-    let text = MigrateError::Busy.to_string();
-
+    assert!(matches!(error, MigrateError::Busy), "{error:?}");
+    let text = error.to_string();
     assert!(text.contains("another migration is running"), "{text}");
+    assert!((59..70).contains(&start.elapsed().as_secs()));
+    assert!(setup.tables().await.is_empty());
 }
 
 #[tokio::test]
