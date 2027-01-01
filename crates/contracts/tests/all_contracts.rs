@@ -427,11 +427,28 @@ paths:
       parameters:
         - $ref: "#/components/parameters/OrderId"
       responses: { "204": { description: Done } }
+  /orders/{order_id}/lines/{line_id}:
+    post:
+      summary: Change a line
+      operationId: changeLine
+      x-access: admin:orders.manage
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+        - { name: line_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "409":
+          content: { application/json: { schema: { $ref: "#/components/schemas/Refusal" } } }
+        "410":
+          content: { application/json: { schema: { $ref: "#/components/schemas/Gone" } } }
 components:
   parameters:
     OrderId: { name: order_id, in: path, required: true, schema: { type: string } }
   schemas:
     Order: { type: object }
+    Refusal:
+      properties: { error: { properties: { code: { enum: [split_open, line_sent] } } } }
+    Gone:
+      properties: { error: { properties: { code: { const: link_expired } } } }
 "##;
 
 /// The good document with one text in the place of another.
@@ -442,6 +459,9 @@ fn good_with(old: &str, new: &str) -> String {
 
 const PARAMETER: &str =
     "        - { name: order_id, in: path, required: true, schema: { type: string } }";
+
+const SECOND_PARAMETER: &str =
+    "        - { name: line_id, in: path, required: true, schema: { type: string } }\n";
 
 fn good_documents() -> Vec<(&'static str, String)> {
     let for_the_path = "  /orders/{order_id}:\n    parameters:\n      - { name: order_id, in: path, required: true }";
@@ -457,6 +477,7 @@ fn good_documents() -> Vec<(&'static str, String)> {
 /// What is wrong, the document, and what each finding must name.
 fn broken_documents() -> Vec<(&'static str, String, Vec<&'static str>)> {
     let get = "get /orders/{order_id}";
+    let post = "post /orders/{order_id}/lines/{line_id}";
     let asyncapi = "asyncapi: 3.0.0\nchannels: { a: { messages: { b: { $ref: '#/components/messages/Gone' } } } }";
     vec![
         (
@@ -475,6 +496,21 @@ fn broken_documents() -> Vec<(&'static str, String, Vec<&'static str>)> {
             vec![get, "summary"],
         ),
         (
+            "an empty summary",
+            good_with("summary: Read an order", "summary: ''"),
+            vec![get, "summary"],
+        ),
+        (
+            "no summary at a post",
+            good_with("      summary: Change a line\n", ""),
+            vec![post, "summary"],
+        ),
+        (
+            "an empty x-access",
+            good_with("x-access: pub", "x-access: ''"),
+            vec![get, "x-access"],
+        ),
+        (
             "no x-access",
             good_with("      x-access: pub\n", ""),
             vec![get, "x-access"],
@@ -487,6 +523,11 @@ fn broken_documents() -> Vec<(&'static str, String, Vec<&'static str>)> {
         (
             "the same operationId twice",
             good_with("cancelOrder", "getOrder"),
+            vec!["operationId", "getOrder"],
+        ),
+        (
+            "the same operationId on two paths",
+            good_with("changeLine", "getOrder"),
             vec!["operationId", "getOrder"],
         ),
         (
@@ -513,6 +554,21 @@ fn broken_documents() -> Vec<(&'static str, String, Vec<&'static str>)> {
             "a path parameter that is declared for the query",
             good_with(PARAMETER, "        - { name: order_id, in: query }"),
             vec![get, "order_id", "parameter"],
+        ),
+        (
+            "a second path parameter that is not declared",
+            good_with(SECOND_PARAMETER, ""),
+            vec![post, "line_id", "parameter"],
+        ),
+        (
+            "an error code with a dash in a list of codes",
+            good_with("line_sent", "line-sent"),
+            vec!["error code", "line-sent"],
+        ),
+        (
+            "a fixed error code with a large letter",
+            good_with("link_expired", "Link_expired"),
+            vec!["error code", "Link_expired"],
         ),
         (
             "an error code with a large letter",
