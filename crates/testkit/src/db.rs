@@ -5,6 +5,10 @@
 //!
 //! Not supported: two processes that run the same test file at once, and a migration that sets the
 //! first number of an AUTO_INCREMENT.
+//!
+//! Also not supported: a migration that writes rows into a table with a trigger on INSERT, because
+//! the trigger fires again when the rows come back, and then its own rows are there twice or
+//! `file_database` panics with a duplicate key.
 
 use std::collections::{BTreeMap, HashMap};
 use std::panic::Location;
