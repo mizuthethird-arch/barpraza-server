@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use super::PortFuture;
 
 pub trait OpsPort: Send + Sync {
-    /// Without a url while the export is not ready. The url is good for 15 minutes.
+    /// There is no key: a second call stores a second file. A store that fails is an answer too, with
+    /// the status `failed` and without a url. The url is good for 15 minutes.
+    /// `Refused(validation_error)`.
     fn store_export(&self, request: ExportRequest) -> PortFuture<'_, Export>;
 
-    /// The times are RFC 3339. The newest report of a job and a day in Madrid replaces the others.
-    /// `Refused(validation_error)` for an end before the start.
+    /// The times are RFC 3339. The newest report of a job and a day in Madrid replaces the others, so
+    /// twice does no harm. `Refused(validation_error)`, also for an end before the start.
     fn record_job_run<'a>(
         &'a self,
         name: NightlyJob,
@@ -18,10 +20,12 @@ pub trait OpsPort: Send + Sync {
         finished_at: &'a str,
     ) -> PortFuture<'a, ()>;
 
-    /// `date` is `YYYY-MM-DD`. A closed day stays as it is, and its run comes again.
+    /// `date` is `YYYY-MM-DD`. Twice does no harm: a closed day stays as it is, and its run comes
+    /// again.
     /// `Refused(validation_error)`, or `Refused(job_running)` while another one closes the day.
     fn close_business_day<'a>(&'a self, date: &'a str) -> PortFuture<'a, JobRun>;
 
+    /// There is no key: a second call makes a second link, and the first one still works.
     /// `ttl_minutes` is 1 to 10,080. `Refused(validation_error)`, also for an empty text.
     fn create_share_link<'a>(
         &'a self,
@@ -36,6 +40,7 @@ pub trait OpsPort: Send + Sync {
 
 /// Where the flags of the kernel come from.
 pub trait FlagSource: Send + Sync {
+    /// An unknown key is `Ok(false)`. A source that cannot be read is `Unavailable`, never false.
     fn is_enabled<'a>(&'a self, key: &'a str) -> PortFuture<'a, bool>;
 }
 
@@ -62,7 +67,7 @@ pub enum JobOutcome {
 #[serde(deny_unknown_fields)]
 pub struct ExportRequest {}
 
-/// A stored file, and where to get it.
+/// A stored file, and where to get it. The url opens the file for anybody: `{:?}` does not show it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Export {}
@@ -72,7 +77,7 @@ pub struct Export {}
 #[serde(deny_unknown_fields)]
 pub struct JobRun {}
 
-/// A link with its token. Only this answer has the token.
+/// A link with its token. Only this answer has the token, and `{:?}` does not show it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShareLink {}

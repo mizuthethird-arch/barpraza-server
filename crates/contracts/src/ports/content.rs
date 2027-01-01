@@ -5,10 +5,11 @@ use serde::{Deserialize, Serialize};
 use super::PortFuture;
 
 pub trait ContentPort: Send + Sync {
-    /// None for an unknown event and for one that is not published.
+    /// None for an event that is unknown, not published or over.
     fn published_event<'a>(&'a self, id: &'a str) -> PortFuture<'a, Option<PublishedEvent>>;
 
-    /// The same `source_ref` again changes nothing. `Refused(validation_error)`.
+    /// The key is the `source_ref`: the same one again changes nothing, also with another text, and
+    /// the answer says that no draft was made. `Refused(validation_error)`.
     fn draft_event(&self, draft: EventDraft) -> PortFuture<'_, DraftAnswer>;
 }
 

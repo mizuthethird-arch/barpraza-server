@@ -6,8 +6,10 @@ use uuid::Uuid;
 use super::PortFuture;
 
 pub trait GrowthPort: Send + Sync {
-    /// The limit for each customer counts only with a `customer_id`. `Refused` with
-    /// `validation_error`, `promo_invalid`, `promo_expired`, `promo_used_up` or `promo_min_basket`.
+    /// What the code takes off now. It keeps nothing for the caller: the code can be used up before
+    /// the order is placed. The limit for each customer counts only with a `customer_id`.
+    /// `Refused` with `validation_error`, `promo_invalid`, `promo_expired`, `promo_used_up` or
+    /// `promo_min_basket`.
     fn evaluate_promotion<'a>(
         &'a self,
         code: &'a str,

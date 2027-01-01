@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use super::PortFuture;
 
 pub trait BookingPort: Send + Sync {
-    /// `NotFound`, or `Refused(qr_rotated)` when a new QR replaced this one.
+    /// `NotFound` when no table has this QR, `Refused(qr_rotated)` when a new QR replaced it.
+    /// `Unavailable` also when venue cannot be asked for the table.
     fn resolve_qr<'a>(&'a self, token: &'a str) -> PortFuture<'a, QrTable>;
 
     /// Empty lists for an unknown customer.

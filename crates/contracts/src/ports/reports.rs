@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use super::PortFuture;
 
 pub trait ReportsPort: Send + Sync {
-    /// Both days are `YYYY-MM-DD`. `Refused(validation_error)` or `Refused(range_too_long)`.
+    /// By day and variant, without cancelled orders. Both days are `YYYY-MM-DD` and count too.
+    /// `Refused(validation_error)` for a wrong day or an end before the start,
+    /// `Refused(range_too_long)` for more than 366 days.
     fn item_sales<'a>(&'a self, from: &'a str, to: &'a str) -> PortFuture<'a, Vec<ItemSales>>;
 }
 

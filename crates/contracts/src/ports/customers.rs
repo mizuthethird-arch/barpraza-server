@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
 use super::PortFuture;
 
 pub trait CustomersPort: Send + Sync {
-    /// Gives the open request again when there is one.
+    /// Makes a request, or gives the one that is still open: twice does no harm. It waits while the
+    /// customer has an open order. `Refused(validation_error)` for a wrong id.
     fn open_erasure<'a>(&'a self, user_id: &'a str) -> PortFuture<'a, DataRequest>;
 
-    /// Gives the number of guest records that now belong to the account. It is safe to repeat.
+    /// Gives the number of guest records that this call joined to the account, 0 for an unknown
+    /// email. Twice does no harm: the second call finds nothing left to join.
     fn join_confirmed_email<'a>(&'a self, user_id: &'a str, email: &'a str) -> PortFuture<'a, u32>;
 }
 

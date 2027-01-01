@@ -90,19 +90,19 @@ async fn the_fake_of_notify() {
         "template": "reservation_confirmed", "channel": "sms", "to": "+34600000000",
         "locale": "gl", "variables": { "name": "Ana" },
     });
-    let arguments = json!({ "message": message });
+    let arguments = json!({ "key": "k1", "message": message });
     check
         .call("send_direct", arguments, json!(ID), || {
-            port.send_direct(value(&message))
+            port.send_direct("k1", value(&message))
         })
         .await;
     let message = json!({
         "channel": "email", "to": "pedidos@example.com", "subject": "Pedido 12", "text": "Pulpo",
     });
-    let arguments = json!({ "message": message });
+    let arguments = json!({ "key": "k2", "message": message });
     check
         .call("send_message", arguments, json!(ID), || {
-            port.send_message(value(&message))
+            port.send_message("k2", value(&message))
         })
         .await;
     let url = "https://example.com/review";

@@ -5,10 +5,11 @@ use serde::{Deserialize, Serialize};
 use super::PortFuture;
 
 pub trait IntelPort: Send + Sync {
-    /// A provider that fails is an answer too: `unavailable`, and the stored weather stays.
+    /// A provider that fails is an answer too: its status is `unavailable`, and the stored weather
+    /// stays. Twice does no harm.
     fn weather_sync(&self) -> PortFuture<'_, WeatherRun>;
 
-    /// Running it again replaces the forecast of the day. `Refused(feature_disabled)` while its
+    /// Twice does no harm: it replaces the forecast of the day. `Refused(feature_disabled)` while its
     /// flag is off, `Refused(sales_unavailable)` when the sales cannot be read.
     fn forecast_tomorrow(&self) -> PortFuture<'_, ForecastRun>;
 }

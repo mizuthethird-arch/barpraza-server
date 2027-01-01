@@ -6,7 +6,9 @@ use super::{PortFuture, StaffActor};
 
 /// `Unavailable` means here too: nobody knows if the money moved.
 pub trait PaymentsPort: Send + Sync {
-    /// `NotFound` or `Refused(code)`. The same key gives the same comp again.
+    /// The same key gives the same comp again, for 24 hours. With another comp it is
+    /// `Refused(idempotency_key_reused)`. `NotFound` for an unknown order, else `Refused` with
+    /// `validation_error`, `split_open` or `order_total_unavailable`.
     fn comp_approved<'a>(
         &'a self,
         key: &'a str,
@@ -16,22 +18,24 @@ pub trait PaymentsPort: Send + Sync {
         comp: CompInput,
     ) -> PortFuture<'a, Comp>;
 
-    /// `Refused(validation_error)` when the ids, joined with commas, pass 20,000 characters.
+    /// Empty lists for an unknown customer. `Refused(validation_error)` when the ids, joined with commas, pass 20,000 characters.
     fn customer_data<'a>(
         &'a self,
         customer_id: &'a str,
         order_ids: &'a [String],
     ) -> PortFuture<'a, CustomerData>;
 
-    /// `limit` is 1 to 500.
+    /// Every payment by id, each with its refunds. `after` is the `next_cursor` of the page before:
+    /// None for the first page, and on the last one. A payment that is made meanwhile can be missing.
+    /// `Refused(validation_error)` for a `limit` outside of 1 to 500 or an `after` over 64 characters.
     fn history<'a>(
         &'a self,
         after: Option<&'a str>,
         limit: u32,
     ) -> PortFuture<'a, PaymentHistoryPage>;
 
-    /// The same card gives the same page again.
-    /// `Refused(online_payments_off)` or `Refused(provider_error)`.
+    /// The card is the key: it has one page for its whole life, also with another amount.
+    /// `Refused` with `validation_error`, `online_payments_off` or `provider_error`.
     fn open_gift_session<'a>(
         &'a self,
         card_id: &'a str,
@@ -39,7 +43,8 @@ pub trait PaymentsPort: Send + Sync {
         amount_cents: i64,
     ) -> PortFuture<'a, GiftCardSession>;
 
-    /// Once for each card. `Refused(no_open_shift)` while no shift is open.
+    /// The card is the key: it is sold once, and the same card again changes nothing.
+    /// `Refused(no_open_shift)` while no shift is open, or `Refused(validation_error)`.
     fn sell_gift_card<'a>(
         &'a self,
         card_id: &'a str,
@@ -49,8 +54,10 @@ pub trait PaymentsPort: Send + Sync {
         amount_cents: i64,
     ) -> PortFuture<'a, ()>;
 
-    /// The same payment gives the same answer again. `Refused` with `order_total_unavailable`,
-    /// `nothing_to_pay`, `split_open` or a refusal of a charge.
+    /// The `payment_id` is the key: the same one gives the same answer again and takes nothing more.
+    /// It pays what is left of the order, at most `max_cents`. `NotFound` for an unknown order, else
+    /// `Refused` with `validation_error`, `order_total_unavailable`, `order_cancelled`,
+    /// `nothing_to_pay` or `split_open`.
     fn pay_with_gift<'a>(
         &'a self,
         order_id: &'a str,
@@ -88,7 +95,7 @@ pub struct CustomerData {}
 #[serde(deny_unknown_fields)]
 pub struct PaymentHistoryPage {}
 
-/// The page where a gift card is paid.
+/// The page where a gift card is paid. Who has the url can open it: `{:?}` does not show it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GiftCardSession {}

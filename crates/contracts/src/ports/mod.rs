@@ -3,6 +3,14 @@
 //!
 //! A caller holds `Arc<dyn VenuePort>` in its state. The called module writes the trait like this:
 //! `fn rules(&self) -> PortFuture<'_, Option<VenueRules>> { Box::pin(async move { ... }) }`
+//!
+//! What holds for every method:
+//! - A caller sets its own time limit. When it ends, the result is unknown too.
+//! - The comment of a method names its refusals.
+//! - A `key` is made by the caller, once for each thing to do. It has 1 to 100 characters, else
+//!   `Refused(bad_request)`.
+//! - A method that only reads may always be asked again. For any other its comment says what a
+//!   second call does.
 
 pub mod booking;
 pub mod catalog;
@@ -38,13 +46,14 @@ pub enum PortError {
     /// A certain no, with its code, such as `split_open`.
     #[error("refused: {0}")]
     Refused(String),
-    /// Nobody knows if it was done.
+    /// Nobody knows if it was done. Also when the server is too busy to begin.
     #[error("the result is unknown")]
     Unavailable,
 }
 
 impl PortError {
-    /// True when the caller may send the same call again, with the same key.
+    /// True when the result is unknown. The caller may then send the same call again, but only with
+    /// the same key, or where the comment of the method says that twice does no harm.
     pub fn may_ask_again(&self) -> bool {
         // Not built yet.
         false

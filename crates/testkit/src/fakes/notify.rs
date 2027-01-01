@@ -12,11 +12,19 @@ pub struct FakeNotify {
 }
 
 impl NotifyPort for FakeNotify {
-    fn send_direct(&self, _message: DirectMessage) -> PortFuture<'_, NotificationId> {
+    fn send_direct<'a>(
+        &'a self,
+        _key: &'a str,
+        _message: DirectMessage,
+    ) -> PortFuture<'a, NotificationId> {
         not_built()
     }
 
-    fn send_message(&self, _message: SupplierMessage) -> PortFuture<'_, NotificationId> {
+    fn send_message<'a>(
+        &'a self,
+        _key: &'a str,
+        _message: SupplierMessage,
+    ) -> PortFuture<'a, NotificationId> {
         not_built()
     }
 

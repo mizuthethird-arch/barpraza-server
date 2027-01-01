@@ -7,6 +7,8 @@ use super::PortFuture;
 
 /// A failed database is `Unavailable`, never an empty answer.
 pub trait IdentityPort: Send + Sync {
+    /// A wrong PIN, a locked one and a missing one are answers, not refusals. There is no key: a
+    /// second call is a second try, and a wrong PIN counts again.
     /// `NotFound` without an active person of the venue with an open account.
     /// `Refused(validation_error)` for a PIN that is not 4 to 8 digits; it is not counted.
     fn check_pin<'a>(&'a self, staff_id: &'a str, pin: &'a str) -> PortFuture<'a, PinCheck>;
@@ -21,10 +23,12 @@ pub trait IdentityPort: Send + Sync {
     /// None for an unknown or erased account.
     fn profile_of<'a>(&'a self, customer_id: &'a str) -> PortFuture<'a, Option<CustomerProfile>>;
 
-    /// The ids of the sessions that ended at this time or later.
+    /// The ids of the sessions that ended at this time or later. One that ends at the moment of the
+    /// call can be missing: ask once more some seconds later.
     fn ended_sessions(&self, since: OffsetDateTime) -> PortFuture<'_, Vec<String>>;
 
-    /// The ids of the devices that were revoked at this time or later.
+    /// The ids of the devices that were revoked at this time or later. One that is revoked at the
+    /// moment of the call can be missing: ask once more some seconds later.
     fn removed_devices(&self, since: OffsetDateTime) -> PortFuture<'_, Vec<String>>;
 
     /// The keys that check access tokens.

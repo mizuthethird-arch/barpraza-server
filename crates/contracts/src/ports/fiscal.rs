@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use super::PortFuture;
 
 pub trait FiscalPort: Send + Sync {
-    /// A broken chain is an answer too, with the invoice where it breaks.
+    /// Calculates every record again, up to the last one at the start of the call. A broken chain is
+    /// an answer too, with the first record that does not match.
     fn verify_chain(&self) -> PortFuture<'_, ChainCheck>;
 }
 
