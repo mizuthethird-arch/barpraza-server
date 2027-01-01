@@ -7,8 +7,8 @@ const HEADER: &str = "| Kind | Files | Tests | Result |";
 
 const KINDS: [&str; 4] = ["unit", "integration", "smoke", "e2e"];
 
-/// What the planted workspace tests, with the kind it belongs to. Each file holds the number
-/// of its tests. `doc-tests` stands for the tests in the documentation of a crate.
+/// What the planted workspace tests, with the kind it belongs to. The first line of each file
+/// is the number of its tests. `doc-tests` stands for the tests in the documentation of a crate.
 const TESTS: [(&str, &str); 25] = [
     ("unit", "app/src/lib.rs"),
     ("unit", "app/src/main.rs"),
@@ -38,12 +38,20 @@ const TESTS: [(&str, &str); 25] = [
     ("integration", "app/tests/my_e2e_order.rs"),
 ];
 
-/// Shared code of the tests. cargo does not run it.
-const HELPERS: [&str; 4] = [
-    "crates/kernel/tests/common/mod.rs",
-    "crates/kernel/tests/unit_data/rows.rs",
-    "modules/venue/tests/e2e_data/mod.rs",
-    "modules/venue/tests/smoke_data/table.sql",
+/// Shared code of the tests with its text. cargo does not run it.
+const HELPERS: [(&str, &str); 5] = [
+    ("crates/kernel/tests/common/mod.rs", ""),
+    ("crates/kernel/tests/unit_data/mod.rs", "mod rows;\n"),
+    ("crates/kernel/tests/unit_data/rows.rs", ""),
+    ("app/tests/e2e_data/mod.rs", ""),
+    ("modules/venue/tests/smoke_data/table.sql", ""),
+];
+
+/// The lines that name the shared code, each in a test file.
+const MOD_LINES: [(&str, &str); 3] = [
+    ("crates/kernel/tests/smoke.rs", "mod common;\n"),
+    ("crates/kernel/tests/smoke.rs", "mod unit_data;\n"),
+    ("app/tests/smoke.rs", "mod e2e_data;\n"),
 ];
 
 /// Chooses the files as cargo does and writes down each one that runs. With one thread it
@@ -76,9 +84,10 @@ done
 run() { # <what cargo prints> <file with the number of its tests>
     [ -f "$2" ] || return 0
     line=$1
-    good="test result: ok. $(cat "$2") passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    count=$(head -n 1 "$2")
+    good="test result: ok. $count passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
     # With one thread: "ok. 3 passed" becomes "ok. 6 passed".
-    [ "$threads" = default ] || good=$(echo "$good" | sed "s/ok. [0-9]*/ok. $(($(cat "$2") * 2))/")
+    [ "$threads" = default ] || good=$(echo "$good" | sed "s/ok. [0-9]*/ok. $((count * 2))/")
     text=$good
     planted="$ANSWERS/$threads/$2"
     if [ -f "$planted.txt" ]; then
@@ -138,8 +147,8 @@ fn empty_workspace(name: &str) -> Checked<Planted> {
     planted.write("app/src/main.rs", "0")?;
     planted.write("modules/bare/Cargo.toml", "")?;
     planted.write("modules/bare/src/main.rs", "0")?;
-    for file in HELPERS {
-        planted.write(file, "")?;
+    for (file, text) in HELPERS {
+        planted.write(file, text)?;
     }
     planted.stand_in("cargo", CARGO_STAND_IN)?;
     Ok(planted)
@@ -159,10 +168,17 @@ fn workspace_without(name: &str, missing_kind: &str) -> Checked<Planted> {
     let planted = empty_workspace(name)?;
     for (kind, file) in TESTS {
         if kind != missing_kind {
-            planted.write(file, "3")?;
+            planted.write(file, test_file(file))?;
         }
     }
     Ok(planted)
+}
+
+/// Three tests and the lines that name the shared code.
+fn test_file(file: &str) -> String {
+    let its_lines = MOD_LINES.iter().filter(|(its_file, _)| *its_file == file);
+    let lines: String = its_lines.map(|(_, line)| *line).collect();
+    format!("3\n{lines}")
 }
 
 fn files_of(kind: &str) -> Vec<&'static str> {
@@ -187,6 +203,18 @@ fn files_that_ran(planted: &Planted) -> Checked<Vec<String>> {
     Ok(calls)
 }
 
+/// Every file of this kind, once with each number of threads.
+fn all_files_ran(kind: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for threads in ["1", "default"] {
+        for file in files_of(kind) {
+            all.push(format!("{threads} ran {file}"));
+        }
+    }
+    all.sort();
+    all
+}
+
 /// The cells of the only row of this kind below the header: files, tests and result.
 fn row_of(kind: &str, text: &str) -> Checked<[String; 3]> {
     let mut rows = rows(HEADER, text);
@@ -203,14 +231,8 @@ fn each_file_runs_in_the_step_of_its_kind_and_in_no_other() -> Checked {
     for kind in KINDS {
         let run = run(&planted, kind)?;
         assert_eq!(run.code, Some(0), "{kind}: {}", run.text);
-        let mut expected = Vec::new();
-        for threads in ["1", "default"] {
-            for file in files_of(kind) {
-                expected.push(format!("{threads} ran {file}"));
-            }
-        }
-        expected.sort();
-        assert_eq!(files_that_ran(&planted)?, expected, "the files of {kind}");
+        let ran = files_that_ran(&planted)?;
+        assert_eq!(ran, all_files_ran(kind), "the files of {kind}");
     }
     Ok(())
 }
