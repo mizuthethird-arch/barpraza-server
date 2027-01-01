@@ -1,5 +1,7 @@
 //! The cases of logging-otlp.test.ts. Each line goes to the log and, scrubbed, to the collector.
 
+use std::time::{Duration, SystemTime};
+
 use opentelemetry::Context;
 use opentelemetry::logs::{AnyValue, Severity};
 use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
@@ -19,6 +21,10 @@ fn log_lines_sent_to_opentelemetry_emits_each_line_with_its_message_severity_and
     assert_eq!(record.severity_number(), Some(Severity::Warn));
     assert_eq!(record.severity_text(), Some("warn"));
     assert_eq!(text(field(record, "orderId")), Some("o-1"));
+    let time = record.timestamp().expect("the record has its time");
+    let age = SystemTime::now().duration_since(time);
+    let age = age.expect("the record is from before");
+    assert!(age < Duration::from_secs(60), "{age:?}");
     // These three are no fields: the record has its own places for them.
     for name in ["msg", "level", "time"] {
         assert!(field(record, name).is_none(), "{name}");

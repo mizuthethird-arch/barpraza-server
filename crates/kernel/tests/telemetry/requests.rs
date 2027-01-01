@@ -1,5 +1,6 @@
 //! The span and the metric of a request.
 
+use std::future::pending;
 use std::time::Duration;
 
 use axum::Router;
@@ -10,7 +11,7 @@ use axum::routing::get;
 use kernel::error::{AppError, not_found_handler};
 use kernel::logging::request_log;
 use opentelemetry::Context;
-use opentelemetry::trace::{SpanId, SpanKind, TraceContextExt};
+use opentelemetry::trace::{SpanId, SpanKind, Status, TraceContextExt};
 use tower::ServiceExt;
 
 use crate::memory::{sent_by, with_log};
@@ -22,7 +23,13 @@ const DURATION: &str = "http.server.request.duration";
 #[test]
 fn the_span_of_a_request_has_the_name_of_its_route() {
     let sent = sent_by("info", async || {
-        send("GET", "/orders/o-123?token=leak-me", &[]).await;
+        // Nothing of the caller belongs on a span, and the semantic conventions know many fields.
+        let caller = [
+            ("host", "bar"),
+            ("user-agent", "phone"),
+            ("x-forwarded-for", "203.0.113.7"),
+        ];
+        send("GET", "/orders/o-123?token=leak-me", &caller).await;
         send("GET", "/v2/inner/thing", &[]).await;
         send("GET", "/nothing/o-123", &[]).await;
     });
@@ -30,8 +37,19 @@ fn the_span_of_a_request_has_the_name_of_its_route() {
     assert_eq!(names[..2], ["GET /orders/{id}", "GET /v2/inner/{name}"]);
     assert_eq!(names.len(), 3);
     assert!(!names[2].contains("nothing"), "{names:?}");
+    for span in &sent.spans[..2] {
+        let mut found: Vec<&str> = span.attributes.iter().map(|a| a.key.as_str()).collect();
+        found.sort_unstable();
+        let expected = [
+            "http.request.method",
+            "http.response.status_code",
+            "http.route",
+        ];
+        assert_eq!(found, expected);
+    }
     for span in &sent.spans {
         assert_eq!(span.span_kind, SpanKind::Server);
+        assert_eq!(span.status, Status::Unset);
         assert_eq!(span.parent_span_id, SpanId::INVALID);
     }
     assert!(sent.resource.contains("venue"), "{}", sent.resource);
@@ -115,6 +133,28 @@ fn every_line_of_a_request_has_the_trace_of_its_span() {
     }
 }
 
+// the caller hangs up while the route works
+#[test]
+fn a_request_without_an_answer_has_its_span_and_its_trace() {
+    let sent = sent_by("info", async || {
+        tokio::select! {
+            biased;
+            _ = send("GET", "/waits", &[]) => panic!("the route never ends"),
+            () = tokio::task::yield_now() => {}
+        }
+    });
+    // The route has begun.
+    sent.line("waits");
+    let [span] = &sent.spans[..] else {
+        panic!("{} spans", sent.spans.len());
+    };
+    assert_eq!(span.name, "GET /waits");
+    let line = sent.line("request aborted");
+    let (trace, id) = (span.span_context.trace_id(), span.span_context.span_id());
+    assert_eq!(line["trace_id"], trace.to_string());
+    assert_eq!(line["span_id"], id.to_string());
+}
+
 #[test]
 fn the_duration_is_counted_by_method_route_and_status() {
     let sent = sent_by("info", async || {
@@ -145,6 +185,11 @@ fn the_duration_is_counted_by_method_route_and_status() {
     assert_eq!((orders.unit.as_str(), orders.count), ("s", 3));
     // Three times 20 ms. In milliseconds it would be 60.
     assert!((0.06..20.0).contains(&orders.sum), "{orders:?}");
+    // The bounds of the semantic conventions. Those of the SDK are for milliseconds.
+    let bounds = [
+        0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
+    ];
+    assert_eq!(orders.bounds, bounds);
     assert_eq!(of("GET", Some("/fails"), "500").count, 1);
     assert_eq!(of("GET", None, "404").count, 2);
     assert_eq!(of("_OTHER", None, "404").count, 2);
@@ -165,11 +210,14 @@ fn a_request_that_fails_sends_no_secret() {
             ("cookie", "bp_session=leak-cookie"),
             ("x-identity", "leak-identity"),
             ("traceparent", "leak-parent"),
+            ("x-forwarded-for", "leak-address"),
         ];
         let status = send("GET", "/fails?token=leak-token&lang=gl", &headers).await;
         assert_eq!(status, 500);
     });
     assert_eq!(sent.spans.len(), 1);
+    let status = &sent.spans[0].status;
+    assert!(matches!(status, Status::Error { .. }), "{status:?}");
     // The cause of the error, and the line of the request.
     assert_eq!(sent.records.len(), 2);
     let request = crate::logging_otlp::field(&sent.records[1], "req");
@@ -182,7 +230,9 @@ fn a_request_that_fails_sends_no_secret() {
         ("lines", format!("{:?}", sent.lines)),
     ];
     for (place, text) in places {
-        for secret in ["bearer", "cookie", "identity", "token", "password"] {
+        for secret in [
+            "address", "bearer", "cookie", "identity", "token", "password",
+        ] {
             let secret = format!("leak-{secret}");
             assert!(!text.contains(&secret), "{secret} in the {place}: {text}");
         }
@@ -227,6 +277,7 @@ fn app() -> Router {
     Router::new()
         .route("/orders/{id}", get(order))
         .route("/fails", get(fails))
+        .route("/waits", get(waits))
         .nest(
             "/v2/inner",
             Router::new().route("/{name}", get(|| async { "inner" })),
@@ -239,6 +290,11 @@ async fn order() {
     tokio::time::sleep(Duration::from_millis(20)).await;
     let active = Context::current().span().span_context().trace_id();
     tracing::info!(active = %active, "works");
+}
+
+async fn waits() {
+    tracing::info!("waits");
+    pending::<()>().await;
 }
 
 async fn fails() -> AppError {

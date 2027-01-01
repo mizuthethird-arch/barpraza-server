@@ -39,6 +39,8 @@ pub struct Number {
     pub labels: BTreeMap<String, String>,
     pub count: u64,
     pub sum: f64,
+    /// The upper ends of the buckets. A counter has none.
+    pub bounds: Vec<f64>,
 }
 
 impl Sent {
@@ -140,25 +142,32 @@ impl PushMetricExporter for Memory {
 fn numbers_in(metrics: &ResourceMetrics) -> Vec<Number> {
     let mut numbers = Vec::new();
     for metric in metrics.scope_metrics().flat_map(|scope| scope.metrics()) {
-        let mut add = |labels: BTreeMap<String, String>, count, sum| {
+        let mut add = |labels: BTreeMap<String, String>, count, sum, bounds| {
             numbers.push(Number {
                 name: metric.name().to_string(),
                 unit: metric.unit().to_string(),
                 labels,
                 count,
                 sum,
+                bounds,
             });
         };
         match metric.data() {
             AggregatedMetrics::U64(MetricData::Sum(sum)) => {
                 for point in sum.data_points() {
                     let value = u32::try_from(point.value()).expect("the number is small");
-                    add(labels(point.attributes()), 1, f64::from(value));
+                    add(labels(point.attributes()), 1, f64::from(value), Vec::new());
                 }
             }
             AggregatedMetrics::F64(MetricData::Histogram(histogram)) => {
                 for point in histogram.data_points() {
-                    add(labels(point.attributes()), point.count(), point.sum());
+                    let bounds = point.bounds().collect();
+                    add(
+                        labels(point.attributes()),
+                        point.count(),
+                        point.sum(),
+                        bounds,
+                    );
                 }
             }
             other => panic!("{} has another kind: {other:?}", metric.name()),
