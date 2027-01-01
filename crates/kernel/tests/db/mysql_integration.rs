@@ -24,7 +24,7 @@ async fn against_a_real_mysql_8_4_pings_the_database() {
 async fn against_a_real_mysql_8_4_runs_up_down_and_up_again_and_stays_idempotent() {
     let db = database(file!(), "runs_up_down_and_up_again").await;
     let pool = create_pool(&db.config(4));
-    let folder = folder(&db);
+    let folder = folder(&db.name);
     write_migrations(&folder);
 
     assert_eq!(up(&pool, &folder).await, FILES);
@@ -49,7 +49,7 @@ async fn against_a_real_mysql_8_4_runs_up_down_and_up_again_and_stays_idempotent
 async fn against_a_real_mysql_8_4_refuses_to_run_when_an_applied_file_changed() {
     let db = database(file!(), "refuses_to_run").await;
     let pool = create_pool(&db.config(4));
-    let folder = folder(&db);
+    let folder = folder(&db.name);
     write_migrations(&folder);
     up(&pool, &folder).await;
 

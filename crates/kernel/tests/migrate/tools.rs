@@ -19,7 +19,7 @@ pub async fn setup(file: &str, test: &str) -> Setup {
     let db = database(file, test).await;
     Setup {
         pool: db.pool(4),
-        folder: folder(&db),
+        folder: folder(&db.name),
         db,
     }
 }

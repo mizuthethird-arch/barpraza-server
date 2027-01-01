@@ -121,10 +121,10 @@ pub async fn cut(connection: &mut MySqlConnection, other: &MySqlPool) {
     run(other, &format!("KILL {id}")).await;
 }
 
-/// An empty folder for migration files, with `down/` in it.
+/// An empty folder for migration files, with `down/` in it. Each test takes its own name.
 #[allow(dead_code)]
-pub fn folder(db: &TestDb) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&db.name);
+pub fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     if folder.exists() {
         fs::remove_dir_all(&folder).expect("the old folder goes away");
     }

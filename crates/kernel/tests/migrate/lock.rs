@@ -48,10 +48,10 @@ async fn up_and_down_wait_for_the_lock() {
     assert_eq!(reverted, ["0001_a.sql"]);
 }
 
-/// Takes a minute: MySQL itself counts the time, so no test clock can shorten it.
+/// MySQL itself counts the time, so no test clock can shorten it.
 #[tokio::test]
-async fn a_runner_gives_up_after_60_seconds() {
-    let setup = setup(file!(), "gives_up_after_60_seconds").await;
+async fn a_runner_gives_up_after_10_seconds() {
+    let setup = setup(file!(), "gives_up_after_10_seconds").await;
     setup.write("0001_a.sql", "CREATE TABLE a (id INT);");
     let mut other = setup.pool.acquire().await.expect("a connection");
     lock(&mut other, TAKE).await;
@@ -62,7 +62,8 @@ async fn a_runner_gives_up_after_60_seconds() {
     assert!(matches!(error, MigrateError::Busy), "{error:?}");
     let text = error.to_string();
     assert!(text.contains("another migration is running"), "{text}");
-    assert!((59..70).contains(&start.elapsed().as_secs()));
+    let waited = start.elapsed();
+    assert!((9..20).contains(&waited.as_secs()), "{waited:?}");
     assert!(setup.tables().await.is_empty());
 }
 

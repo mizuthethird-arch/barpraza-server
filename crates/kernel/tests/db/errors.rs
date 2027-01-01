@@ -97,6 +97,8 @@ fn errors_of_the_library_lose_their_text_too() {
             ErrorCode::Unavailable,
             "database: pool timed out",
         ),
+        // The pool closes when the server goes down.
+        (sqlx::Error::PoolClosed, ErrorCode::Unavailable, ""),
         (sqlx::Error::Io(reset), ErrorCode::Unavailable, ""),
         (sqlx::Error::RowNotFound, ErrorCode::Internal, ""),
         (sqlx::Error::Decode(SECRET.into()), ErrorCode::Internal, ""),
