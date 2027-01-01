@@ -5,16 +5,19 @@ use app::cli::secrets;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, crypto};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const SQL_FILE: &str = "docker/mysql/01-databases.sql";
 const SETTINGS_FILE: &str = "env/dev.env";
 const SETTINGS_EXAMPLE: &str = "env/dev.env.example";
+
+/// Stands in the SQL file before the generator refuses, and must stand there after it.
+const OLD_SQL: &str = "-- as it was\n";
 
 /// The 19 modules with a database, and bus.
 const SCHEMAS: [&str; 20] = [
@@ -339,13 +342,7 @@ fn scripts_secrets_sh_on_a_fresh_machine_runs_the_generator_with_plain_node_with
 fn scripts_secrets_sh_on_a_fresh_machine_works_because_the_generator_uses_node_built_ins_only() {
     // The binary needs no other program: it runs without PATH and any other variable.
     let machine = Machine::new("only_the_binary");
-    let output = Command::new(env!("CARGO_BIN_EXE_barpraza-server"))
-        .arg("secrets")
-        .current_dir(&machine.root)
-        .env_clear()
-        .stdin(Stdio::null())
-        .output()
-        .expect("the server starts");
+    let output = machine.run_program();
     assert!(output.status.success(), "it ends with {}", output.status);
     for path in ["secrets/jwt_signing_keys.txt", SQL_FILE, SETTINGS_FILE] {
         assert!(machine.path(path).is_file(), "{path} is not written");
@@ -384,6 +381,216 @@ fn every_signing_secret_is_made() {
             compose.contains(&format!("file: ./{file}\n")),
             "compose.yaml does not declare {name}"
         );
+    }
+}
+
+// No half secrets
+
+#[test]
+fn an_empty_secret_file_is_an_error() {
+    let machine = Machine::with_secrets("empty");
+    let mut faults = Vec::new();
+    for name in machine.secret_names() {
+        let old = machine.secret(&name);
+        machine.write_secret(&name, "");
+        faults.extend(machine.fault("empty", &[&name]));
+        machine.write_secret(&name, &old);
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn a_password_with_a_quote_a_backslash_or_a_control_character_is_an_error() {
+    let machine = Machine::with_secrets("bad_password");
+    let names = [
+        "mysql_root_password",
+        "db_password_monitor",
+        "db_password_ops",
+        "db_migrator_password_ops",
+    ];
+    let mut faults = Vec::new();
+    for name in names {
+        let old = machine.secret(name);
+        for sign in ['\'', '\\', '\n', '\r', '\t', '\0', '\u{7f}', '\u{85}'] {
+            for text in [
+                format!("planted{sign}password"),
+                format!("planted-password{sign}"),
+            ] {
+                machine.write_secret(name, &text);
+                faults.extend(machine.fault(&format!("with {sign:?}"), &[name]));
+            }
+        }
+        machine.write_secret(name, &old);
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn an_active_kid_that_is_not_in_the_signing_keys_is_an_error() {
+    let machine = Machine::with_secrets("wrong_kid");
+    let key = machine.only_key("jwt_signing_keys");
+    let mut faults = Vec::new();
+    // The second one stands in the file of the keys, but it is not a kid.
+    for kid in ["planted-kid", text(&key, "x")] {
+        machine.write_secret("jwt_active_kid", kid);
+        let names = ["jwt_active_kid", "jwt_signing_keys"];
+        faults.extend(machine.fault("an unknown kid", &names));
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn signing_keys_without_a_key_or_with_half_a_json_are_an_error() {
+    let machine = Machine::with_secrets("no_signing_key");
+    let mut faults = Vec::new();
+    for keys in [
+        r#"{"keys":[]}"#,
+        r#"{"keys":"planted"}"#,
+        r#"{"keys":[{"d":"planted"#,
+        "{}",
+        "planted",
+    ] {
+        machine.write_secret("jwt_signing_keys", keys);
+        faults.extend(machine.fault(keys, &["jwt_signing_keys"]));
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn public_keys_that_do_not_fit_the_signing_keys_are_an_error() {
+    let machine = Machine::with_secrets("wrong_public_keys");
+    let own = machine.only_key("jwt_public_keys");
+    let mut foreign = Machine::with_secrets("foreign_keys").only_key("jwt_public_keys");
+    foreign["kid"] = own["kid"].clone();
+    let with_private_part = machine.only_key("jwt_signing_keys");
+
+    let mut faults = Vec::new();
+    for (what, keys) in [
+        ("another key with the same kid", key_set(&[&foreign])),
+        ("one key too many", key_set(&[&own, &foreign])),
+        ("no key", key_set(&[])),
+        ("the private part", key_set(&[&with_private_part])),
+        ("half a JSON", r#"{"keys":[{"x":"planted"#.to_string()),
+    ] {
+        machine.write_secret("jwt_public_keys", &keys);
+        let names = ["jwt_public_keys", "jwt_signing_keys"];
+        faults.extend(machine.fault(what, &names));
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn vapid_keys_that_are_no_pair_are_an_error() {
+    let machine = Machine::with_secrets("wrong_vapid");
+    let foreign = Machine::with_secrets("foreign_vapid");
+    let mut faults = Vec::new();
+    for names in [
+        ["vapid_private_key", "vapid_public_key"],
+        ["vapid_public_key", "vapid_private_key"],
+    ] {
+        let name = names[0];
+        let old = machine.secret(name);
+        for (what, key) in [
+            ("of another pair", foreign.secret(name)),
+            ("that is no key", "planted".to_string()),
+        ] {
+            machine.write_secret(name, &key);
+            faults.extend(machine.fault(what, &names));
+        }
+        machine.write_secret(name, &old);
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn a_public_key_whose_private_key_is_lost_is_an_error() {
+    let mut faults = Vec::new();
+    for (private, public) in [
+        ("jwt_signing_keys", "jwt_public_keys"),
+        ("vapid_private_key", "vapid_public_key"),
+    ] {
+        let machine = Machine::with_secrets(&format!("lost_{private}"));
+        let file = machine.path(&format!("secrets/{private}.txt"));
+        fs::remove_file(file).expect("the key can be removed");
+        faults.extend(machine.fault("without its private key", &[private, public]));
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn a_link_to_nowhere_and_broken_bytes_are_an_error() {
+    let mut faults = Vec::new();
+    for name in ["db_password_ops", "sms_auth_token", "jwt_active_kid"] {
+        let machine = Machine::with_secrets(&format!("link_{name}"));
+        let file = machine.path(&format!("secrets/{name}.txt"));
+        fs::remove_file(&file).expect("the secret can be removed");
+        symlink("../outside.txt", &file).expect("the link can be made");
+        faults.extend(machine.fault("a link to nowhere", &[name]));
+        let is_written = machine.path("outside.txt").exists();
+        assert!(!is_written, "{name} is written outside of secrets/");
+
+        fs::remove_file(&file).expect("the link can be removed");
+        fs::write(&file, b"planted\xff").expect("the bytes can be written");
+        faults.extend(machine.fault("broken bytes", &[name]));
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn a_wrong_secret_on_a_new_machine_leaves_no_sql() {
+    let machine = Machine::new("wrong_from_the_start");
+    machine.write_secret("db_password_venue", "");
+    assert!(secrets::generate_secrets(&machine.root).is_err());
+    assert!(!machine.path(SQL_FILE).exists(), "the SQL is written");
+}
+
+#[test]
+fn the_program_ends_with_1_and_names_the_file_of_a_wrong_secret() {
+    let machine = Machine::with_secrets("program_refuses");
+    machine.write_secret("db_password_ops", "planted-password\n");
+    machine.write(SQL_FILE, OLD_SQL);
+    let output = machine.run_program();
+    assert_eq!(output.status.code(), Some(1));
+    let fault = machine.fault_of(&printed(&output), &["db_password_ops"]);
+    assert_eq!(fault, None);
+}
+
+// What the generator accepts
+
+#[test]
+fn two_signing_keys_in_another_spacing_are_accepted_when_the_second_one_is_active() {
+    let machine = Machine::with_secrets("two_keys");
+    let other = Machine::with_secrets("two_keys_other");
+    for name in ["jwt_signing_keys", "jwt_public_keys"] {
+        let keys = json!({ "keys": [other.only_key(name), machine.only_key(name)] });
+        machine.write_secret(name, &format!("{keys:#}"));
+    }
+    machine.generate();
+}
+
+#[test]
+fn the_folders_with_secrets_are_open_to_their_owner_only() {
+    let machine = Machine::with_secrets("folder_modes");
+    for folder in ["secrets", "docker/mysql"] {
+        assert_eq!(machine.mode(folder), 0o700, "{folder} on a new machine");
+        machine.set_mode(folder, 0o755);
+    }
+    machine.generate();
+    for folder in ["secrets", "docker/mysql"] {
+        assert_eq!(machine.mode(folder), 0o700, "{folder} that was open");
+    }
+}
+
+#[test]
+fn an_old_secret_file_keeps_its_mode_and_its_content() {
+    let machine = Machine::with_secrets("old_files");
+    let names = machine.secret_names();
+    let before: Vec<String> = names.iter().map(|name| machine.secret(name)).collect();
+    machine.generate();
+    for (name, old) in names.iter().zip(before) {
+        assert!(machine.secret(name) == old, "{name} differs");
+        let mode = machine.mode(&format!("secrets/{name}.txt"));
+        assert_eq!(mode, 0o600, "the mode of {name}");
     }
 }
 
@@ -494,6 +701,58 @@ impl Machine {
 
     fn secret(&self, name: &str) -> String {
         self.read(&format!("secrets/{name}.txt"))
+    }
+
+    fn write_secret(&self, name: &str, value: &str) {
+        self.write(&format!("secrets/{name}.txt"), value);
+    }
+
+    /// Runs the generator, which must refuse. Returns what is wrong with its answer.
+    /// The error may name any file of `names`.
+    fn fault(&self, what: &str, names: &[&str]) -> Option<String> {
+        // Not the real SQL: the generator could write the same text again.
+        self.write(SQL_FILE, OLD_SQL);
+        let fault = match secrets::generate_secrets(&self.root) {
+            Ok(()) => Some("it is accepted".to_string()),
+            Err(error) => self.fault_of(&error, names),
+        };
+        fault.map(|fault| format!("{} {what}: {fault}", names[0]))
+    }
+
+    /// Never returns the error itself: it could hold a secret.
+    fn fault_of(&self, error: &str, names: &[&str]) -> Option<String> {
+        let is_named = |name: &&str| error.contains(&format!("secrets/{name}.txt"));
+        if !names.iter().any(is_named) {
+            return Some("the error does not name the file".to_string());
+        }
+        if error.contains("planted") || self.shows_a_secret(error) {
+            return Some("the error holds a secret".to_string());
+        }
+        if self.read(SQL_FILE) != OLD_SQL {
+            return Some("the SQL is changed".to_string());
+        }
+        None
+    }
+
+    /// Looks also for each long text inside a key set, as its private part.
+    fn shows_a_secret(&self, printed: &str) -> bool {
+        self.secret_names().iter().any(|name| {
+            let bytes = fs::read(self.path(&format!("secrets/{name}.txt"))).unwrap_or_default();
+            let value = String::from_utf8_lossy(&bytes);
+            let mut parts = value.split('"').filter(|part| part.len() >= 10);
+            parts.any(|part| printed.contains(part))
+        })
+    }
+
+    /// Runs the server with the word secrets, without PATH and any other variable.
+    fn run_program(&self) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_barpraza-server"))
+            .arg("secrets")
+            .current_dir(&self.root)
+            .env_clear()
+            .stdin(Stdio::null())
+            .output()
+            .expect("the server starts")
     }
 
     fn password(&self, schema: &str) -> String {
@@ -615,6 +874,10 @@ fn decode(text: &str) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("the value is not base64url: {error}"))
 }
 
+fn key_set(keys: &[&Value]) -> String {
+    json!({ "keys": keys }).to_string()
+}
+
 /// jsonwebtoken takes a private key as PKCS #8, not as a JWK.
 fn private_key(jwk: &Value) -> EncodingKey {
     let [d, x, y] = ["d", "x", "y"].map(|name| decode(text(jwk, name)));
@@ -644,6 +907,10 @@ fn printed(output: &Output) -> String {
 
 fn number_of_different<T: Ord>(values: &[T]) -> usize {
     values.iter().collect::<BTreeSet<_>>().len()
+}
+
+fn assert_no_faults(faults: &[String]) {
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 fn assert_contains(text: &str, part: &str) {
