@@ -3,11 +3,11 @@
 mod common;
 
 use common::{
-    answer_schema, assert_has_all, assert_no_skeleton, asyncapi, follow, keys, load, operation,
+    answer_schema, assert_has_all, assert_no_skeleton, event_fields, follow, keys, load, operation,
     schema, sorted_texts, statuses,
 };
 use contracts::openapi::Document;
-use serde_json::{Value, json};
+use serde_json::json;
 
 // customers T152 data requests
 
@@ -146,11 +146,6 @@ fn customer_erasure_requested_t152_names_the_orders_of_the_customer_so_every_ser
     let order_ids = &data["properties"]["order_ids"];
     assert_eq!(order_ids["type"], "array");
     assert_eq!(order_ids["items"]["type"], "string");
-}
-
-/// The schema of each field of an event, the envelope included.
-fn event_fields(event_type: &str) -> Value {
-    asyncapi()["components"]["messages"][event_type]["payload"]["properties"].take()
 }
 
 // identity T152 internal profile

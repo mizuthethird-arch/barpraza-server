@@ -112,17 +112,17 @@ fn t133_payments_shifts_asks_an_idempotency_key_to_open_and_to_close_a_shift() {
 
 #[test]
 fn t133_payments_shifts_answers_the_refusals_a_caller_must_handle() {
-    assert_answers(
+    assert_payments_declares(
         "post",
         "/shifts",
         &["201", "400", "401", "403", "409", "422"],
     );
-    assert_answers(
+    assert_payments_declares(
         "post",
         "/shifts/{id}/close",
         &["200", "400", "401", "403", "404", "409", "422"],
     );
-    assert_answers("get", "/shifts/current", &["200", "401", "403"]);
+    assert_payments_declares("get", "/shifts/current", &["200", "401", "403"]);
 }
 
 #[test]
@@ -204,13 +204,13 @@ fn t131_payments_split_comps_and_bill_asks_an_idempotency_key_for_split_and_comp
 #[test]
 fn t131_payments_split_comps_and_bill_answers_the_refusals_a_caller_must_handle() {
     for path in ["/orders/{id}/split", "/orders/{id}/comps"] {
-        assert_answers(
+        assert_payments_declares(
             "post",
             path,
             &["201", "400", "401", "403", "404", "409", "422", "503"],
         );
     }
-    assert_answers("post", "/orders/{id}/payments", &["409"]);
+    assert_payments_declares("post", "/orders/{id}/payments", &["409"]);
 }
 
 #[test]
@@ -301,7 +301,7 @@ fn t131_payments_split_comps_and_bill_publishes_payment_comped_from_payments_for
 }
 
 /// An operation of payments declares all of these statuses.
-fn assert_answers(method: &str, path: &str, wanted: &[&str]) {
+fn assert_payments_declares(method: &str, path: &str, wanted: &[&str]) {
     let payments = load("payments");
     let found = statuses(operation(&payments, method, path));
     assert_has_all(&found, wanted, &format!("{method} {path}"));

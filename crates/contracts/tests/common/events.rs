@@ -21,6 +21,13 @@ pub fn asyncapi() -> Value {
     events::asyncapi().expect("asyncapi.yaml loads")
 }
 
+/// The schema of each field of an event, the envelope included.
+pub fn event_fields(event_type: &str) -> Value {
+    let message = asyncapi()["components"]["messages"][event_type].take();
+    assert!(message.is_object(), "there is no event {event_type}");
+    message["payload"]["properties"].clone()
+}
+
 pub fn event(event_type: &str, producer: &str, data: &Value) -> Value {
     json!({
         "id": "0b8f9d4e-5a52-4f0e-9c52-0f4f5f0a1b2c",
@@ -106,20 +113,36 @@ pub fn write_back<T: DeserializeOwned + Serialize>(data: &Value) -> Result<Value
     serde_json::to_value(read).map_err(|error| error.to_string())
 }
 
+/// What shall happen to an event. The error of a refusal names the rule of the contract, or the
+/// struct. A struct that refuses first would hide a rule that the contract has lost.
+#[derive(Clone, Copy)]
+enum Wanted {
+    Accepted,
+    RefusedByRule,
+    RefusedByStruct,
+}
+
 impl Sample {
     fn event(&self) -> Value {
         event(self.event_type, self.producer, &self.data)
     }
 
-    /// What is wrong when the contract does not accept or refuse the event as it should.
-    fn fault(&self, event: &Value, is_allowed: bool, what: &str) -> Option<String> {
-        let problem = match (events::parse(self.event_type, event), is_allowed) {
-            (Ok(accepted), true) if json!(accepted) == *event => return None,
-            (Err(EventError::Refused { .. }), false) => return None,
-            (Ok(_), true) => "it comes back changed".to_string(),
-            (Ok(_), false) => "it is accepted".to_string(),
-            (Err(error), _) => error.to_string(),
+    /// What is wrong when the event is not accepted, or not refused by the one who should refuse.
+    fn fault(&self, event: &Value, wanted: Wanted, what: &str) -> Option<String> {
+        let refused_by = |word: &str| match events::parse(self.event_type, event) {
+            Ok(_) => Some("it is accepted".to_string()),
+            Err(EventError::Refused { reason, .. }) if reason.contains(word) => None,
+            Err(error) => Some(format!("not refused by the {word}: {error}")),
         };
+        let problem = match wanted {
+            Wanted::Accepted => match events::parse(self.event_type, event) {
+                Ok(accepted) if json!(accepted) == *event => None,
+                Ok(_) => Some("it comes back changed".to_string()),
+                Err(error) => Some(error.to_string()),
+            },
+            Wanted::RefusedByRule => refused_by("rule"),
+            Wanted::RefusedByStruct => refused_by("struct"),
+        }?;
         Some(format!("{}, {what}: {problem}", self.event_type))
     }
 
@@ -241,14 +264,19 @@ fn contract_faults(sample: &Sample) -> Vec<String> {
         .iter()
         .map(|gap| format!("{}: {gap}", sample.event_type))
         .collect();
-    faults.extend(sample.fault(&full, true, "every field"));
+    faults.extend(sample.fault(&full, Wanted::Accepted, "every field"));
     // Without a full event that is accepted, a refusal of a changed one says nothing.
     if !faults.is_empty() {
         return faults;
     }
 
     let mut check = |event: &Value, is_allowed: bool, what: &str| {
-        faults.extend(sample.fault(event, is_allowed, what));
+        let wanted = if is_allowed {
+            Wanted::Accepted
+        } else {
+            Wanted::RefusedByRule
+        };
+        faults.extend(sample.fault(event, wanted, what));
     };
     let required_only = sample.with_required_fields_only();
     check(&required_only, true, "only the required fields");
@@ -283,7 +311,6 @@ fn contract_faults(sample: &Sample) -> Vec<String> {
     for field in places_in(&full, "", Value::is_number) {
         let rows = [
             (json!(1250.5), false),
-            (json!(1250.0), false),
             (json!(5_000_000_000_i64), true),
             (json!(-1), sample.may_be_negative(&field)),
         ];
@@ -291,6 +318,12 @@ fn contract_faults(sample: &Sample) -> Vec<String> {
             let changed = with_value(&full, &field, number.clone());
             check(&changed, is_allowed, &format!("{field} is {number}"));
         }
+    }
+    // For JSON schema 1250.0 is an integer, so only the struct refuses it.
+    for field in places_in(&full, "", Value::is_number) {
+        let decimal = with_value(&full, &field, json!(1250.0));
+        let what = format!("{field} is 1250.0");
+        faults.extend(sample.fault(&decimal, Wanted::RefusedByStruct, &what));
     }
     faults.extend(shown_values(sample));
     faults
@@ -432,13 +465,13 @@ fn names_and_values(samples: &[Sample]) -> Vec<(String, Value)> {
 /// `names` are the fields of all samples. An object refuses each one that it does not have itself.
 fn struct_faults(sample: &Sample, names: &[(String, Value)]) -> Vec<String> {
     let full = sample.event();
-    if let Some(fault) = sample.fault(&full, true, "every field") {
+    if let Some(fault) = sample.fault(&full, Wanted::Accepted, "every field") {
         return vec![fault];
     }
 
     let mut faults = Vec::new();
     let mut check_refused = |event: &Value, what: &str| {
-        faults.extend(sample.fault(event, false, what));
+        faults.extend(sample.fault(event, Wanted::RefusedByStruct, what));
     };
     for object in places_in(&full["data"], "/data", Value::is_object) {
         let unknown = with_unknown_field(&full, &object);

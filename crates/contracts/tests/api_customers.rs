@@ -3,7 +3,7 @@
 mod common;
 
 use common::{
-    accept, answer_schema, assert_has_all, assert_no_skeleton, assert_refused, asyncapi, event,
+    accept, answer_schema, assert_has_all, assert_no_skeleton, assert_refused, event, event_fields,
     event_operations, keys, load, operation, parameter, parameters, request_schema, schema,
     schema_reference, statuses, texts,
 };
@@ -86,7 +86,7 @@ fn customers_t150_staff_list_lists_the_usual_items_in_the_detail() {
 
 #[test]
 fn order_created_carries_what_customers_needs_adds_optional_name_phone_and_items() {
-    let data = event_data("order.created");
+    let data = &event_fields("order.created")["data"];
     assert_eq!(
         data["required"],
         json!(["order_id", "number", "channel", "total_cents", "pickup_at"])
@@ -108,11 +108,6 @@ fn order_created_carries_what_customers_needs_lets_checkout_take_an_optional_pho
     let ordering = load("ordering");
     let checkout = schema(&ordering, "PlaceOrder").to_string();
     assert!(checkout.contains("customer_phone"), "{checkout}");
-}
-
-/// The schema of the data of an event.
-fn event_data(event_type: &str) -> Value {
-    asyncapi()["components"]["messages"][event_type]["payload"]["properties"]["data"].take()
 }
 
 // customer.created
@@ -238,7 +233,7 @@ fn identity_t151_profile_post_me_email_confirm_takes_the_token_from_the_mail() {
 
 #[test]
 fn consent_changed_t151_carries_a_kind_of_privacy_marketing_or_push_and_a_boolean_granted() {
-    let fields = event_data("consent.changed")["properties"].take();
+    let fields = &event_fields("consent.changed")["data"]["properties"];
     assert_eq!(
         fields["kind"]["enum"],
         json!(["privacy", "marketing", "push"])
