@@ -169,6 +169,23 @@ fn secrets_in_the_query_hides_in_the_url_and_in_the_parsed_query() {
     }
 }
 
+// a comma or a semicolon does not end the value of a query
+#[test]
+fn a_secret_query_value_with_a_comma_or_a_semicolon_is_hidden_whole() {
+    for name in ["csrf", "signature", "code", "token"] {
+        for sign in [',', ';'] {
+            let path = format!("/api/v1/orders?{name}=leak-a{sign}leak-b&page=2");
+            let hidden = format!("/api/v1/orders?{name}=[REDACTED]&page=2");
+            let output = log_of_request(get_request(&path));
+
+            let req = &output.line("request completed")["req"];
+            assert_eq!(req["url"], hidden);
+            assert_eq!(req["query"], json!({ name: "[REDACTED]", "page": "2" }));
+            assert_eq!(scrub(&path), hidden);
+        }
+    }
+}
+
 // errors > hides a secret URL in the message and in the stack, and keeps the rest
 // Adapted: an error of Rust has no stack. Its debug text takes that place.
 #[test]
@@ -372,20 +389,20 @@ fn any_other_line_keeps_ordinary_fields_as_they_are() {
 }
 
 // lines sent to OpenTelemetry > carry no secret of a request that fails
-// Adapted: Rust has no global log provider. A second output takes the place of the exporter and
-// reads the finished lines: `msg` is the body, the other fields are the attributes.
+// Adapted: it checks that every writer gets the scrubbed line. The case with a real exporter
+// comes with T004.
 #[test]
-fn lines_sent_to_opentelemetry_carry_no_secret_of_a_request_that_fails() {
-    let (stdout, exporter) = (Output::default(), Output::default());
+fn every_writer_gets_the_scrubbed_line_of_a_request_that_fails() {
+    let (first, second) = (Output::default(), Output::default());
     let request = with_hidden_headers(&format!("/api/v1/broken?token={TOKEN}"));
 
-    let outputs = stdout.clone().and(exporter.clone());
+    let outputs = first.clone().and(second.clone());
     log_to("info", outputs, || send(service(), request));
 
-    exporter.line("unhandled request error");
-    assert_hidden(&exporter, &HIDDEN_VALUES);
-    assert_hidden(&exporter, &[TOKEN]);
-    assert_eq!(exporter.text(), stdout.text());
+    second.line("unhandled request error");
+    assert_hidden(&second, &HIDDEN_VALUES);
+    assert_hidden(&second, &[TOKEN]);
+    assert_eq!(second.text(), first.text());
 }
 
 // the part after /rota/calendar/ in url, referer and message
@@ -548,6 +565,7 @@ fn every_secret_key_is_hidden_in_a_line() {
         "x-api-key",
         "X-Forwarded-For",
         "X-Real-IP",
+        "x_real_ip",
     ];
     for key in hidden {
         assert_eq!(
@@ -573,6 +591,7 @@ fn ordinary_keys_stay_in_a_line() {
         "session": "s1",
         "postcode": "15001",
         "x-forwarded-proto": "https",
+        "x-real-ip-count": 2,
     });
 
     assert_eq!(logged(details.clone()), details);
@@ -620,6 +639,18 @@ fn the_cause_of_an_app_error_is_scrubbed() {
     }
 }
 
+// JSON escapes the text already, so the cause has no quotes of its own
+#[test]
+fn the_cause_of_an_app_error_is_plain_text() {
+    for cause in ["stock did not answer", "stock said \"no\""] {
+        let output = log_of(|| {
+            let _answer = AppError::internal(cause.into()).into_response();
+        });
+
+        assert_eq!(output.line("unhandled request error")["cause"], cause);
+    }
+}
+
 // the debug text of these two holds personal data under names that no list knows
 #[test]
 fn a_line_never_holds_the_debug_text_of_an_event_or_an_app_error() {
@@ -651,6 +682,19 @@ fn a_secret_of_any_type_is_replaced_whole_in_a_line() {
         logged(details),
         json!({ "pin": "[REDACTED]", "token": "[REDACTED]", "cookie": "[REDACTED]", "secret": null })
     );
+}
+
+// a one-time code can be a number
+#[test]
+fn a_number_under_code_is_hidden_in_a_line() {
+    let output = log_of(|| {
+        let details = json!({ "code": 987_654 });
+        tracing::info!(code = 987_654, %details, "test");
+    });
+
+    let line = output.line("test");
+    assert_eq!(line["code"], "[REDACTED]");
+    assert_eq!(line["details"], json!({ "code": "[REDACTED]" }));
 }
 
 /// Has the same debug text as the event of the contracts, which the kernel does not know.
