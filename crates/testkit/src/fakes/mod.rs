@@ -7,10 +7,22 @@
 //! assert_eq!(venue.calls.all(), [Call { method: "find_table", arguments: json!({ "table_id": "t1" }) }]);
 //! ```
 
+pub mod booking;
 pub mod catalog;
+pub mod channels;
+pub mod content;
+pub mod customers;
+pub mod fiscal;
+pub mod growth;
 pub mod identity;
+pub mod intel;
+pub mod inventory;
+pub mod notify;
+pub mod ops;
 pub mod ordering;
 pub mod payments;
+pub mod procurement;
+pub mod reports;
 pub mod venue;
 
 use contracts::ports::{PortError, PortFuture};

@@ -311,6 +311,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "time",
+ "uuid",
 ]
 
 [[package]]
@@ -1714,6 +1715,7 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "uuid",
 ]
 
 [[package]]

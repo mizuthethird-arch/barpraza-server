@@ -1,1 +1,24 @@
 //! The calls to intel.
+
+use serde::{Deserialize, Serialize};
+
+use super::PortFuture;
+
+pub trait IntelPort: Send + Sync {
+    /// A provider that fails is an answer too: `unavailable`, and the stored weather stays.
+    fn weather_sync(&self) -> PortFuture<'_, WeatherRun>;
+
+    /// Running it again replaces the forecast of the day. `Refused(feature_disabled)` while its
+    /// flag is off.
+    fn forecast_tomorrow(&self) -> PortFuture<'_, ForecastRun>;
+}
+
+/// How many days of weather were stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeatherRun {}
+
+/// The forecast of a day, and the matches that were drafted for the agenda.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForecastRun {}
