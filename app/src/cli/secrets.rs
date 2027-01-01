@@ -360,7 +360,11 @@ fn name_of(line: &str) -> Option<&str> {
 }
 
 /// A folder that only its owner can open, also when it was there before.
+/// A link is refused: it would put the secrets into another folder.
 fn create_private_folder(path: &Path) -> Result<(), String> {
+    if path.is_symlink() {
+        return Err(format!("{} is a link, not a folder", path.display()));
+    }
     fs::create_dir_all(path).map_err(|error| failed(path, error))?;
     set_mode(path, 0o700)
 }
