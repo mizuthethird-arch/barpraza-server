@@ -149,13 +149,7 @@ impl Sample {
     /// The schema of a place in the event. A place that the contract does not know stops the test:
     /// an empty answer would read as "not required" and skip checks without a word.
     fn schema_at(&self, place: &str) -> &'static Value {
-        place
-            .split('/')
-            .skip(1)
-            .try_fold(payload(self.event_type), |schema, key| {
-                let items = schema.get("items");
-                items.or_else(|| schema.get("properties")?.get(key))
-            })
+        schema_at(payload(self.event_type), place)
             .unwrap_or_else(|| panic!("{}: the contract has no {place}", self.event_type))
     }
 
@@ -212,6 +206,14 @@ impl Sample {
     }
 }
 
+/// The schema of a place inside of a value, such as "/items/0/qty".
+pub(super) fn schema_at<'a>(schema: &'a Value, place: &str) -> Option<&'a Value> {
+    place.split('/').skip(1).try_fold(schema, |schema, key| {
+        let items = schema.get("items");
+        items.or_else(|| schema.get("properties")?.get(key))
+    })
+}
+
 /// The schema of an event, as asyncapi.yaml has it. `open_asyncapi` keeps it under `contract`.
 fn payload(event_type: &str) -> &'static Value {
     static DOCUMENT: OnceLock<Value> = OnceLock::new();
@@ -220,7 +222,7 @@ fn payload(event_type: &str) -> &'static Value {
 }
 
 /// What a sample lacks of its schema. No other check sees a field that its struct lacks too.
-fn gaps(value: &Value, schema: &Value, place: &str) -> Vec<String> {
+pub(super) fn gaps(value: &Value, schema: &Value, place: &str) -> Vec<String> {
     match value {
         Value::Null => vec![format!("{place} is null in the sample")],
         Value::Array(items) if items.is_empty() => {
@@ -249,7 +251,7 @@ pub fn assert_events_follow_the_contract(samples: &[Sample]) {
     assert_no_faults(samples.iter().flat_map(contract_faults).collect());
 }
 
-fn assert_no_faults(faults: Vec<String>) {
+pub(super) fn assert_no_faults(faults: Vec<String>) {
     assert!(
         faults.is_empty(),
         "{} faults:\n{}",
@@ -594,7 +596,7 @@ fn with_other_texts(sample: &Sample, event: &Value) -> Vec<(String, Value)> {
 // Places in an event, as JSON pointers
 
 /// Every place whose value is of a kind, also inside of lists. The value itself stands at `place`.
-fn places_in(value: &Value, place: &str, is_kind: fn(&Value) -> bool) -> Vec<String> {
+pub(super) fn places_in(value: &Value, place: &str, is_kind: fn(&Value) -> bool) -> Vec<String> {
     let mut places = Vec::new();
     if is_kind(value) {
         places.push(place.to_string());
@@ -606,7 +608,7 @@ fn places_in(value: &Value, place: &str, is_kind: fn(&Value) -> bool) -> Vec<Str
 }
 
 /// Every item of every list in a value.
-fn list_items_in(value: &Value, place: &str) -> Vec<String> {
+pub(super) fn list_items_in(value: &Value, place: &str) -> Vec<String> {
     let mut items = Vec::new();
     for (inner_place, inner) in inside(value, place) {
         items.extend(list_items_in(inner, &inner_place));
@@ -618,7 +620,7 @@ fn list_items_in(value: &Value, place: &str) -> Vec<String> {
 }
 
 /// Every field of every object in a value.
-fn fields_in(value: &Value, place: &str) -> Vec<String> {
+pub(super) fn fields_in(value: &Value, place: &str) -> Vec<String> {
     let mut fields = Vec::new();
     for (inner_place, inner) in inside(value, place) {
         fields.extend(fields_in(inner, &inner_place));
@@ -645,13 +647,13 @@ fn inside<'a>(value: &'a Value, place: &str) -> Vec<(String, &'a Value)> {
     }
 }
 
-fn with_value(event: &Value, place: &str, value: Value) -> Value {
+pub(super) fn with_value(event: &Value, place: &str, value: Value) -> Value {
     let mut event = event.clone();
     *event.pointer_mut(place).expect("the place exists") = value;
     event
 }
 
-fn with_unknown_field(event: &Value, object: &str) -> Value {
+pub(super) fn with_unknown_field(event: &Value, object: &str) -> Value {
     with_field(event, object, "unknown", json!("x"))
 }
 
@@ -661,7 +663,7 @@ fn with_field(event: &Value, object: &str, name: &str, value: Value) -> Value {
     event
 }
 
-fn without_field(event: &Value, field: &str) -> Value {
+pub(super) fn without_field(event: &Value, field: &str) -> Value {
     let (object, key) = field.rsplit_once('/').expect("a field has a place");
     let mut event = event.clone();
     event
