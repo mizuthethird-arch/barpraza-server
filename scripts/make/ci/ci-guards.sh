@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Lists the guard files that the last commit changes against its first parent. On a pull
-# request that is everything the branch changes. It is never red for what it finds: the
-# reviewer reads the list.
+# Lists the guard files and links that the last commit changes against its first parent. On
+# a pull request that is everything the branch changes. It is never red for what it finds:
+# the reviewer reads the list.
 set -euo pipefail
 
 guard_files=(
@@ -17,21 +17,27 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     exec >> "$GITHUB_STEP_SUMMARY"
 fi
 
-# 1 means that there is no such commit, any other number that git failed.
-code=0
-git rev-parse --verify --quiet 'HEAD^1' > /dev/null || code=$?
-if [ "$code" -eq 1 ]; then
+# The parents stand above the first empty line, and a message can hold such a line too. Not
+# `git rev-parse HEAD^1`: it answers the same for a first commit and for a shallow clone.
+commit=$(git cat-file commit HEAD)
+header=${commit%%$'\n\n'*}
+if ! grep -q '^parent ' <<< "$header"; then
     echo "Guard files: nothing to compare, this is the first commit."
     exit 0
-elif [ "$code" -ne 0 ]; then
-    echo "git failed with $code" >&2
-    exit "$code"
 fi
 
 # One name in each line, also when it holds a line end, and without the signs that would
 # hide a part of the summary.
-files=$(git diff --name-only --no-renames -z 'HEAD^1' HEAD -- "${guard_files[@]}" |
-    tr '\001-\037\177' ' ' | tr '\0' '\n' | tr -d '`<|')
+one_in_each_line() {
+    tr '\001-\037\177' ' ' | tr '\0' '\n' | tr -d '`<|'
+}
+
+guards=$(git diff --name-only --no-renames -z 'HEAD^1' HEAD -- "${guard_files[@]}" | one_in_each_line)
+# A link can take the place of a guard file, so each one counts. git prints a line with the
+# modes before each name; the second mode is the new one, and 120000 is a link.
+links=$(git diff --raw --no-renames -z 'HEAD^1' HEAD -- | one_in_each_line |
+    awk 'NR % 2 == 1 { is_link = ($2 == "120000"); next } is_link')
+files=$(printf '%s\n' "$guards" "$links" | sed '/^$/d' | LC_ALL=C sort -u)
 if [ -z "$files" ]; then
     echo "Guard files: none changed."
 else

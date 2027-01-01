@@ -10,11 +10,12 @@ const SCRIPT: &str = "ci-commits.sh";
 /// The first commit of dev that is not checked any more.
 const START: &str = "2816bffbd4e647dd03814b34fe8185fb633f15a5";
 
-const RULES: [&str; 7] = [
+const RULES: [&str; 8] = [
     "author-address",
     "committer-address",
     "credit-line",
     "skip-word",
+    "octopus-merge",
     "empty-range",
     "start-missing",
     "forbidden-file",
@@ -111,6 +112,8 @@ fn good_commits_are_accepted() -> Checked {
     range.add(format!("planted\n\nThe word {credit} is not first."), &[])?;
     range.add("planted\n\nGenerated files stay out.", &[])?;
     range.add("planted words that explain how to skip ci", &[])?;
+    // Words that only look like the parents of a merge.
+    range.add("planted\n\nparent a\nparent b\nparent c", &[])?;
 
     // Without a value the range ends at HEAD.
     for end in [vec![], vec![("CI_END", "")]] {
@@ -200,6 +203,88 @@ fn credit_lines_are_refused() -> Checked {
     Ok(())
 }
 
+/// Signs that make a list, a quote or bold text do not hide a credit line.
+#[test]
+fn credit_lines_behind_signs_are_refused() -> Checked {
+    let range = Range::new("commits-credits-signs")?;
+    let mut faults = Vec::new();
+    for credit in credit_starts() {
+        for signs in [
+            "-", "*", ">", "_", "- ", "* ", "> ", "**", "__", "***", "-\t", "  - ", "\t* ", "> > ",
+            ">> ", "- **", "> - _", "* * ", "_ -*> ",
+        ] {
+            let line = format!("{signs}{credit} planted");
+            faults.extend(range.add(&line, &["credit-line"])?);
+            // The text around it matters in the same way for each credit line.
+            if credit == credit_starts()[0] {
+                let message = format!("planted\n\nText.\n{line}\nMore text.");
+                faults.extend(range.add(message, &["credit-line"])?);
+            }
+        }
+        let message = format!("planted\n\n- {}", credit.to_lowercase());
+        faults.extend(range.add(message, &["credit-line"])?);
+    }
+    let message = format!("Merge\n\n- {} planted", credit_starts()[0]);
+    let merge = merge_branches(&range.planted, 1, &message)?;
+    faults.push(format!("credit-line: {merge}"));
+    assert_refused("signs before a credit line", &range.check()?, &faults);
+    Ok(())
+}
+
+#[test]
+fn credit_lines_with_signs_before_the_colon_are_refused() -> Checked {
+    let range = Range::new("commits-credits-colon")?;
+    let mut faults = Vec::new();
+    for credit in credit_starts() {
+        let Some(words) = credit.strip_suffix(':') else {
+            continue;
+        };
+        for line in [
+            format!("**{words}**: planted"),
+            format!("**{words}:** planted"),
+            format!("__{words}__: planted"),
+            format!("_{words}_: planted"),
+            format!("- **{words}** : planted"),
+            format!("> *{words}*\t: planted"),
+            format!("{words} : planted"),
+            format!("{words}-: planted"),
+            format!("{words}>: planted"),
+            format!("**{}**: planted", words.to_uppercase()),
+        ] {
+            faults.extend(range.add(format!("planted\n\n{line}"), &["credit-line"])?);
+        }
+    }
+    assert_eq!(faults.len(), 20, "two credit lines have a colon");
+    assert_refused("signs before the colon", &range.check()?, &faults);
+    Ok(())
+}
+
+#[test]
+fn harmless_lines_with_signs_are_accepted() -> Checked {
+    let range = Range::new("commits-harmless-signs")?;
+    for credit in credit_starts() {
+        range.add(format!("planted\n\n- The word {credit} is not first."), &[])?;
+        range.add(format!("planted\n\n**Text** {credit} planted"), &[])?;
+        // Without its colon it is only a word.
+        if let Some(words) = credit.strip_suffix(':') {
+            range.add(format!("planted\n\n- {words} is a planted word"), &[])?;
+            range.add(format!("planted\n\n**{words}** planted: text"), &[])?;
+        }
+    }
+    for text in [
+        "- Generated files stay out.",
+        "* **Generated** tables by hand",
+        "> A planted quote: text",
+        "- planted\n- - planted\n***\n---\n___",
+        "__planted__: text",
+    ] {
+        range.add(format!("planted\n\n{text}"), &[])?;
+    }
+    let run = range.check()?;
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    Ok(())
+}
+
 #[test]
 fn skip_words_are_refused() -> Checked {
     let range = Range::new("commits-skip-words")?;
@@ -235,6 +320,86 @@ fn every_commit_of_the_range_is_checked() -> Checked {
         planted.git(&["commit", "--quiet", "--allow-empty", "--message", "planted"])?;
     }
     assert_refused("each commit", &range.check()?, &faults);
+    Ok(())
+}
+
+/// Merges this number of new branches into dev and gives the merge. Its parents are dev and
+/// the branches.
+fn merge_branches(planted: &Planted, count: usize, message: &str) -> Checked<String> {
+    let dev = planted.head()?;
+    let names: Vec<String> = (1..=count).map(|number| format!("side-{number}")).collect();
+    for name in &names {
+        planted.git(&["checkout", "--quiet", "-B", name, &dev])?;
+        planted.write(&format!("{name}-{dev}.txt"), "")?;
+        planted.commit("A good commit")?;
+    }
+    planted.git(&["checkout", "--quiet", "dev"])?;
+    let mut merge = vec!["merge", "--quiet", "--no-ff", "--message", message];
+    merge.extend(names.iter().map(String::as_str));
+    planted.git(&merge)?;
+
+    let parents = planted.git(&["log", "-1", "--format=%P"])?;
+    let parents = parents.split_whitespace().count();
+    assert_eq!(parents, count + 1, "the parents of the planted merge");
+    planted.head()
+}
+
+/// The leak scan sees nothing that a merge with more than two parents adds.
+#[test]
+fn merges_with_more_than_two_parents_are_refused() -> Checked {
+    let range = Range::new("commits-octopus")?;
+    let planted = &range.planted;
+    merge_branches(planted, 1, "Merge")?;
+    let run = range.check()?;
+    assert_eq!(run.code, Some(0), "two parents: {}", run.text);
+
+    let three = format!("octopus-merge: {}", merge_branches(planted, 2, "Merge")?);
+    let run = range.check()?;
+    assert_refused("three parents", &run, std::slice::from_ref(&three));
+
+    // The first one is not the newest commit any more, and the other faults are named too.
+    let message = format!("planted {}", skip_words()[0]);
+    let commit = merge_branches(planted, 3, &message)?;
+    let faults = [
+        three,
+        format!("octopus-merge: {commit}"),
+        format!("skip-word: {commit}"),
+    ];
+    planted.commit("A good commit")?;
+    assert_refused("three and four parents", &range.check()?, &faults);
+    Ok(())
+}
+
+/// On a pull request the merge can stand on the branch.
+#[test]
+fn octopus_merge_of_a_branch_is_refused() -> Checked {
+    let range = Range::new("commits-octopus-branch")?;
+    let planted = &range.planted;
+    let commit = merge_branches(planted, 2, "Merge")?;
+    planted.git(&["branch", "pull-request"])?;
+    planted.git(&["reset", "--quiet", "--hard", &range.start])?;
+    planted.merge("pull-request", "Merge")?;
+    let fault = [format!("octopus-merge: {commit}")];
+    let run = range.check_with(&[("CI_END", "HEAD^2")])?;
+    assert_refused("up to HEAD^2", &run, &fault);
+    assert_refused("up to HEAD", &range.check()?, &fault);
+    Ok(())
+}
+
+#[test]
+fn octopus_merge_outside_the_range_is_not_checked() -> Checked {
+    let planted = Planted::with_git("commits-octopus-outside")?;
+    planted.commit("The first commit")?;
+    merge_branches(&planted, 2, "Merge")?;
+    let start = merge_branches(&planted, 3, "Merge")?;
+    planted.commit("A good commit")?;
+    let run = planted.run_script(SCRIPT, &[("CI_START", &start)])?;
+    assert_eq!(run.code, Some(0), "up to the start: {}", run.text);
+
+    merge_branches(&planted, 2, "Merge")?;
+    let range = [("CI_START", start.as_str()), ("CI_END", "HEAD^1")];
+    let run = planted.run_script(SCRIPT, &range)?;
+    assert_eq!(run.code, Some(0), "behind the end: {}", run.text);
     Ok(())
 }
 

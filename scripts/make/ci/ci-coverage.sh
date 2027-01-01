@@ -12,6 +12,10 @@ has_code() { # <folder of a crate>
     [ -d "$1/src" ] && grep -RqF 'fn ' "$1/src"
 }
 
+a_test_failed() { # <output of make>
+    grep -qE '^(test result: FAILED|error: test failed)' <<< "$1"
+}
+
 for folder in app crates/* modules/*; do
     # Without any crate in it, crates/* stays as it is.
     if [ ! -f "$folder/Cargo.toml" ]; then
@@ -25,14 +29,19 @@ for folder in app crates/* modules/*; do
     esac
 
     if has_code "$folder"; then
-        measured=$((measured + 1))
         code=0
         output=$(make -f Makefile coverage "m=$name" 2>&1) || code=$?
         printf '%s\n' "$output"
         # The row TOTAL holds regions, functions and lines, each as: all, missed, percent.
-        lines=$(awk '$1 == "TOTAL" { lines = $10 } END { print lines }' <<< "$output")
+        # This takes the number of all lines and the percent from the last one.
+        total=$(awk '$1 == "TOTAL" { total = $8 " " $10 } END { print total }' <<< "$output")
+        lines=${total#* }
         lines=${lines%\%}
-        if [ "$code" -ne 0 ] || [[ ! $lines =~ ^[0-9]+\.[0-9]+$ ]] || [ "${lines%.*}" -lt "$limit" ]; then
+        # A crate with only traits has no line to measure, and llvm-cov ends with an error.
+        # A failing test can print such a row itself.
+        if [ "$total" = '0 -' ] && ! a_test_failed "$output"; then
+            result='no code yet'
+        elif [ "$code" -ne 0 ] || [[ ! $lines =~ ^[0-9]+\.[0-9]+$ ]] || [ "${lines%.*}" -lt "$limit" ]; then
             result=FAIL
             exit_code=1
         elif [ "${lines%.*}" -lt "$target" ]; then
@@ -44,6 +53,9 @@ for folder in app crates/* modules/*; do
         # llvm-cov ends with an error on a crate without code.
         lines=-
         result='no code yet'
+    fi
+    if [ "$result" != 'no code yet' ]; then
+        measured=$((measured + 1))
     fi
     table+=$'\n'"| \`${name//[\`<|]/}\` | ${lines:--} | $limit | $result |"
 done

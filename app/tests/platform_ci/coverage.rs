@@ -39,6 +39,9 @@ fn table(lines: &str) -> String {
     )
 }
 
+/// What llvm-cov prints for a crate without a line to measure, such as one with only traits.
+const NOTHING_TO_MEASURE: &str = "TOTAL 0 0 - 0 0 - 0 0 - 0 0 -\n";
+
 /// A workspace whose crates have code and are covered well.
 fn workspace(name: &str, crates: &[&str]) -> Checked<Planted> {
     let planted = Planted::new(name)?;
@@ -212,6 +215,14 @@ fn run_that_measures_nothing_is_red() -> Checked {
     let run = planted.run_script(SCRIPT, &[])?;
     assert!(run.is_red(), "no crate is measured: {}", run.text);
 
+    // make is called for these two, but they have no line to measure.
+    add_trait_crate(&planted, "app")?;
+    add_trait_crate(&planted, "crates/kernel")?;
+    let run = planted.assert_red("a run with only traits", SCRIPT, &[])?;
+    assert_row(&run.summary, ["app", "-", "75", "no code yet"]);
+    assert_row(&run.summary, ["kernel", "-", "75", "no code yet"]);
+
+    planted.answer("kernel", &table("98.76"), 0)?;
     planted.write("crates/kernel/src/lib.rs", "fn start() {}\n")?;
     let run = planted.run_script(SCRIPT, &[])?;
     assert!(run.is_green(), "one crate is measured: {}", run.text);
@@ -239,4 +250,91 @@ fn crate_without_a_table_or_with_an_error_is_red() -> Checked {
         assert_row(&run.summary, ["kernel", "98.76", "75", "ok"]);
     }
     planted.assert_red_without("make", SCRIPT)
+}
+
+fn add_trait_crate(planted: &Planted, folder: &str) -> Checked {
+    add_crate(
+        planted,
+        folder,
+        "pub trait Clock {\n    fn now(&self);\n}\n",
+    )?;
+    let name = folder.rsplit('/').next().unwrap_or(folder);
+    planted.answer(name, NOTHING_TO_MEASURE, 2)
+}
+
+/// The number of make does not matter then.
+#[test]
+fn crate_without_a_line_to_measure_has_no_code_yet() -> Checked {
+    let planted = workspace("coverage-traits", &["app"])?;
+    add_trait_crate(&planted, "crates/kernel")?;
+    add_trait_crate(&planted, "modules/identity")?;
+    // Only the lines count, not the regions and the functions.
+    let only_lines = "TOTAL 3 0 100.00% 1 0 100.00% 0 0 - 0 0 -\n";
+    let long = format!("{}{NOTHING_TO_MEASURE}{}", long_text(), long_text());
+    // Only at the start of a line these words mean that a test failed.
+    let words =
+        format!("the words test result: FAILED and error: test failed\n{NOTHING_TO_MEASURE}");
+    for output in [NOTHING_TO_MEASURE, only_lines, &long, &words] {
+        for code in [0, 1, 2, 101] {
+            planted.answer("kernel", output, code)?;
+            let run = planted.run_script(SCRIPT, &[])?;
+            let printed = planted.run_script_with(SCRIPT, &[], false)?;
+            for (run, table) in [(&run, &run.summary), (&printed, &printed.text)] {
+                assert_eq!(run.code, Some(0), "make ends with {code}: {}", run.text);
+                assert_row(table, ["app", "98.76", "75", "ok"]);
+                assert_row(table, ["kernel", "-", "75", "no code yet"]);
+                assert_row(table, ["identity", "-", "95", "no code yet"]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// It hides no red crate, before it or behind it.
+#[test]
+fn crate_without_a_line_to_measure_hides_no_red_one() -> Checked {
+    let planted = workspace("coverage-traits-red", &["app", "modules/venue"])?;
+    add_trait_crate(&planted, "crates/kernel")?;
+    for (red, good) in [("app", "venue"), ("venue", "app")] {
+        planted.answer(red, &table("45.67"), 2)?;
+        planted.answer(good, &table("98.76"), 0)?;
+        let run = planted.assert_red(&format!("{red} under its limit"), SCRIPT, &[])?;
+        assert_row(&run.summary, [red, "45.67", "75", "FAIL"]);
+        assert_row(&run.summary, ["kernel", "-", "75", "no code yet"]);
+        assert_row(&run.summary, [good, "98.76", "75", "ok"]);
+    }
+    Ok(())
+}
+
+/// Only 0 lines and `-` in the last row TOTAL mean that there is nothing to measure, and only
+/// when no test failed: a failing test can print such a row itself.
+#[test]
+fn table_that_only_looks_empty_is_red() -> Checked {
+    let planted = workspace("coverage-looks-empty", &["app", "crates/kernel"])?;
+    let failed = "test result: FAILED. 0 passed; 1 failed\n";
+    let real_row_behind = format!("{NOTHING_TO_MEASURE}{}", table("45.67"));
+    for output in [
+        "",
+        "lib.rs 0 0 - 0 0 - 0 0 - 0 0 -\n",
+        "SUBTOTAL 0 0 - 0 0 - 0 0 - 0 0 -\n",
+        "TOTAL\n",
+        "TOTAL 0 0 - 0 0 - 0 0 0.00% 0 0 -\n",
+        "TOTAL 0 0 - 0 0 - 7 7 - 0 0 -\n",
+        "TOTAL 0 0 - 0 0 - 7 7 0.00% 0 0 -\n",
+        "TOTAL 0 0 - 0 0 - 10 0 100.00% 0 0 -\n",
+        &format!("{NOTHING_TO_MEASURE}{failed}"),
+        &format!("{NOTHING_TO_MEASURE}error: test failed\n"),
+        &format!("{failed}{NOTHING_TO_MEASURE}{}", long_text()),
+        &real_row_behind,
+    ] {
+        planted.answer("kernel", output, 2)?;
+        let output: String = output.chars().take(100).collect();
+        let run = planted.assert_red(&format!("the output {output:?}"), SCRIPT, &[])?;
+        let mut rows = rows(HEADER, &run.summary);
+        rows.retain(|row| row[0] == "kernel");
+        assert_eq!(rows.len(), 1, "{output:?}: {}", run.summary);
+        assert_eq!(rows[0][3], "FAIL", "{output:?}: {}", run.summary);
+        assert_row(&run.summary, ["app", "98.76", "75", "ok"]);
+    }
+    Ok(())
 }

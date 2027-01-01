@@ -54,8 +54,69 @@ trap 'rm -f "$log"' EXIT
 result=ok
 
 fail() {
-    echo "$kind tests: $1"
+    # A line end in a path must not start a new line: it could be an order to GitHub.
+    echo "$kind tests: ${1//[[:cntrl:]]/ }"
     result=FAIL
+}
+
+# cargo builds these files by itself: tests/a.rs, tests/a/main.rs, the same below src/bin/,
+# src/lib.rs and src/main.rs.
+is_root() { # <path inside the crate>
+    [[ $1 =~ ^((tests|src/bin)/[^./][^/]*(/main)?|src/(lib|main))\.rs$ ]]
+}
+
+# Is there a line `mod <name>;` for this file in a file of its module?
+has_mod_line() { # <crate> <path inside the crate>
+    local crate=$1 folder=${2%/*} name=${2##*/}
+    name=${name%.rs}
+    if [ "$name" = mod ]; then
+        name=${folder##*/}
+        folder=${folder%/*}
+    fi
+    # Any other sign cannot stand in a mod line, but it could mean something to grep.
+    if [[ $name == *[![:alnum:]_]* ]]; then
+        return 1
+    fi
+    local parents=("$crate/$folder"/{main,lib,mod}.rs)
+    # In a root `mod x;` means the file beside it, not the one in the folder of its name.
+    if ! is_root "$folder.rs"; then
+        parents+=("$crate/$folder.rs")
+    fi
+    if [ "$folder" = tests ]; then
+        parents+=("$crate"/tests/*.rs)
+    fi
+    local public='(pub[[:blank:]]*(\([^)]*\))?[[:blank:]]*)?'
+    grep -qsE "^[[:blank:]]*${public}mod[[:blank:]]+(r#)?$name[[:blank:]]*;" "${parents[@]}"
+}
+
+# cargo never compiles a file that no mod line names, so a red test in it stays unseen.
+check_mod_lines() { # <tests or src>
+    local crate file lost=()
+    for crate in app crates/* modules/*; do
+        if [ ! -d "$crate/$1" ]; then
+            continue
+        fi
+        find -L "$crate/$1" -name '*.rs' ! -type d -print0 > "$log" || fail "the search for files failed"
+        while IFS= read -r -d '' file; do
+            if ! is_root "${file#"$crate/"}" && ! has_mod_line "$crate" "${file#"$crate/"}"; then
+                lost+=("$file")
+            fi
+        done < "$log"
+    done
+    if [ "${#lost[@]}" -gt 0 ]; then
+        fail "no mod line names these files:"
+        printf -- '- %s\n' "${lost[@]//[[:cntrl:]]/ }"
+    fi
+}
+
+# A [[test]] can name a file outside of tests/, and this script would not know it.
+check_own_targets() {
+    local file
+    for file in app/Cargo.toml crates/*/Cargo.toml modules/*/Cargo.toml; do
+        if grep -qsE "^[[:blank:]]*\[\[[[:blank:]]*[\"']?test[\"']?[[:blank:]]*\]\]" "$file"; then
+            fail "own test target: $file"
+        fi
+    done
 }
 
 # cargo is never started again after a red test: a second try would hide a race.
@@ -86,6 +147,14 @@ check_log() {
         sed 's/^/- /' <<< "$missing"
     fi
 }
+
+case $kind in
+unit) check_mod_lines src ;;
+integration)
+    check_mod_lines tests
+    check_own_targets
+    ;;
+esac
 
 tests=0
 if [ "${#expected[@]}" -gt 0 ]; then
