@@ -4,6 +4,7 @@
 //! 2. One test for each of `assert_events_follow_the_contract`, `assert_structs_refuse_by_themselves`
 //!    and `assert_structs_write_back_what_they_read`. The second one takes the name of its own test:
 //!    a name copied from another table turns red.
+//!    The first two also check that no error shows a value of the body.
 //! 3. The structs, and their lines in `check_struct`.
 
 use std::path::Path;
@@ -31,16 +32,35 @@ pub fn event(event_type: &str, producer: &str, data: &Value) -> Value {
     })
 }
 
+/// What the kitchen prints, in `order.items_sent`.
+pub fn ticket() -> Value {
+    json!({
+        "number": "12",
+        "channel": "table",
+        "table_label": "4",
+        "items": [{ "id": "i1", "name": "Pulpo á feira", "qty": 2, "note": null }],
+    })
+}
+
+pub fn items_sent(ticket: Option<Value>) -> Value {
+    let mut data = json!({ "order_id": "o1", "item_ids": ["i1"], "station": "kitchen" });
+    if let Some(ticket) = ticket {
+        data["ticket"] = ticket;
+    }
+    event("order.items_sent", "ordering", &data)
+}
+
 pub fn accept(event_type: &str, event: &Value, what: &str) -> EventEnvelope {
     events::parse(event_type, event)
         .unwrap_or_else(|error| panic!("{event_type}, {what}: not accepted: {error}\n{event}"))
 }
 
-/// The contract itself must refuse the event. An unknown type or an unreadable asyncapi.yaml is no refusal.
+/// The contract itself must refuse the event. An unknown type or an unreadable asyncapi.yaml is no
+/// refusal, and a struct that refuses would hide a rule that the contract has lost.
 pub fn assert_refused(event_type: &str, event: &Value, what: &str) {
     let result = events::parse(event_type, event);
     assert!(
-        matches!(result, Err(EventError::Refused { .. })),
+        matches!(&result, Err(EventError::Refused { reason, .. }) if reason.contains("rule")),
         "{event_type}, {what}: expected a refusal, got {result:?}"
     );
 }
@@ -52,6 +72,23 @@ pub fn assert_no_event(name: &str) {
         matches!(result, Err(EventError::UnknownType(_))),
         "{name}: expected an unknown type, got {result:?}"
     );
+}
+
+/// Who sends an event and who reads it: one "notifyConsumeAlertRaised:receive" for each operation
+/// of asyncapi.yaml, sorted.
+pub fn event_operations(event_type: &str) -> Vec<String> {
+    let channel = format!("#/channels/{event_type}");
+    let document = asyncapi();
+    let operations = document["operations"].as_object().into_iter().flatten();
+    let mut operations: Vec<String> = operations
+        .filter(|(_, operation)| operation["channel"]["$ref"] == channel)
+        .map(|(name, operation)| {
+            let action = operation["action"].as_str().unwrap_or("nothing");
+            format!("{name}:{action}")
+        })
+        .collect();
+    operations.sort();
+    operations
 }
 
 /// An event with every field that asyncapi.yaml declares.
@@ -115,6 +152,19 @@ impl Sample {
     fn may_be_negative(&self, field: &str) -> bool {
         let minimum = self.schema_at(field)["minimum"].as_i64();
         minimum.is_none_or(|minimum| minimum < 0)
+    }
+
+    /// A text that needs a form, such as a phone or a date.
+    fn has_form(&self, place: &str) -> bool {
+        let schema = self.schema_at(place);
+        schema.get("format").is_some() || schema.get("pattern").is_some()
+    }
+
+    /// A text for which the contract sets no rule.
+    fn is_free_text(&self, place: &str) -> bool {
+        let schema = self.schema_at(place);
+        let rules = ["const", "enum", "format", "pattern"];
+        rules.iter().all(|rule| schema.get(rule).is_none())
     }
 
     fn with_required_fields_only(&self) -> Value {
@@ -242,7 +292,72 @@ fn contract_faults(sample: &Sample) -> Vec<String> {
             check(&changed, is_allowed, &format!("{field} is {number}"));
         }
     }
+    faults.extend(shown_values(sample));
     faults
+}
+
+/// A text and a number that stand in no sample and in no contract.
+const MARKER_TEXT: &str = "text-of-the-body";
+const MARKER_NUMBER: i64 = 918_273_645;
+
+/// An error can reach a log, and a body can hold personal data. So no error shows a marker that
+/// stands in the body: as a text, a number, a list item, a field name or the value of a neighbour.
+/// A marker does not fit where a text needs a form. There the value of the sample is the marker.
+fn shown_values(sample: &Sample) -> Vec<String> {
+    let full = sample.event();
+    let mut events = Vec::new();
+    for place in places_in(&full, "", |_| true) {
+        for marker in [
+            json!(MARKER_TEXT),
+            json!(MARKER_NUMBER),
+            json!([MARKER_TEXT]),
+            json!({ MARKER_TEXT: MARKER_TEXT }),
+        ] {
+            let what = format!("{place} is {marker}");
+            events.push((what, with_value(&full, &place, marker)));
+        }
+    }
+    for object in places_in(&full, "", Value::is_object) {
+        let unknown = with_field(&full, &object, MARKER_TEXT, json!(MARKER_NUMBER));
+        events.push((format!("{MARKER_TEXT} in {object}"), unknown));
+    }
+
+    let mut free_texts = places_in(&full, "", Value::is_string);
+    free_texts.retain(|place| sample.is_free_text(place));
+    let marked = free_texts.iter().fold(full.clone(), |event, place| {
+        with_value(&event, place, json!(MARKER_TEXT))
+    });
+    let numbers = places_in(&full, "", Value::is_number);
+    let marked = numbers.iter().fold(marked, |event, place| {
+        with_value(&event, place, json!(MARKER_NUMBER))
+    });
+    for field in fields_in(&full, "") {
+        let missing = without_field(&marked, &field);
+        events.push((format!("marked values, without {field}"), missing));
+    }
+
+    let mut markers = vec![MARKER_TEXT.to_string(), MARKER_NUMBER.to_string()];
+    let mut formed_texts = places_in(&full, "", Value::is_string);
+    formed_texts.retain(|place| sample.has_form(place));
+    let values = formed_texts.iter().map(|place| full.pointer(place));
+    markers.extend(values.filter_map(|value| Some(value?.as_str()?.to_string())));
+
+    let faults = events.iter().filter_map(|(what, event)| {
+        let problem = match events::parse(sample.event_type, event) {
+            Ok(_) => return None,
+            Err(error @ EventError::Refused { .. }) => {
+                let text = format!("{error} {error:?}");
+                if !markers.iter().any(|marker| text.contains(marker)) {
+                    return None;
+                }
+                format!("the error shows a value of the body: {error}")
+            }
+            // Another error says nothing about the texts of a refusal.
+            Err(error) => error.to_string(),
+        };
+        Some(format!("{}, {what}: {problem}", sample.event_type))
+    });
+    faults.collect()
 }
 
 /// The schema of asyncapi.yaml refuses a bad body before the struct sees it.
@@ -344,6 +459,10 @@ fn struct_faults(sample: &Sample, names: &[(String, Value)]) -> Vec<String> {
     for item in list_items_in(&full["data"], "/data") {
         let empty = with_value(&full, &item, json!({}));
         check_refused(&empty, &format!("list item {item} is {{}}"));
+        if !sample.may_be_null(&item) {
+            let null = with_value(&full, &item, Value::Null);
+            check_refused(&null, &format!("list item {item} is null"));
+        }
     }
     for field in fields_in(&full["data"], "/data") {
         let wrong_type = with_value(&full, &field, json!({}));
@@ -359,6 +478,7 @@ fn struct_faults(sample: &Sample, names: &[(String, Value)]) -> Vec<String> {
         let decimal = with_value(&full, &field, json!(1250.5));
         check_refused(&decimal, &format!("{field} is 1250.5"));
     }
+    faults.extend(shown_values(sample));
     faults
 }
 
@@ -425,14 +545,10 @@ fn events_to_write_back(sample: &Sample) -> Vec<(String, Value)> {
 fn with_other_texts(sample: &Sample, event: &Value) -> Vec<(String, Value)> {
     let mut events = Vec::new();
     for place in places_in(&event["data"], "/data", Value::is_string) {
-        let schema = sample.schema_at(&place);
-        let has_rule = ["format", "pattern"]
-            .iter()
-            .any(|rule| schema.get(rule).is_some());
-        let texts = match schema["enum"].as_array() {
+        let texts = match sample.schema_at(&place)["enum"].as_array() {
             Some(allowed) => allowed.clone(),
-            None if has_rule => Vec::new(),
-            None => vec![json!("another text")],
+            None if sample.is_free_text(&place) => vec![json!("another text")],
+            None => Vec::new(),
         };
         for text in texts {
             let what = format!("{place} is {text}");

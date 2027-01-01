@@ -1,4 +1,5 @@
 //! The data of the events that notify publishes.
+//! A field that the contract does not require is left out when it is empty.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,4 +26,15 @@ pub struct NotificationFailed {
     pub notification_id: String,
     pub channel: String,
     pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhatsappMessageReceived {
+    /// The id that WhatsApp gave the message.
+    pub message_id: String,
+    /// Digits only, with the country code.
+    pub phone: String,
+    pub text: String,
+    pub sent_at: String,
 }
