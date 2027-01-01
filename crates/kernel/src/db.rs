@@ -2,11 +2,15 @@ use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::time::Duration;
 
+use sqlx::ConnectOptions;
 use sqlx::Transaction;
 use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions};
 
 use crate::config::BaseConfig;
-use crate::error::{AppError, ErrorCode};
+use crate::error::AppError;
+
+/// How long a caller waits for a connection, a new one or one of the pool.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The connections of one module.
 pub type DbPool = MySqlPool;
@@ -34,26 +38,64 @@ impl DerefMut for Tx<'_> {
 }
 
 /// The pool of a module. It opens no connection by itself.
-pub fn create_pool(_config: &BaseConfig) -> DbPool {
-    // Not built yet: a pool that reaches nothing.
+pub fn create_pool(config: &BaseConfig) -> DbPool {
+    let options = MySqlConnectOptions::new()
+        .host(&config.db_host)
+        .port(config.db_port)
+        .username(&config.db_user)
+        .password(&config.db_password)
+        .database(&config.db_name)
+        .collation("utf8mb4_unicode_ci")
+        .timezone("+00:00".to_string())
+        // A statement can hold values of a row: none goes into the log.
+        .disable_statement_logging();
+
     MySqlPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(1))
-        .connect_lazy_with(MySqlConnectOptions::new().port(1))
+        .max_connections(config.db_connection_limit)
+        .acquire_timeout(CONNECT_TIMEOUT)
+        .after_connect(|connection, _| {
+            // sqlx adds modes of its own. The session keeps those of the server.
+            Box::pin(async move {
+                sqlx::query("SET SESSION sql_mode = @@GLOBAL.sql_mode")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_lazy_with(options)
 }
 
 /// True when the database answers.
 pub async fn ping(pool: &DbPool) -> bool {
-    // Not built yet: always the wrong answer.
-    pool.is_closed()
+    sqlx::query("SELECT 1").execute(pool).await.is_ok()
 }
 
 /// Runs `work` in one transaction: all of it is kept, or nothing.
 /// The first error is the answer, also when the rollback fails too.
 ///
+/// An error of COMMIT is an error too. `Unavailable` does not mean that nothing was saved: when the
+/// connection is lost at COMMIT, nobody knows. A route that writes needs its idempotency key.
+///
+/// `work` passes on every error of the database, except a code that it expects, such as 1062.
+/// After a deadlock (1213) MySQL has ended the transaction: what `work` writes then is saved at once.
+///
 /// `work` may borrow values that live for `'a`.
 pub async fn with_transaction<'a, T>(
-    _pool: &DbPool,
-    _work: impl for<'c> FnOnce(&'c mut Tx<'a>) -> DbFuture<'c, T> + Send,
+    pool: &DbPool,
+    work: impl for<'c> FnOnce(&'c mut Tx<'a>) -> DbFuture<'c, T> + Send,
 ) -> Result<T, AppError> {
-    Err(AppError::new(ErrorCode::BadRequest, "not built yet"))
+    let mut tx = Tx {
+        transaction: pool.begin().await?,
+    };
+    match work(&mut tx).await {
+        Ok(value) => {
+            tx.transaction.commit().await?;
+            Ok(value)
+        }
+        Err(error) => {
+            // When the rollback fails the connection is broken, and MySQL rolls back by itself.
+            let _ = tx.transaction.rollback().await;
+            Err(error)
+        }
+    }
 }

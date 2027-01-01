@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt;
 use std::iter;
 
 use axum::Json;
@@ -7,6 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use contracts::ports::PortError;
 use serde_json::json;
+use sqlx::mysql::MySqlDatabaseError;
 
 /// Every error code that the server sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,8 +147,8 @@ impl AppError {
 
     /// The code of MySQL when the database gave this error, for example 1062 for a double key.
     pub fn mysql_code(&self) -> Option<u16> {
-        // Not built yet.
-        None
+        let cause = self.cause.as_ref()?.downcast_ref::<DatabaseCause>()?;
+        cause.mysql_code
     }
 
     fn log(&self) {
@@ -169,10 +171,84 @@ fn cause_chain(error: &dyn Error) -> String {
     texts.join(": ")
 }
 
+/// An error of the database without the text of MySQL or sqlx: that can hold values of a row.
+#[derive(Debug)]
+struct DatabaseCause {
+    mysql_code: Option<u16>,
+    /// `mysql <code>`, or `database: ` and what happened.
+    text: String,
+}
+
+impl fmt::Display for DatabaseCause {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.text)
+    }
+}
+
+// It has no `source()`: the log would write the text of the error behind it.
+impl Error for DatabaseCause {}
+
+impl DatabaseCause {
+    fn of(error: &sqlx::Error) -> Self {
+        if let Some(code) = mysql_code_of(error) {
+            return Self {
+                mysql_code: Some(code),
+                text: format!("mysql {code}"),
+            };
+        }
+        let what = match error {
+            sqlx::Error::PoolTimedOut => "pool timed out".to_string(),
+            sqlx::Error::PoolClosed => "pool closed".to_string(),
+            // The kind is a fixed text, for example `connection reset`.
+            sqlx::Error::Io(error) => error.kind().to_string(),
+            sqlx::Error::Tls(_) => "TLS failed".to_string(),
+            sqlx::Error::RowNotFound => "row not found".to_string(),
+            sqlx::Error::Encode(_) => "a value cannot be written".to_string(),
+            sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. } => {
+                "a value cannot be read".to_string()
+            }
+            sqlx::Error::ColumnNotFound(_) => "column not found".to_string(),
+            sqlx::Error::Protocol(_) => "unexpected data".to_string(),
+            _ => "unknown error".to_string(),
+        };
+        Self {
+            mysql_code: None,
+            text: format!("database: {what}"),
+        }
+    }
+}
+
+fn mysql_code_of(error: &sqlx::Error) -> Option<u16> {
+    let error = error.as_database_error()?;
+    let error = error.try_downcast_ref::<MySqlDatabaseError>()?;
+    Some(error.number())
+}
+
+/// The database is lost, full or going down, or a lock was not free: a later try can work.
+fn is_unavailable(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => true,
+        // Too many connections (1040, 1203), shutdown (1053), wait for a lock (1205),
+        // deadlock (1213), closed because it was idle (4031).
+        _ => matches!(
+            mysql_code_of(error),
+            Some(1040 | 1053 | 1203 | 1205 | 1213 | 4031)
+        ),
+    }
+}
+
 /// Keeps the code of MySQL and drops its text, which can hold values of a row.
 impl From<sqlx::Error> for AppError {
-    fn from(_error: sqlx::Error) -> Self {
-        Self::new(ErrorCode::BadRequest, "not built yet")
+    fn from(error: sqlx::Error) -> Self {
+        let cause = Box::new(DatabaseCause::of(&error));
+        if is_unavailable(&error) {
+            Self {
+                cause: Some(cause),
+                ..Self::new(ErrorCode::Unavailable, "Service unavailable")
+            }
+        } else {
+            Self::internal(cause)
+        }
     }
 }
 
