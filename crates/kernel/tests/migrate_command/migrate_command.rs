@@ -148,11 +148,13 @@ async fn several_files_stand_in_one_line_and_each_state_in_its_column() {
 #[tokio::test]
 async fn a_number_too_large_for_the_machine_reverts_all() {
     let setup = setup("number_too_large").await;
+    setup.write("0002_b.sql", "CREATE TABLE b (id INT);");
+    setup.write("down/0002_b.down.sql", "DROP TABLE b;");
     setup.run(&["up"]).await;
 
     let down = setup.run(&["down", "99999999999999999999999"]).await;
 
-    assert_eq!(down, done("reverted: 0001_a.sql\n"));
+    assert_eq!(down, done("reverted: 0002_b.sql, 0001_a.sql\n"));
 }
 
 /// Takes 10 seconds: so long the runner waits for the lock.
