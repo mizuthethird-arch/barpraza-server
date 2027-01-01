@@ -78,6 +78,9 @@ const SECRETS: [&str; 21] = [
     "whatsapp_verify_token",
 ];
 
+/// The folders with the real secrets. The SQL in docker/mysql holds the passwords of the users.
+const SECRET_FOLDERS: [&str; 2] = ["secrets", "docker/mysql"];
+
 /// Ends of the names whose value is a secret.
 const SECRET_NAMES: [&str; 4] = ["PASSWORD", "SIGNING_KEYS", "PEPPER", "INTERNAL_KEY"];
 
@@ -378,6 +381,147 @@ fn mysql_has_room_for_the_reports() {
     }
 }
 
+#[test]
+fn mysql_health_check_signs_in_with_the_root_password() {
+    let compose = read_compose();
+    let check = texts(at(service(&compose, "mysql"), &["healthcheck", "test"])).join(" ");
+    // Without quotes the words are the same in every way to write them.
+    let plain = check.replace(['"', '\''], " ");
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    let mut problems = Vec::new();
+
+    if plain.contains("mysqladmin") {
+        problems.push("mysqladmin ping is green even with a wrong password");
+    }
+    if !words
+        .iter()
+        .any(|word| *word == "mysql" || word.ends_with("/mysql"))
+    {
+        problems.push("the client mysql is not called");
+    }
+    if !is_host_127_0_0_1(&words) {
+        problems.push("no -h 127.0.0.1: the first start answers on the socket before it is ready");
+    }
+    if !words.join(" ").to_lowercase().contains("select 1") {
+        problems.push("no select 1: nothing is asked behind the login");
+    }
+    if words
+        .iter()
+        .any(|word| word.starts_with("-p") || word.starts_with("--password"))
+    {
+        problems.push("the password stands behind -p, where the process list shows it");
+    }
+    if !plain.contains("MYSQL_PWD=") || !plain.contains("/run/secrets/mysql_root_password") {
+        problems.push("MYSQL_PWD does not get the password of /run/secrets/mysql_root_password");
+    }
+    assert!(
+        problems.is_empty(),
+        "mysql: the health check {check:?} is not right:\n{}",
+        problems.join("\n")
+    );
+}
+
+// No secret in an image or in the wrong container
+
+#[test]
+fn image_build_gets_no_file_of_the_docker_folder() {
+    let compose = read_compose();
+    for name in BUILT {
+        let build = at(service(&compose, name), &["build"]);
+        let context = build.and_then(|build| text_at(build, &["context"]).or(build.as_str()));
+        let folder = context.map(|folder| folder.trim_start_matches("./").trim_end_matches('/'));
+        assert_eq!(folder, Some("docker"), "{name}: the folder of the build");
+    }
+
+    // Docker reads this file first, and then not docker/.dockerignore.
+    let other_file = "docker/workspace.Dockerfile.dockerignore";
+    assert!(
+        !repo_path(other_file).exists(),
+        "{other_file} replaces docker/.dockerignore"
+    );
+    let text = read_text("docker/.dockerignore");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines, ["*"], "docker/.dockerignore is not the one line *");
+}
+
+#[test]
+fn containers_with_the_repository_do_not_see_the_secret_folders() {
+    let compose = read_compose();
+    let mut problems = Vec::new();
+    for name in BUILT {
+        let service = service(&compose, name);
+        for folder in SECRET_FOLDERS {
+            let target = format!("/workspace/{folder}");
+            let types: Vec<&str> = list_at(service, "volumes")
+                .iter()
+                .filter(|volume| target_of(volume) == target)
+                .map(|volume| text_at(volume, &["type"]).unwrap_or("the short form"))
+                .collect();
+            if types != ["tmpfs"] {
+                problems.push(format!(
+                    "{name}: volumes must hide {target} with one tmpfs, but has {types:?}"
+                ));
+            }
+
+            let short_key = texts(at(service, &["tmpfs"]));
+            if short_key.iter().any(|entry| entry.starts_with(&target)) {
+                problems.push(format!(
+                    "{name}: the short key tmpfs: has {target}, so --volume cannot replace it"
+                ));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{COMPOSE_FILE} shows secrets:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn secret_folders_are_in_git() {
+    // The disk is no proof: in the container of the tests a tmpfs hides both files.
+    let files = ["docker/mysql/.gitkeep", "secrets/.gitkeep"];
+    assert_eq!(
+        tracked_files(&files),
+        files,
+        "the files that git tracks. An ignored file needs git add -f"
+    );
+}
+
+#[test]
+fn gitignore_keeps_secrets_out_of_git() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compose_gitignore");
+    if root.exists() {
+        fs::remove_dir_all(&root).expect("the old repository can be removed");
+    }
+    let secret_files = [
+        "a.key",
+        "docker/caddy/b.key",
+        ".env.local",
+        "env/.env.local",
+        "secrets/x.txt",
+        "docker/mysql/01-databases.sql",
+        "env/dev.env",
+    ];
+    for file in secret_files.iter().chain(&[SETTINGS_FILE]) {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().expect("a file is in a folder"))
+            .expect("the folder can be created");
+        fs::write(path, "planted").expect("the file can be planted");
+    }
+    fs::write(root.join(".gitignore"), read_text(".gitignore")).expect("it can be written");
+
+    lines_of_git(&root, &["init", "--quiet"]);
+    lines_of_git(&root, &["add", "--all"]);
+    let tracked = lines_of_git(&root, &["ls-files"]);
+    assert_eq!(
+        tracked,
+        [".gitignore", SETTINGS_FILE],
+        "the files that git add --all takes"
+    );
+}
+
 // One YAML reader
 
 #[test]
@@ -489,6 +633,21 @@ fn words_of(service: &YamlOwned) -> Vec<&str> {
         .flat_map(|key| texts(at(service, &[key])))
         .flat_map(str::split_whitespace)
         .collect()
+}
+
+/// The path in the container, of `source:/path:ro` or `target: /path`.
+fn target_of(volume: &YamlOwned) -> &str {
+    let short = volume.as_str().and_then(|text| text.split(':').nth(1));
+    let target = short.or(text_at(volume, &["target"])).unwrap_or_default();
+    target.trim_end_matches('/')
+}
+
+/// True for `-h 127.0.0.1`, `-h127.0.0.1`, `--host 127.0.0.1` and `--host=127.0.0.1`.
+fn is_host_127_0_0_1(words: &[&str]) -> bool {
+    let in_two_words = words
+        .windows(2)
+        .any(|pair| matches!(pair, ["-h" | "--host", "127.0.0.1"]));
+    in_two_words || words.contains(&"-h127.0.0.1") || words.contains(&"--host=127.0.0.1")
 }
 
 /// Compose takes one text or a list of texts.
