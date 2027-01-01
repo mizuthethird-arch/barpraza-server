@@ -141,7 +141,7 @@ fn size_within((width, height): (u32, u32), max_width: u32) -> Option<(u32, u32)
 /// What WebP takes for a picture of this size, measured with noise and with the picture itself. The
 /// alpha is written without loss, which needs the most.
 fn encoder_memory(size: (u32, u32), has_alpha: bool) -> u64 {
-    pixels(size) * if has_alpha { 36 } else { 10 }
+    pixels(size) * if has_alpha { 39 } else { 10 }
 }
 
 /// Lanczos3 makes the sharper picture, but it needs 16 bytes for each pixel of the old width and
