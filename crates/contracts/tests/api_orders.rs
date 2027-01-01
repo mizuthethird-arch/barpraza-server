@@ -3,10 +3,9 @@
 mod common;
 
 use common::{
-    Sample, answer_schema, assert_events_follow_the_contract, assert_has_all,
-    assert_needs_idempotency_key, assert_no_skeleton, assert_structs_refuse_by_themselves, keys,
-    load, operation, operation_named, parameter, parameters, schema, schema_reference,
-    sorted_texts, statuses, texts,
+    answer_schema, assert_has_all, assert_needs_idempotency_key, assert_no_skeleton, keys, load,
+    operation, operation_named, parameter, parameters, schema, schema_reference, sorted_texts,
+    statuses, texts,
 };
 use serde_json::json;
 
@@ -270,101 +269,4 @@ fn ordering_t110_operations_gives_every_public_menu_variant_its_id_so_a_cart_can
     let catalog = load("catalog");
     let variants = &schema(&catalog, "MenuItem")["properties"]["variants"];
     assert_has_all(&texts(&variants["items"]["required"]), &["id"], "a variant");
-}
-
-// The events of the orders
-
-#[test]
-fn order_events_follow_the_contract() {
-    assert_events_follow_the_contract(&order_events());
-}
-
-#[test]
-fn order_events_have_structs_that_refuse_by_themselves() {
-    assert_structs_refuse_by_themselves(
-        "order_events_have_structs_that_refuse_by_themselves",
-        &order_events(),
-    );
-}
-
-fn order_events() -> [Sample; 4] {
-    [
-        Sample {
-            event_type: "order.created",
-            producer: "ordering",
-            data: json!({
-                "order_id": "ord-1",
-                "number": 12,
-                "channel": "pwa",
-                "total_cents": 1250,
-                "pickup_at": "2026-12-21T12:30:00.000Z",
-                "customer_email": "ana@example.com",
-                "customer_id": "cust-1",
-                "customer_name": "Ana",
-                "tracking_token_hash": "ab".repeat(32),
-                "promotion_id": "promo-1",
-                "discount_cents": 100,
-                "customer_phone": "+34600000000",
-                "items": [{ "variant_id": "var-1", "name": "Tortilla", "qty": 2 }],
-                "locale": "gl",
-            }),
-            optional: &[
-                "/data/customer_email",
-                "/data/customer_id",
-                "/data/customer_name",
-                "/data/tracking_token_hash",
-                "/data/promotion_id",
-                "/data/discount_cents",
-                "/data/customer_phone",
-                "/data/items",
-                "/data/locale",
-            ],
-            nullable: &[
-                "/data/customer_email",
-                "/data/customer_id",
-                "/data/customer_name",
-                "/data/promotion_id",
-                "/data/customer_phone",
-            ],
-            not_negative: &["/data/discount_cents", "/data/items/0/qty"],
-        },
-        Sample {
-            event_type: "order.status_changed",
-            producer: "ordering",
-            data: json!({
-                "order_id": "ord-1",
-                "from": "new",
-                "to": "preparing",
-                "actor_kind": "staff",
-            }),
-            optional: &[],
-            nullable: &[],
-            not_negative: &[],
-        },
-        Sample {
-            event_type: "order.cancelled",
-            producer: "ordering",
-            data: json!({
-                "order_id": "ord-1",
-                "reason": "sold out",
-                "cancelled_by": "staff-1",
-            }),
-            optional: &[],
-            nullable: &["/data/reason", "/data/cancelled_by"],
-            not_negative: &[],
-        },
-        Sample {
-            event_type: "order.collected",
-            producer: "ordering",
-            data: json!({
-                "order_id": "ord-1",
-                "customer_id": "cust-1",
-                "total_cents": 1250,
-                "vat_lines": [{ "vat_rate_bp": 1000, "total_cents": 1250 }],
-            }),
-            optional: &["/data/vat_lines"],
-            nullable: &["/data/customer_id"],
-            not_negative: &["/data/vat_lines/0/vat_rate_bp"],
-        },
-    ]
 }

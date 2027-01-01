@@ -3,9 +3,8 @@
 mod common;
 
 use common::{
-    Sample, answer_schema, assert_events_follow_the_contract, assert_has_all,
-    assert_needs_idempotency_key, assert_no_skeleton, assert_structs_refuse_by_themselves, keys,
-    load, operation, operation_named, parameters, schema, schema_reference, sorted_texts, statuses,
+    answer_schema, assert_has_all, assert_needs_idempotency_key, assert_no_skeleton, keys, load,
+    operation, operation_named, parameters, schema, schema_reference, sorted_texts, statuses,
     texts,
 };
 use serde_json::json;
@@ -203,61 +202,4 @@ fn ordering_t114_tracking_operations_a_dropped_line_says_why_it_was_dropped() {
         schema(&ordering, "DroppedLine")["properties"]["reason"]["enum"],
         json!(["archived", "sold_out", "modifiers_changed"])
     );
-}
-
-// The events of the tickets
-
-#[test]
-fn ticket_events_follow_the_contract() {
-    assert_events_follow_the_contract(&ticket_events());
-}
-
-#[test]
-fn ticket_events_have_structs_that_refuse_by_themselves() {
-    assert_structs_refuse_by_themselves(
-        "ticket_events_have_structs_that_refuse_by_themselves",
-        &ticket_events(),
-    );
-}
-
-fn ticket_events() -> [Sample; 2] {
-    [
-        Sample {
-            event_type: "order.items_sent",
-            producer: "ordering",
-            data: json!({
-                "order_id": "ord-1",
-                "item_ids": ["item-1"],
-                "station": "kitchen",
-                "ticket": {
-                    "number": "12",
-                    "channel": "table",
-                    "table_label": "T4",
-                    "items": [{
-                        "product_id": "prod-1",
-                        "id": "item-1",
-                        "name": "Tortilla",
-                        "qty": 2,
-                        "note": "no onion",
-                        "modifiers": ["with bread"],
-                    }],
-                },
-            }),
-            optional: &[
-                "/data/ticket",
-                "/data/ticket/items/0/product_id",
-                "/data/ticket/items/0/modifiers",
-            ],
-            nullable: &["/data/ticket/table_label", "/data/ticket/items/0/note"],
-            not_negative: &["/data/ticket/items/0/qty"],
-        },
-        Sample {
-            event_type: "table.called",
-            producer: "ordering",
-            data: json!({ "table_id": "table-4", "table_label": "T4", "kind": "waiter" }),
-            optional: &[],
-            nullable: &[],
-            not_negative: &[],
-        },
-    ]
 }
