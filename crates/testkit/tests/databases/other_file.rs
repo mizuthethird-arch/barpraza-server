@@ -1,4 +1,4 @@
-//! A second test file: its database is not the one of `databases.rs`.
+//! A second test file: its database is not the one of `main.rs`.
 
 use std::path::Path;
 

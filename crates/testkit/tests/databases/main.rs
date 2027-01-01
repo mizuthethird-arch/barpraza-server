@@ -1,6 +1,11 @@
 //! The databases of the tests. The first nine cases are those of `containers`,
 //! `migration-round-trip` and `reuse.test.ts`.
 
+mod child_file;
+mod dropped_file;
+mod locked_file;
+mod other_file;
+
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,15 +25,6 @@ use testkit::db::{
     refuse_server_of_the_bar, start_bus, start_mysql,
 };
 use tokio::time::{Instant, sleep, timeout};
-
-#[path = "databases/child_file.rs"]
-mod child_file;
-#[path = "databases/dropped_file.rs"]
-mod dropped_file;
-#[path = "databases/locked_file.rs"]
-mod locked_file;
-#[path = "databases/other_file.rs"]
-mod other_file;
 
 const KERNEL_MIGRATIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../kernel/migrations");
 
