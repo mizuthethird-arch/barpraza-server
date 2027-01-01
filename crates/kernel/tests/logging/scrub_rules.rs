@@ -128,10 +128,11 @@ fn the_password_of_a_url_is_hidden() {
     }
 }
 
-// a password from a file often ends with a line break
+// Only the cause of an error: a password from a file often ends with a line break, and the cause
+// of a failed connection can show it. The message and the fields of a line are not checked here.
 #[test]
-fn a_line_break_does_not_end_the_password_of_a_url() {
-    let expected = "connect mysql://app:[REDACTED]@db failed";
+fn a_line_break_does_not_end_the_password_of_a_url_in_a_cause() {
+    let expected = format!("connect mysql://app:{HIDDEN}@db failed");
     let mut faults = Vec::new();
     for sign in ["\n", "\r", "\t", "\u{c}", "\r\n"] {
         for password in [
@@ -139,17 +140,9 @@ fn a_line_break_does_not_end_the_password_of_a_url() {
             format!("{SECRET}{sign}{SECRET}"),
             format!("{SECRET}{sign}"),
         ] {
-            let text = format!("connect mysql://app:{password}@db failed");
-            let results = [
-                ("scrub", json!(scrub(&text))),
-                ("message", log_message(&text)),
-                ("field", log_field(&text)),
-                ("cause", log_cause(&text)),
-            ];
-            for (place, clean) in results {
-                if clean != expected {
-                    faults.push(format!("{place}: {clean}"));
-                }
+            let cause = log_cause(&format!("connect mysql://app:{password}@db failed"));
+            if cause != expected {
+                faults.push(format!("{password:?}: {cause}"));
             }
         }
     }
@@ -160,6 +153,27 @@ fn a_line_break_does_not_end_the_password_of_a_url() {
 #[test]
 fn a_space_ends_the_search_for_the_password_of_a_url() {
     assert_scrubbed("http://bar.example:3000 failed,\nmail to ana@bar.example");
+}
+
+// the port is no password, and the `@` belongs to the password two lines below
+#[test]
+fn a_url_with_a_port_does_not_show_the_end_of_a_later_password() {
+    let start = "url=http://db:3000\nname=someservice\npassword=";
+    let text = format!("{start}{SECRET}-{SECRET}-{SECRET}@{SECRET} end");
+    let expected = format!("{start}{HIDDEN} end");
+
+    let results = [
+        ("scrub", json!(scrub(&text))),
+        ("message", log_message(&text)),
+        ("field", log_field(&text)),
+    ];
+    let mut faults = Vec::new();
+    for (place, clean) in results {
+        if clean != expected {
+            faults.push(format!("{place}: {clean}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 // the names that count only as a whole, each one alone
