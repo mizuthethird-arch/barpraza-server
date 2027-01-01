@@ -4,9 +4,8 @@
 //! 2. One test for each of `assert_events_follow_the_contract`, `assert_structs_refuse_by_themselves`
 //!    and `assert_structs_write_back_what_they_read`. The second one takes the name of its own test:
 //!    a name copied from another table turns red.
+//!    The first two also check that no error shows a value of the body.
 //! 3. The structs, and their lines in `check_struct`.
-//! The first two also check that no error shows a value of the body, once with the schema of the
-//! contract and once with the struct alone.
 
 use std::path::Path;
 use std::process::Command;
