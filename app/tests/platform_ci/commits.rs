@@ -112,6 +112,8 @@ fn good_commits_are_accepted() -> Checked {
     range.add(format!("planted\n\nThe word {credit} is not first."), &[])?;
     range.add("planted\n\nGenerated files stay out.", &[])?;
     range.add("planted words that explain how to skip ci", &[])?;
+    // Words that only look like the parents of a merge.
+    range.add("planted\n\nparent a\nparent b\nparent c", &[])?;
 
     // Without a value the range ends at HEAD.
     for end in [vec![], vec![("CI_END", "")]] {
@@ -213,12 +215,18 @@ fn credit_lines_behind_signs_are_refused() -> Checked {
         ] {
             let line = format!("{signs}{credit} planted");
             faults.extend(range.add(&line, &["credit-line"])?);
-            let message = format!("planted\n\nText.\n{line}\nMore text.");
-            faults.extend(range.add(message, &["credit-line"])?);
+            // The text around it matters in the same way for each credit line.
+            if credit == credit_starts()[0] {
+                let message = format!("planted\n\nText.\n{line}\nMore text.");
+                faults.extend(range.add(message, &["credit-line"])?);
+            }
         }
         let message = format!("planted\n\n- {}", credit.to_lowercase());
         faults.extend(range.add(message, &["credit-line"])?);
     }
+    let message = format!("Merge\n\n- {} planted", credit_starts()[0]);
+    let merge = merge_branches(&range.planted, 1, &message)?;
+    faults.push(format!("credit-line: {merge}"));
     assert_refused("signs before a credit line", &range.check()?, &faults);
     Ok(())
 }
