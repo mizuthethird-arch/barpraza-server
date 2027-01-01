@@ -47,7 +47,7 @@ pub fn create_pool(config: &BaseConfig) -> DbPool {
 }
 
 /// The pool of the schema `bus`. As `create_pool`, but each connection runs at READ COMMITTED: many
-/// relays and workers write to the same table, and the gap locks of the default level would make
+/// relays and workers write to the same table, and the gap locks of the default level could make
 /// them wait for each other.
 pub fn create_bus_pool(config: &BaseConfig) -> DbPool {
     pool_with_session(

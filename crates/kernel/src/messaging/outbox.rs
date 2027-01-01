@@ -34,9 +34,11 @@ impl Outbox {
     /// Checks the event against its contract and saves it in the transaction of the caller.
     /// Returns the id of the event. After an error the caller rolls its transaction back.
     ///
-    /// The order of two events holds only when their transactions lock the same row before
-    /// `enqueue`: lock the row of the order first, then change it, then call `enqueue`. Without that
-    /// lock the later event can be saved first, and the relay copies what it finds.
+    /// Two transactions at the same time keep the order of their events only when both lock the
+    /// same row before `enqueue`: lock the row of the order first, then change it, then call
+    /// `enqueue`. Without that lock the later event can be saved first, and the relay copies what it
+    /// finds. Also with it an old session that still holds a row of the outbox lets newer events
+    /// pass, so a subscriber must bear an older event after a newer one.
     pub async fn enqueue(
         &self,
         tx: &mut Tx<'_>,
@@ -75,8 +77,8 @@ impl Outbox {
     }
 }
 
-/// The bus would refuse a longer id, and the relay never steps over an event: this one would hold up
-/// every later event of its module.
+/// The bus would refuse a longer id, and the relay does not step over a refused event: this one would
+/// hold up its whole batch and all later events of its module.
 fn check_order_id(data: &Value) -> Result<(), AppError> {
     let order_id = data["order_id"].as_str().unwrap_or_default();
     if order_id.chars().count() > LONGEST_ORDER_ID {
@@ -86,7 +88,7 @@ fn check_order_id(data: &Value) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Cut and not rounded: MySQL would round the column up, and the envelope would differ.
+/// Cut and not rounded: MySQL would round the column, and the envelope could differ.
 fn now_in_milliseconds() -> OffsetDateTime {
     let now = OffsetDateTime::now_utc();
     now - time::Duration::nanoseconds(i64::from(now.nanosecond() % 1_000_000))

@@ -1,11 +1,12 @@
 //! Copies the events of an outbox to the queues on the bus.
 //!
-//! The bus commits first, then the events are marked as published. A crash between the two copies
-//! the same rows again, which changes nothing. The other way round an event would be lost.
+//! The bus commits first, then the events are marked as published. The other way round a crash
+//! between the two would lose an event. This way the same events are copied again: a message that is
+//! still there stays as it is, and one that its worker has removed comes a second time.
 //!
-//! The relay does not step over an event that the bus refuses and never gives one up: the later
-//! events of the module wait, and the log names the cause. It calls no subscriber: that is the
-//! worker of each queue.
+//! The relay does not step over an event that the bus refuses and never gives one up. It holds up
+//! its whole batch and all later events of the module, and the log names the cause once. The relay
+//! calls no subscriber: that is the worker of each queue.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -99,7 +100,8 @@ impl Copier {
     async fn run_round(&self) {
         let result = self.copy_batch().await;
         self.log_change(&result);
-        // After an error the clean-up stays due: it would only wait for the same database.
+        // After an error the clean-up stays due. When the database of the module is lost, it would
+        // wait 5 seconds more, and `stop()` with it.
         if result.is_ok() && self.starts_clean_up() {
             clean_up(&self.pool).await;
         }
@@ -261,8 +263,9 @@ async fn update_events(
     Ok(())
 }
 
-/// Each table alone: an error in one does not keep the old rows of the others. Only a lost database
-/// ends it, because every further statement would wait for it too.
+/// After an error in one table it goes on with the next. `Unavailable` ends it: most often the
+/// database is lost, and every further statement would wait too. A deadlock (1213) or a lock that
+/// was not free (1205) ends it as well, and the rest waits for the next hour.
 async fn clean_up(pool: &DbPool) {
     for statement in CLEAN_UPS {
         if let Err(error) = delete_old_rows(pool, statement).await {
