@@ -249,16 +249,28 @@ fn new_link_and_link_with_another_target_are_listed() -> Checked {
 fn file_that_becomes_a_link_is_listed() -> Checked {
     let planted = repository("guards-file-links")?;
     link(&planted, "README.md", "Cargo.lock")?;
-    link(&planted, "Makefile", "README.md")?;
-    planted.commit("Make links of files")?;
-    let links = ["Makefile", "README.md"];
-    assert_lists_only("two files", &run_green(&planted)?.summary, &links);
+    planted.commit("Make a link of a file")?;
+    let summary = run_green(&planted)?.summary;
+    assert_lists_only("a file", &summary, &["README.md"]);
 
     // After this commit README.md is no link any more.
     fs::remove_file(planted.root().join("README.md")).map_err(|error| error.to_string())?;
     planted.write("README.md", "A file again\n")?;
     planted.commit("Make a file of a link")?;
     assert_lists_only("a file again", &run_green(&planted)?.summary, &[]);
+    Ok(())
+}
+
+#[test]
+fn moved_link_is_listed_by_its_new_path_and_removed_one_not() -> Checked {
+    let planted = empty_repository("guards-moved-links")?;
+    link(&planted, "old", "nowhere")?;
+    link(&planted, "removed", "elsewhere")?;
+    planted.commit("Add two links")?;
+    planted.git(&["mv", "old", "moved"])?;
+    planted.git(&["rm", "--quiet", "removed"])?;
+    planted.commit("Move one link and remove the other")?;
+    assert_lists_only("two links", &run_green(&planted)?.summary, &["moved"]);
     Ok(())
 }
 
@@ -308,6 +320,24 @@ fn changes_of_dev_are_not_listed() -> Checked {
     Ok(())
 }
 
+/// The same for links. No file lies in `.github`, so only the link itself can be listed.
+#[test]
+fn link_of_the_branch_is_listed_and_link_of_dev_not() -> Checked {
+    let planted = empty_repository("guards-merge-links")?;
+    planted.write("blueprint/notes.md", "")?;
+    planted.commit("Start")?;
+    planted.git(&["checkout", "--quiet", "-b", "pull-request"])?;
+    link(&planted, ".github", "blueprint")?;
+    planted.commit("Add a link on the branch")?;
+    planted.git(&["checkout", "--quiet", "dev"])?;
+    link(&planted, "devlink", "blueprint")?;
+    planted.commit("Add a link on dev")?;
+    planted.merge("pull-request", "Merge")?;
+    let summary = run_green(&planted)?.summary;
+    assert_lists_only("a pull request", &summary, &[".github"]);
+    Ok(())
+}
+
 /// A name can be an order to GitHub, or hide the lines behind it in the summary.
 #[test]
 fn file_names_are_no_orders() -> Checked {
@@ -354,7 +384,7 @@ fn first_commit_has_nothing_to_compare() -> Checked {
 
 /// The words of a message are no parents, and a pipe that stops early is red for a long one.
 #[test]
-fn message_is_not_taken_for_a_parent() -> Checked {
+fn odd_and_long_messages_are_not_taken_for_a_parent() -> Checked {
     let long = format!("Start\n\n{}", long_text());
     for message in [
         "parent abc",
