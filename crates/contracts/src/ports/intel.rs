@@ -9,7 +9,7 @@ pub trait IntelPort: Send + Sync {
     fn weather_sync(&self) -> PortFuture<'_, WeatherRun>;
 
     /// Running it again replaces the forecast of the day. `Refused(feature_disabled)` while its
-    /// flag is off.
+    /// flag is off, `Refused(sales_unavailable)` when the sales cannot be read.
     fn forecast_tomorrow(&self) -> PortFuture<'_, ForecastRun>;
 }
 

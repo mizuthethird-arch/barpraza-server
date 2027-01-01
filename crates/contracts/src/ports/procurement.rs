@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use super::PortFuture;
 
 pub trait ProcurementPort: Send + Sync {
-    /// Calculates the cost of every dish again. `Refused(feature_disabled)` while its flag is off.
+    /// Calculates the cost of every dish again. `Refused(feature_disabled)` while its flag is off,
+    /// `Refused` with `inventory_unavailable` or `catalog_unavailable` when one of them fails.
     fn cost_refresh(&self) -> PortFuture<'_, CostRefresh>;
 }
 
