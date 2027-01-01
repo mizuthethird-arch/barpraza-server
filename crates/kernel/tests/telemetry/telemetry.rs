@@ -55,6 +55,21 @@ fn starttelemetry_uses_the_otlp_trace_exporter_when_no_span_processor_is_given()
     }
 }
 
+// two in one process: a test, or a server that starts again
+#[test]
+fn stop_of_a_replaced_export_leaves_the_new_one_running() {
+    let (old, new) = (Collector::start(), Collector::start());
+    with_log("info", async || {
+        let replaced = start_telemetry("venue", &old.env()).expect("it starts");
+        let telemetry = start_telemetry("venue", &new.env()).expect("it starts");
+        replaced.stop().await;
+        send("GET", "/orders/1", &[]).await;
+        telemetry.stop().await;
+    });
+    assert!(new.got("/v1/traces").contains("GET /orders/{id}"));
+    assert!(!old.got("/v1/traces").contains("GET /orders/{id}"));
+}
+
 // the old names do not exist here, whatever the variable of the Node services says
 #[test]
 fn starttelemetry_asks_for_the_stable_http_metric_names_unless_the_service_chose_otherwise() {

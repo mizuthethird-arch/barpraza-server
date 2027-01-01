@@ -19,6 +19,10 @@ use crate::memory::{Sent, sent_by, with_log};
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const PARENT: &str = "00f067aa0ba902b7";
 const DURATION: &str = "http.server.request.duration";
+/// The methods of HTTP beside GET.
+const KNOWN: [&str; 8] = [
+    "CONNECT", "DELETE", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE",
+];
 
 #[test]
 fn the_span_of_a_request_has_the_name_of_its_route() {
@@ -187,6 +191,9 @@ fn the_duration_is_counted_by_method_route_and_status() {
         // Any word is a method in HTTP, and a caller could fill the memory with them.
         send("LEAK-ME-1", "/leak-me/3", &[]).await;
         send("LEAK-ME-2", "/leak-me/4", &[]).await;
+        for method in KNOWN {
+            send(method, "/leak-me/5", &[]).await;
+        }
     });
     let numbers = sent.numbers_of(DURATION);
     let of = |method: &str, route: Option<&str>, status: &str| {
@@ -212,8 +219,11 @@ fn the_duration_is_counted_by_method_route_and_status() {
     assert_eq!(orders.bounds, bounds);
     assert_eq!(of("GET", Some("/fails"), "500").count, 1);
     assert_eq!(of("GET", None, "404").count, 2);
+    for method in KNOWN {
+        assert_eq!(of(method, None, "404").count, 1, "{method}");
+    }
     assert_eq!(of("_OTHER", None, "404").count, 2);
-    assert_eq!(numbers.len(), 4, "{numbers:?}");
+    assert_eq!(numbers.len(), 4 + KNOWN.len(), "{numbers:?}");
 
     let all = format!("{:?} {:?}", sent.numbers, sent.spans);
     for text in ["leak-me", "LEAK-ME"] {
