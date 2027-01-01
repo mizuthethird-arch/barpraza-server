@@ -284,6 +284,8 @@ fn odd_names_of_links_are_listed_and_are_no_orders() -> Checked {
     link(&planted, "blueprint/linked\n::error::name", "nowhere")?;
     link(&planted, "blueprint/linked-ñandú", "nowhere")?;
     link(&planted, "blueprint/linked-`|<b>", "nowhere")?;
+    // Nothing else is in this name, and it is listed all the same.
+    link(&planted, "`|<", "nowhere")?;
     planted.commit("Add links with odd names")?;
     let printed = planted.run_script_with(SCRIPT, &[], false)?;
     assert_no_orders("the output without a summary", &printed.text);
@@ -295,7 +297,8 @@ fn odd_names_of_links_are_listed_and_are_no_orders() -> Checked {
                 "::error::linked",
                 "blueprint/linked ::error::name",
                 "blueprint/linked-ñandú",
-                "blueprint/linked-b>",
+                "blueprint/linked-???b>",
+                "???",
             ],
         );
     }
@@ -356,8 +359,8 @@ fn file_names_are_no_orders() -> Checked {
         let lines = text.lines().filter(|line| line.contains("planted")).count();
         assert_eq!(lines, 5, "one line for each file: {text}");
         for name in [
-            "!--planted/build.rs",
-            "docker/planted-b>",
+            "?!--planted/build.rs",
+            "docker/planted-???b>",
             "docker/planted-ñandú",
         ] {
             let name = format!("`{name}`");
