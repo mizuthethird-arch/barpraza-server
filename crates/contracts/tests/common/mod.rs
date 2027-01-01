@@ -141,3 +141,70 @@ pub fn assert_needs_idempotency_key(operation: &Value, what: &str) {
         "{what} takes no Idempotency-Key"
     );
 }
+
+/// The operation is built and only `access` may call it.
+pub fn assert_access(operation: &Value, access: &str, what: &str) {
+    assert_no_skeleton(operation, what);
+    assert_eq!(operation["x-access"], access, "{what}");
+}
+
+/// The name, the access and exactly these statuses, sorted.
+pub fn assert_specified(operation: &Value, id: &str, access: &str, wanted: &[&str]) {
+    assert_eq!(operation["operationId"], id);
+    assert_access(operation, access, id);
+    assert_eq!(statuses(operation), wanted, "{id}");
+}
+
+/// Each row is a service, a method, a path, its access and the schema of its good answer.
+/// The schema takes no unknown field.
+pub fn assert_routes_answer(rows: &[[&str; 5]]) {
+    for [service, method, path, access, answer] in rows {
+        let document = load(service);
+        let what = format!("{service} {method} {path}");
+        let operation = operation(&document, method, path);
+        assert_access(operation, access, &what);
+        let status = match operation["responses"].get("200") {
+            Some(_) => "200",
+            None => "201",
+        };
+        let found = answer_schema(operation, status);
+        assert_eq!(*found, schema_reference(answer), "{what}");
+        assert_closed(schema(&document, answer), &what);
+    }
+}
+
+/// The schema is a reference to the schema with this name.
+pub fn assert_refers_to(schema: &Value, name: &str, what: &str) {
+    let wanted = schema_reference(name);
+    assert_eq!(schema["$ref"], wanted["$ref"], "{what}");
+}
+
+/// The schema takes no unknown field.
+pub fn assert_closed(schema: &Value, what: &str) {
+    assert_eq!(schema["additionalProperties"], false, "{what}");
+}
+
+/// The schema has these fields, in any order, and each one is required.
+pub fn assert_fields(schema: &Value, wanted: &[&str], what: &str) {
+    let mut wanted = wanted.to_vec();
+    wanted.sort_unstable();
+    assert_eq!(keys(&schema["properties"]), wanted, "{what}");
+    assert_eq!(sorted_texts(&schema["required"]), wanted, "{what}");
+}
+
+/// The fields of `assert_fields`, and no unknown one.
+pub fn assert_exact_fields(schema: &Value, wanted: &[&str], what: &str) {
+    assert_fields(schema, wanted, what);
+    assert_closed(schema, what);
+}
+
+/// Each key of `wanted` has the same value in `found`, which may have more keys.
+pub fn assert_includes(found: &Value, wanted: &Value, what: &str) {
+    let Some(wanted_fields) = wanted.as_object() else {
+        assert_eq!(found, wanted, "{what}");
+        return;
+    };
+    for (key, value) in wanted_fields {
+        assert_includes(&found[key], value, &format!("{what}, {key}"));
+    }
+}
