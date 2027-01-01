@@ -140,12 +140,21 @@ exit "$code"
 "#;
 
 /// Prints everything that the real find prints. Then the search in FIND_FAILS ends with an
-/// error: `links` is a search with `-type l`, and `files` is any other one.
+/// error: `links` is a search with `-type l`, and `files` is any other one. With `first` only the
+/// first search for links fails.
 const FIND_THAT_FAILS: &str = r#"#!/bin/sh
 PATH=${PATH#*:}
-case " $* " in *" -type l "*) search=links ;; *) search=files ;; esac
+case " $* " in
+*" ! -type l "* | *" -not -type l "*) search=files ;;
+*" -type l "*) search=links ;;
+*) search=files ;;
+esac
 echo "find $search" >> "$CALLS_FILE"
 find "$@" || exit
+if [ "$FIND_FAILS:$search" = first:links ]; then
+    [ "$(grep -c '^find links$' "$CALLS_FILE")" -ne 1 ]
+    exit
+fi
 [ "$search" != "$FIND_FAILS" ]
 "#;
 
@@ -902,7 +911,8 @@ fn move_behind_a_link(planted: &Planted, folder: &str, target: &str) -> Checked 
     link(planted, folder, target)
 }
 
-/// The step is red, names exactly these links, each once, and makes no other search.
+/// The step is red, names exactly these links, each once, and makes no other search. A
+/// stand-in for find shows that in the calls.
 #[track_caller]
 fn assert_links(planted: &Planted, kind: &str, links: &[&str], what: &str) -> Checked {
     let run = run(planted, kind)?;
@@ -921,6 +931,9 @@ fn assert_links(planted: &Planted, kind: &str, links: &[&str], what: &str) -> Ch
     for other in ["no mod line names", "own test target"] {
         assert!(!run.text.contains(other), "{what}: {other}: {}", run.text);
     }
+    let calls = planted.calls()?;
+    let looks_for_files = calls.iter().any(|call| call == "find files");
+    assert!(!looks_for_files, "{what}: a search for files: {calls:?}");
     Ok(())
 }
 
@@ -978,6 +991,7 @@ fn folder_of_crates_that_is_a_link_is_red() -> Checked {
 #[test]
 fn links_are_named_alone() -> Checked {
     let planted = workspace("tests-links-first")?;
+    planted.stand_in("find", FIND_THAT_FAILS)?;
     planted.write("app/src/lost.rs", "")?;
     planted.write("app/tests/bills/vat.rs", "")?;
     planted.write("app/Cargo.toml", "[[test]]\n")?;
@@ -1029,22 +1043,38 @@ fn link_without_an_integration_test_is_red() -> Checked {
     assert_links(&planted, "integration", &["app/linked"], "only a link")
 }
 
-/// Only the search for links fails, and the other ones work.
+/// Nobody knows then where a search would lead, so the two other ones are left out. cargo runs
+/// all the same.
 #[test]
 fn failing_search_for_links_is_red() -> Checked {
     let planted = workspace("tests-link-search-fails")?;
     planted.stand_in("find", FIND_THAT_FAILS)?;
-    for kind in ["unit", "integration"] {
+    for (kind, lost) in [
+        ("unit", "app/src/lost.d/vat.rs"),
+        ("integration", "app/tests/lost.d/vat.rs"),
+    ] {
         let script = format!("ci-tests.sh {kind}");
         let run = planted.run_script(&script, &[("FIND_FAILS", "nothing")])?;
         assert_eq!(run.code, Some(0), "{kind}, find works: {}", run.text);
 
-        let run = planted.assert_red("a failing find", &script, &[("FIND_FAILS", "links")])?;
-        assert_eq!(run.code, Some(1), "{kind}: {}", run.text);
-        assert_eq!(row_of(kind, &run.summary)?[2], "FAIL", "{kind}");
-        let sentence = format!("{kind} tests: the search for links failed");
-        let lines = run.text.lines().filter(|line| *line == sentence).count();
-        assert_eq!(lines, 1, "one line {sentence:?} in: {}", run.text);
+        planted.write(lost, "")?;
+        planted.write("app/Cargo.toml", "[[test]]\n")?;
+        for search in ["links", "first"] {
+            let what = format!("{kind}, {search} fails");
+            planted.forget_calls()?;
+            let run = planted.run_script(&script, &[("FIND_FAILS", search)])?;
+            assert_eq!(run.code, Some(1), "{what}: {}", run.text);
+            assert_eq!(row_of(kind, &run.summary)?[2], "FAIL", "{what}");
+            let sentence = format!("{kind} tests: the search for links failed");
+            let lines = run.text.lines().filter(|line| *line == sentence).count();
+            assert_eq!(lines, 1, "{what}: one {sentence:?} in: {}", run.text);
+            for other in ["no mod line names", "own test target"] {
+                assert!(!run.text.contains(other), "{what}: {other}: {}", run.text);
+            }
+            let ran = files_that_ran(&planted)?;
+            assert_eq!(ran, all_files_ran(kind), "{what}: the files that ran");
+        }
+        planted.write("app/Cargo.toml", "")?;
     }
     Ok(())
 }
