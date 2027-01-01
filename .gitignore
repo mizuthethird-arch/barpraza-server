@@ -6,7 +6,9 @@ temp-data/
 secrets/
 docker/mysql/01-databases.sql
 .env
+.env.local
 env/dev.env
 *.pem
+*.key
 coverage/
 *.profraw
