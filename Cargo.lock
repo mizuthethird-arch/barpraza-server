@@ -2378,8 +2378,10 @@ name = "testkit"
 version = "0.0.0"
 dependencies = [
  "contracts",
+ "kernel",
  "serde",
  "serde_json",
+ "sqlx",
  "time",
  "tokio",
  "toml",
