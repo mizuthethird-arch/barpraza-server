@@ -1,9 +1,10 @@
 //! The compose file of the local stack. The tests only read files; no Docker is needed.
 
-use serde_yaml_ng::Value;
+use saphyr::{LoadableYamlNode, YamlOwned};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const COMPOSE_FILE: &str = "compose.yaml";
 const SETTINGS_FILE: &str = "env/dev.env.example";
@@ -87,7 +88,7 @@ fn compose_yaml_infra_defines_every_infra_container() {
     let compose = read_compose();
     for name in IMAGES.iter().chain(&BUILT) {
         assert!(
-            compose["services"][name].is_mapping(),
+            at(&compose, &["services", name]).is_some_and(YamlOwned::is_mapping),
             "{COMPOSE_FILE} has no service {name}"
         );
     }
@@ -104,8 +105,8 @@ fn compose_yaml_infra_pins_every_image_to_a_tag_that_is_not_latest() {
         );
     }
     for (name, service) in services(&compose) {
-        if let Some(image) = service["image"].as_str() {
-            let is_built = !service["build"].is_null();
+        if let Some(image) = text_at(service, &["image"]) {
+            let is_built = !is_empty(at(service, &["build"]));
             assert!(
                 is_built || is_pinned(image),
                 "{name}: {image} is not pinned"
@@ -139,11 +140,8 @@ fn compose_yaml_infra_binds_every_published_port_to_127_0_0_1_except_caddy_which
  {
     let compose = read_compose();
     for name in WITH_PORTS {
-        let ports = &service(&compose, name)["ports"];
-        assert!(
-            ports.as_sequence().is_some_and(|ports| !ports.is_empty()),
-            "{name} publishes no port"
-        );
+        let ports = list_at(service(&compose, name), "ports");
+        assert!(!ports.is_empty(), "{name} publishes no port");
     }
     for (name, service) in services(&compose) {
         let address = if name == "caddy" {
@@ -151,14 +149,14 @@ fn compose_yaml_infra_binds_every_published_port_to_127_0_0_1_except_caddy_which
         } else {
             "127.0.0.1:"
         };
-        for port in service["ports"].as_sequence().into_iter().flatten() {
+        for port in list_at(service, "ports") {
             assert!(
                 port.as_str().is_some_and(|port| port.starts_with(address)),
                 "{name}: the port {port:?} does not start with {address}"
             );
         }
         assert!(
-            service["network_mode"].is_null(),
+            is_empty(at(service, &["network_mode"])),
             "{name} leaves the network of compose"
         );
     }
@@ -168,8 +166,8 @@ fn compose_yaml_infra_binds_every_published_port_to_127_0_0_1_except_caddy_which
 fn compose_yaml_infra_gives_every_infra_container_a_healthcheck() {
     let compose = read_compose();
     for name in RUNNING {
-        let test = &service(&compose, name)["healthcheck"]["test"];
-        assert!(!test.is_null(), "{name} has no health check");
+        let test = at(service(&compose, name), &["healthcheck", "test"]);
+        assert!(!is_empty(test), "{name} has no health check");
     }
 }
 
@@ -184,7 +182,7 @@ fn compose_yaml_secrets_declares_every_secret_the_generator_writes_as_a_file_sec
     let names = SECRETS.iter().map(|name| name.to_string());
 
     for name in names.chain(passwords) {
-        let file = compose["secrets"][name.as_str()]["file"].as_str();
+        let file = text_at(&compose, &["secrets", &name, "file"]);
         let expected = format!("./secrets/{name}.txt");
         assert_eq!(file, Some(expected.as_str()), "the secret {name}");
     }
@@ -193,9 +191,9 @@ fn compose_yaml_secrets_declares_every_secret_the_generator_writes_as_a_file_sec
 #[test]
 fn compose_yaml_secrets_keeps_secrets_out_of_environment_values() {
     let compose = read_compose();
-    let root_password = &service(&compose, "mysql")["environment"]["MYSQL_ROOT_PASSWORD_FILE"];
+    let mysql = service(&compose, "mysql");
     assert_eq!(
-        root_password.as_str(),
+        text_at(mysql, &["environment", "MYSQL_ROOT_PASSWORD_FILE"]),
         Some("/run/secrets/mysql_root_password"),
         "mysql does not read its password from the secret file"
     );
@@ -263,16 +261,20 @@ fn compose_yaml_profiles_gives_the_vapid_private_key_to_notify_only() {
 fn service_migrate_jobs_in_compose_yaml_runs_bp_migrate_up_once_for_as_its_migrator_user() {
     let compose = read_compose();
     let server = service(&compose, "server");
-    assert!(!server["build"].is_null(), "server is not built");
+    assert!(!is_empty(at(server, &["build"])), "server is not built");
     assert!(
-        texts(&server["env_file"]).contains(&"env/dev.env"),
+        texts(at(server, &["env_file"])).contains(&"env/dev.env"),
         "server does not read env/dev.env"
     );
 
     for schema in SCHEMAS {
         let job = service(&compose, job_of(&compose, schema));
         for key in ["build", "profiles", "env_file"] {
-            assert_eq!(job[key], server[key], "{schema}: {key} of the job");
+            assert_eq!(
+                at(job, &[key]),
+                at(server, &[key]),
+                "{schema}: {key} of the job"
+            );
         }
         let command = words_of(job);
         assert!(
@@ -283,7 +285,7 @@ fn service_migrate_jobs_in_compose_yaml_runs_bp_migrate_up_once_for_as_its_migra
             command.ends_with(&["migrate", "up"]),
             "{schema}: {command:?} does not end with migrate up"
         );
-        assert_eq!(job["restart"].as_str(), Some("no"), "{schema}: restart");
+        assert_eq!(text_at(job, &["restart"]), Some("no"), "{schema}: restart");
     }
 }
 
@@ -300,7 +302,9 @@ fn service_migrate_jobs_in_compose_yaml_gives_the_job_only_the_migrator_password
             "{schema}: the secrets of the job"
         );
 
-        let waits_for = job["depends_on"].as_mapping().map_or(0, |list| list.len());
+        let waits_for = at(job, &["depends_on"])
+            .and_then(YamlOwned::as_mapping)
+            .map_or(0, |list| list.len());
         assert_eq!(waits_for, 1, "{schema}: the job waits for mysql only");
         assert_eq!(
             condition(job, "mysql"),
@@ -330,8 +334,8 @@ fn service_migrate_jobs_in_compose_yaml_has_no_job_for_which_has_no_database() {
     assert!(!job.is_empty(), "the job migrate has no secrets");
 
     for module in WITHOUT_DATABASE {
-        let own_job = &compose["services"][format!("{module}-migrate").as_str()];
-        assert!(own_job.is_null(), "{module} has a job of its own");
+        let own_job = at(&compose, &["services", &format!("{module}-migrate")]);
+        assert!(is_empty(own_job), "{module} has a job of its own");
         for password in [password_of(module), migrator_password_of(module)] {
             let readers = readers_of(&compose, &password);
             assert!(readers.is_empty(), "{module}: {readers:?} get {password}");
@@ -374,6 +378,24 @@ fn mysql_has_room_for_the_reports() {
     }
 }
 
+// One YAML reader
+
+#[test]
+fn saphyr_is_the_only_yaml_reader() {
+    let files = tracked_files(&["Cargo.lock", "*Cargo.toml"]);
+    for file in ["Cargo.lock", "Cargo.toml", "app/Cargo.toml"] {
+        assert!(files.iter().any(|found| found == file), "git has no {file}");
+    }
+    let with_old_reader: Vec<String> = files
+        .into_iter()
+        .filter(|file| read_text(file).contains("serde_yaml_ng"))
+        .collect();
+    assert!(
+        with_old_reader.is_empty(),
+        "serde_yaml_ng is in {with_old_reader:?}, but the tests read YAML with saphyr"
+    );
+}
+
 // Names
 
 fn password_of(schema: &str) -> String {
@@ -386,21 +408,22 @@ fn migrator_password_of(schema: &str) -> String {
 
 // Services
 
-fn services(compose: &Value) -> impl Iterator<Item = (&str, &Value)> {
-    let services = compose["services"].as_mapping().into_iter().flatten();
-    services.filter_map(|(name, service)| Some((name.as_str()?, service)))
+fn services(compose: &YamlOwned) -> impl Iterator<Item = (&str, &YamlOwned)> {
+    let services = at(compose, &["services"]).and_then(YamlOwned::as_mapping);
+    services
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, service)| Some((name.as_str()?, service)))
 }
 
-fn service<'a>(compose: &'a Value, name: &str) -> &'a Value {
-    let service = &compose["services"][name];
-    assert!(service.is_mapping(), "{COMPOSE_FILE} has no service {name}");
-    service
+fn service<'a>(compose: &'a YamlOwned, name: &str) -> &'a YamlOwned {
+    at(compose, &["services", name])
+        .filter(|service| service.is_mapping())
+        .unwrap_or_else(|| panic!("{COMPOSE_FILE} has no service {name}"))
 }
 
-fn image_of<'a>(compose: &'a Value, name: &str) -> &'a str {
-    service(compose, name)["image"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{name} has no image"))
+fn image_of<'a>(compose: &'a YamlOwned, name: &str) -> &'a str {
+    text_at(service(compose, name), &["image"]).unwrap_or_else(|| panic!("{name} has no image"))
 }
 
 /// True for name:tag@sha256:<64 hex digits>.
@@ -418,25 +441,25 @@ fn is_pinned(image: &str) -> bool {
 }
 
 /// Source and target of each secret. `- name` is short for both.
-fn secrets_of(service: &Value) -> Vec<(String, String)> {
-    let secrets = service["secrets"].as_sequence().into_iter().flatten();
-    secrets
+fn secrets_of(service: &YamlOwned) -> Vec<(String, String)> {
+    list_at(service, "secrets")
+        .iter()
         .map(|secret| {
-            let source = secret.as_str().or(secret["source"].as_str());
+            let source = secret.as_str().or(text_at(secret, &["source"]));
             let source = source.unwrap_or_else(|| panic!("the secret {secret:?} has no source"));
-            let target = secret["target"].as_str().unwrap_or(source);
+            let target = text_at(secret, &["target"]).unwrap_or(source);
             (source.to_string(), target.to_string())
         })
         .collect()
 }
 
-fn sources_of(service: &Value) -> Vec<String> {
+fn sources_of(service: &YamlOwned) -> Vec<String> {
     let secrets = secrets_of(service).into_iter();
     secrets.map(|(source, _)| source).collect()
 }
 
 /// The services that get a secret.
-fn readers_of<'a>(compose: &'a Value, secret: &str) -> Vec<&'a str> {
+fn readers_of<'a>(compose: &'a YamlOwned, secret: &str) -> Vec<&'a str> {
     services(compose)
         .filter(|(_, service)| sources_of(service).iter().any(|source| source == secret))
         .map(|(name, _)| name)
@@ -444,7 +467,7 @@ fn readers_of<'a>(compose: &'a Value, secret: &str) -> Vec<&'a str> {
 }
 
 /// The one service that gets the password of the migrator user of a schema.
-fn job_of<'a>(compose: &'a Value, schema: &str) -> &'a str {
+fn job_of<'a>(compose: &'a YamlOwned, schema: &str) -> &'a str {
     let readers = readers_of(compose, &migrator_password_of(schema));
     assert_eq!(
         readers,
@@ -455,33 +478,93 @@ fn job_of<'a>(compose: &'a Value, schema: &str) -> &'a str {
 }
 
 /// What a service waits for before it starts, as service_healthy.
-fn condition<'a>(service: &'a Value, other: &str) -> Option<&'a str> {
-    service["depends_on"][other]["condition"].as_str()
+fn condition<'a>(service: &'a YamlOwned, other: &str) -> Option<&'a str> {
+    text_at(service, &["depends_on", other, "condition"])
 }
 
 /// The words of entrypoint and command.
-fn words_of(service: &Value) -> Vec<&str> {
-    [&service["entrypoint"], &service["command"]]
+fn words_of(service: &YamlOwned) -> Vec<&str> {
+    ["entrypoint", "command"]
         .into_iter()
-        .flat_map(texts)
+        .flat_map(|key| texts(at(service, &[key])))
         .flat_map(str::split_whitespace)
         .collect()
 }
 
 /// Compose takes one text or a list of texts.
-fn texts(value: &Value) -> Vec<&str> {
+fn texts(value: Option<&YamlOwned>) -> Vec<&str> {
     match value {
-        Value::String(text) => vec![text],
-        Value::Sequence(list) => list.iter().filter_map(Value::as_str).collect(),
-        _ => Vec::new(),
+        Some(YamlOwned::Sequence(list)) => list.iter().filter_map(YamlOwned::as_str).collect(),
+        Some(value) => value.as_str().into_iter().collect(),
+        None => Vec::new(),
     }
+}
+
+// YAML
+
+/// The value behind several keys, one inside the other.
+fn at<'a>(value: &'a YamlOwned, keys: &[&str]) -> Option<&'a YamlOwned> {
+    keys.iter()
+        .try_fold(value, |value, key| value.as_mapping_get(key))
+}
+
+fn text_at<'a>(value: &'a YamlOwned, keys: &[&str]) -> Option<&'a str> {
+    at(value, keys).and_then(YamlOwned::as_str)
+}
+
+/// The entries of a list. A missing list has none.
+fn list_at<'a>(value: &'a YamlOwned, key: &str) -> &'a [YamlOwned] {
+    match at(value, &[key]) {
+        Some(YamlOwned::Sequence(list)) => list,
+        _ => &[],
+    }
+}
+
+/// True when the key is missing or has no value.
+fn is_empty(value: Option<&YamlOwned>) -> bool {
+    value.is_none_or(YamlOwned::is_null)
 }
 
 // Files
 
-fn read_compose() -> Value {
-    serde_yaml_ng::from_str(&read_text(COMPOSE_FILE))
-        .unwrap_or_else(|error| panic!("{COMPOSE_FILE} is not valid YAML: {error}"))
+fn read_compose() -> YamlOwned {
+    let documents = YamlOwned::load_from_str(&read_text(COMPOSE_FILE))
+        .unwrap_or_else(|error| panic!("{COMPOSE_FILE} is not valid YAML: {error}"));
+    match <[YamlOwned; 1]>::try_from(documents) {
+        Ok([document]) => document,
+        Err(_) => panic!("{COMPOSE_FILE} is not one YAML document"),
+    }
+}
+
+/// The files of the repository that git tracks, by their paths or patterns.
+fn tracked_files(paths: &[&str]) -> Vec<String> {
+    let mut arguments = vec!["ls-files", "--"];
+    arguments.extend(paths);
+    lines_of_git(&repo_path(""), &arguments)
+}
+
+/// Runs git without the settings of the machine and gives the lines that it prints.
+fn lines_of_git(folder: &Path, arguments: &[&str]) -> Vec<String> {
+    let output = Command::new("git")
+        // The files can belong to another user than the tests, as in a container.
+        .args(["-c", "safe.directory=*"])
+        // The list of ignored files of the user would hide a gap in .gitignore.
+        .args(["-c", "core.excludesFile=/dev/null"])
+        .args(arguments)
+        .current_dir(folder)
+        // A git hook that starts the tests sets these, and git would use another repository.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .unwrap_or_else(|error| panic!("git does not start: {error}"));
+    assert!(
+        output.status.success(),
+        "git {arguments:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).expect("git prints UTF-8");
+    text.lines().map(str::to_string).collect()
 }
 
 fn read_text(path: &str) -> String {
