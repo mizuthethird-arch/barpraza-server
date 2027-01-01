@@ -25,6 +25,8 @@ use tokio::time::{Instant, sleep, timeout};
 mod child_file;
 #[path = "databases/dropped_file.rs"]
 mod dropped_file;
+#[path = "databases/locked_file.rs"]
+mod locked_file;
 #[path = "databases/other_file.rs"]
 mod other_file;
 
@@ -233,7 +235,14 @@ async fn tests_of_a_file_share_one_database() {
     let applied = texts(&first.pool, migrated).await;
     assert_eq!(applied.len(), 1);
     run(&first.pool, "INSERT INTO notes (text) VALUES ('mine')").await;
+    // A task that outlives its test must not write into the next one.
+    let late = first.pool.clone();
     drop(first);
+    let refused = late.acquire().await;
+    assert!(
+        matches!(refused, Err(sqlx::Error::PoolClosed)),
+        "{refused:?}"
+    );
 
     let second = file_database(tables()).await;
     assert_eq!(second.name, name);
@@ -395,6 +404,32 @@ fn a_panic_gives_the_database_back() {
         let db = next.expect("the database is free again");
         assert!(texts(&db.pool, "SELECT text FROM notes").await.is_empty());
     });
+}
+
+/// Without a limit the next test would wait for a year.
+#[tokio::test]
+async fn an_open_transaction_of_an_old_test_is_named() {
+    let server = start_mysql().await;
+    let db = locked_file::database(tables()).await;
+    let mut transaction = server.begin().await.expect("the transaction begins");
+    let read = format!("SELECT * FROM {}.notes", db.name);
+    sqlx::query(AssertSqlSafe(read))
+        .execute(&mut *transaction)
+        .await
+        .expect("the table is read");
+    drop(db);
+
+    let next = tokio::spawn(locked_file::database(tables()));
+    let next = timeout(Duration::from_secs(20), next).await;
+    let error = next.expect("it does not hang").err().expect("it fails");
+    let panic = error.into_panic();
+    let text = panic.downcast_ref::<String>().cloned();
+    let text = text.or_else(|| panic.downcast_ref::<&str>().map(ToString::to_string));
+    let text = text.expect("the panic has a text");
+    assert!(text.contains("open transaction"), "{text}");
+
+    transaction.rollback().await.expect("the table is free");
+    locked_file::database(tables()).await;
 }
 
 #[tokio::test]
