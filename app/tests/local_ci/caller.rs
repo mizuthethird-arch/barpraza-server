@@ -225,6 +225,31 @@ fn only_the_allowed_variables_reach_a_step() -> Checked {
     Ok(())
 }
 
+/// Other users of the machine can read the arguments of every program.
+#[test]
+fn the_password_of_a_proxy_is_in_no_argument_of_env() -> Checked {
+    let planted = Planted::new("proxy-password")?;
+    let log = planted.path("log/env.arguments");
+    let stand_in = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexec /usr/bin/env \"$@\"\n",
+        log.display()
+    );
+    planted.program("stand-ins/env", &stand_in)?;
+    // A script that never calls env is right too.
+    planted.write("log/env.arguments", "")?;
+    let password = "marmalade";
+    let proxy = format!("http://somebody:{password}@proxy:1");
+    let run = planted.run_with(&[("HTTPS_PROXY", &proxy)])?;
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    for (_, word) in STEPS {
+        let variables = environment_of(&planted, word)?;
+        assert_eq!(variables.get("HTTPS_PROXY"), Some(&proxy), "{word}");
+    }
+    let arguments = planted.seen("env", "arguments")?;
+    assert!(!arguments.contains(password), "env was given: {arguments}");
+    Ok(())
+}
+
 #[test]
 fn the_summary_file_lies_beside_the_copy() -> Checked {
     let planted = Planted::new("summary-file")?;

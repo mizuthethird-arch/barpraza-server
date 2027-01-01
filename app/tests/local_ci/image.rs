@@ -1,5 +1,8 @@
 //! `CI_DOCKERFILE`: another file for the image on a machine behind a proxy.
 
+use std::fs;
+use std::os::unix::fs::symlink;
+
 use crate::planted::{COMMITTED_IMAGE, Checked, Planted, WORKFLOW, assert_no_problems, workflow};
 
 const OTHER_IMAGE: &str = "FROM other\n";
@@ -87,6 +90,41 @@ fn a_file_that_does_not_exist_ends_with_2() -> Checked {
         let run = planted.run_with(&[("CI_DOCKERFILE", file)])?;
         for problem in planted.problems_of_stop(&run, 2, "")? {
             problems.push(format!("{what}: {problem}"));
+        }
+    }
+    assert_no_problems(&problems);
+    Ok(())
+}
+
+/// A copy to the path would write through the link, into a file of the developer.
+#[test]
+fn a_link_at_the_place_of_the_image_file_ends_with_2() -> Checked {
+    let mut problems = Vec::new();
+    for (what, link, target) in [
+        (
+            "the file",
+            "caller/docker/workspace.Dockerfile",
+            "outside/workspace.Dockerfile",
+        ),
+        ("the folder", "caller/docker", "outside"),
+    ] {
+        let planted = planted_with_image(&format!("link at {what}"))?;
+        planted.write("outside/workspace.Dockerfile", COMMITTED_IMAGE)?;
+        fs::remove_dir_all(planted.path("caller/docker"))?;
+        if what == "the file" {
+            fs::create_dir(planted.path("caller/docker"))?;
+        }
+        symlink(planted.path(target), planted.path(link))?;
+        planted.commit("caller", "branch.txt", "with a link\n")?;
+
+        let run = planted.run_with(&[("CI_DOCKERFILE", "../other.Dockerfile")])?;
+        let message = "docker/workspace.Dockerfile is a link";
+        for problem in planted.problems_of_stop(&run, 2, message)? {
+            problems.push(format!("{what}: {problem}"));
+        }
+        let outside = fs::read_to_string(planted.path("outside/workspace.Dockerfile"))?;
+        if outside != COMMITTED_IMAGE {
+            problems.push(format!("{what}: the file outside is now {outside:?}"));
         }
     }
     assert_no_problems(&problems);
