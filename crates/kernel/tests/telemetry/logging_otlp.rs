@@ -6,6 +6,8 @@ use opentelemetry::Context;
 use opentelemetry::logs::{AnyValue, Severity};
 use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
 use opentelemetry_sdk::logs::SdkLogRecord;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::memory::sent_by;
 
@@ -25,6 +27,12 @@ fn log_lines_sent_to_opentelemetry_emits_each_line_with_its_message_severity_and
     let age = SystemTime::now().duration_since(time);
     let age = age.expect("the record is from before");
     assert!(age < Duration::from_secs(60), "{age:?}");
+    // The line has milliseconds. The moment of the export is a little later.
+    let of_line = sent.lines[0]["time"]
+        .as_str()
+        .expect("the line has its time");
+    let of_line = OffsetDateTime::parse(of_line, &Rfc3339).expect("this is a time");
+    assert_eq!(time, SystemTime::from(of_line));
     // These three are no fields: the record has its own places for them.
     for name in ["msg", "level", "time"] {
         assert!(field(record, name).is_none(), "{name}");
@@ -36,6 +44,24 @@ fn log_lines_sent_to_opentelemetry_uses_an_empty_body_for_a_line_without_a_messa
     let sent = sent_by("info", async || tracing::info!(orderId = "o-1"));
     assert_eq!(sent.records.len(), 1);
     assert_eq!(text(sent.records[0].body()), Some(""));
+}
+
+// OpenTelemetry has no null and no whole number of this size
+#[test]
+fn a_value_without_a_form_in_opentelemetry_does_not_lose_the_record() {
+    let sent = sent_by("info", async || {
+        tracing::info!(size = u64::MAX, orderId = "o-1", "a large number");
+        let order = serde_json::json!({ "table": null });
+        tracing::info!(%order, orderId = "o-1", "a null");
+    });
+    assert_eq!(sent.lines[0]["size"], u64::MAX);
+    assert!(sent.lines[1]["order"]["table"].is_null());
+    let bodies: Vec<_> = sent.records.iter().map(|r| text(r.body())).collect();
+    assert_eq!(bodies, [Some("a large number"), Some("a null")]);
+    for (record, name) in sent.records.iter().zip(["size", "order"]) {
+        assert!(field(record, name).is_some(), "{record:?}");
+        assert_eq!(text(field(record, "orderId")), Some("o-1"));
+    }
 }
 
 // tracing has no level `fatal`

@@ -79,13 +79,16 @@ fn starttelemetry_asks_for_the_stable_http_metric_names_unless_the_service_chose
 #[test]
 fn counter_adds_up_by_label() {
     // Without an export it does nothing.
-    counter("reports", "bp.app.events", "Events of the apps").add(100, &[("name", "menu_view")]);
+    let early = counter("reports", "bp.app.events", "Events of the apps");
+    early.add(100, &[("name", "early")]);
 
     let sent = sent_by("info", async || {
         let events = counter("reports", "bp.app.events", "Events of the apps");
         events.add(2, &[("name", "menu_view")]);
         events.add(3, &[("name", "menu_view")]);
         events.add(1, &[("name", "order_sent")]);
+        // A module makes its counter before the server starts the export.
+        early.add(4, &[("name", "early")]);
         // The same name in another module is another number.
         counter("growth", "bp.app.events", "Events of the apps").add(7, &[("name", "menu_view")]);
     });
@@ -103,6 +106,7 @@ fn counter_adds_up_by_label() {
     found.sort_by(|a, b| a.partial_cmp(b).expect("no number is NaN"));
     let expected = [
         ("growth", "menu_view", 7.0),
+        ("reports", "early", 4.0),
         ("reports", "menu_view", 5.0),
         ("reports", "order_sent", 1.0),
     ];
@@ -211,6 +215,23 @@ fn a_wrong_endpoint_does_not_panic() {
         });
     }
     assert!(!collector.paths().is_empty());
+}
+
+// The client has no TLS, so each export would fail without a word.
+#[test]
+fn an_https_endpoint_starts_nothing_and_writes_one_warning() {
+    let lines = with_log("info", async || {
+        let env = env("https://otel:leak-me@collector.example:4318");
+        assert!(start_telemetry("venue", &env).is_none());
+    });
+    let [line] = &lines[..] else {
+        panic!("not one line: {lines:?}");
+    };
+    assert_eq!(line["level"], 40);
+    let line = line.to_string();
+    for part in ["leak-me", "collector.example", "otel:"] {
+        assert!(!line.contains(part), "{part} in {line}");
+    }
 }
 
 /// Runs one test in a process of its own and gives its output.

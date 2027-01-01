@@ -14,7 +14,7 @@ use opentelemetry::Context;
 use opentelemetry::trace::{SpanId, SpanKind, Status, TraceContextExt};
 use tower::ServiceExt;
 
-use crate::memory::{sent_by, with_log};
+use crate::memory::{Sent, sent_by, with_log};
 
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const PARENT: &str = "00f067aa0ba902b7";
@@ -67,12 +67,12 @@ fn a_valid_traceparent_is_the_parent_and_a_broken_one_is_not() {
         format!("00-{TRACE}-{}-01", "0".repeat(16)),
         format!("00-{}-{PARENT}-01", "x".repeat(32)),
         format!("00-{}-{PARENT}-01", &TRACE[1..]),
+        // A later version may have more fields. Nobody here knows what they mean.
+        format!("01-{TRACE}-{PARENT}-01-00"),
     ];
     let sent = sent_by("info", async || {
-        assert_eq!(
-            send("GET", "/orders/1", &[("traceparent", &valid)]).await,
-            200
-        );
+        let headers = [("traceparent", valid.as_str()), ("tracestate", "leak=me")];
+        assert_eq!(send("GET", "/orders/1", &headers).await, 200);
         for broken in &broken {
             let headers = [("traceparent", broken.as_str())];
             assert_eq!(send("GET", "/orders/1", &headers).await, 200);
@@ -82,6 +82,8 @@ fn a_valid_traceparent_is_the_parent_and_a_broken_one_is_not() {
     let first = &sent.spans[0];
     assert_eq!(first.span_context.trace_id().to_string(), TRACE);
     assert_eq!(first.parent_span_id.to_string(), PARENT);
+    // This one is free text of the caller.
+    assert_eq!(first.span_context.trace_state().header(), "");
     for (span, broken) in sent.spans[1..].iter().zip(&broken) {
         assert_ne!(span.span_context.trace_id().to_string(), TRACE, "{broken}");
         assert_eq!(span.parent_span_id, SpanId::INVALID, "{broken}");
@@ -145,14 +147,32 @@ fn a_request_without_an_answer_has_its_span_and_its_trace() {
     });
     // The route has begun.
     sent.line("waits");
+    assert_unanswered(&sent, "GET /waits", "request aborted");
+}
+
+#[test]
+fn a_request_whose_handler_panics_has_its_span_and_its_trace() {
+    let sent = sent_by("info", async || {
+        let request = tokio::spawn(send("GET", "/panics", &[]));
+        let error = request.await.expect_err("the handler panics");
+        assert!(error.is_panic());
+    });
+    assert_unanswered(&sent, "GET /panics", "request errored");
+}
+
+/// One span of this name, whose trace is on the line with this message, and no number: there is no
+/// status for it.
+fn assert_unanswered(sent: &Sent, name: &str, msg: &str) {
     let [span] = &sent.spans[..] else {
         panic!("{} spans", sent.spans.len());
     };
-    assert_eq!(span.name, "GET /waits");
-    let line = sent.line("request aborted");
+    assert_eq!(span.name, name);
+    let line = sent.line(msg);
     let (trace, id) = (span.span_context.trace_id(), span.span_context.span_id());
     assert_eq!(line["trace_id"], trace.to_string());
     assert_eq!(line["span_id"], id.to_string());
+    let numbers = sent.numbers_of(DURATION);
+    assert!(numbers.is_empty(), "{numbers:?}");
 }
 
 #[test]
@@ -278,6 +298,7 @@ fn app() -> Router {
         .route("/orders/{id}", get(order))
         .route("/fails", get(fails))
         .route("/waits", get(waits))
+        .route("/panics", get(panics))
         .nest(
             "/v2/inner",
             Router::new().route("/{name}", get(|| async { "inner" })),
@@ -295,6 +316,10 @@ async fn order() {
 async fn waits() {
     tracing::info!("waits");
     pending::<()>().await;
+}
+
+async fn panics() {
+    panic!("the handler panics");
 }
 
 async fn fails() -> AppError {
