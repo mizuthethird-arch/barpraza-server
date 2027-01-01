@@ -1,7 +1,8 @@
 //! Test databases on the MySQL that BP_TEST_MYSQL_URL names.
 //!
-//! The name of a database comes from the test file, so each run meets the same names and leaves
-//! nothing new behind. The first use in a run makes the database again.
+//! The name of a database comes from the test file, so a second run of the same tests meets the same
+//! names and leaves no further database behind. The first use in a run makes the database again, and
+//! so does the first one after `TestDb::drop`.
 //!
 //! Not supported: two processes that run the same test file at once, and a migration that sets the
 //! first number of an AUTO_INCREMENT.
@@ -75,8 +76,8 @@ impl TestDb {
 }
 
 impl Drop for TestDb {
-    /// Closes every clone of the pool too: a task that outlives its test must not write into the
-    /// next one.
+    /// Closes every clone of the pool too: a task that outlives its test gets no connection any more.
+    /// One that it holds already goes on.
     fn drop(&mut self) {
         // The pool is closed by the call. The future would only wait for the connections.
         drop(self.pool.close());
@@ -121,7 +122,7 @@ pub fn create_database(folder: &Path, test: &str) -> impl Future<Output = TestDb
 /// `file_database` first, always in this order.
 #[track_caller]
 pub fn start_bus() -> impl Future<Output = TestDb> + Send + 'static {
-    // No test has a name with a space.
+    // The name of a test function has no space, so no test takes this one.
     let name = database_name(WORKTREE, Location::caller().file(), Some("schema bus"));
     shared_database(name, PathBuf::from(BUS_MIGRATIONS), create_bus_pool)
 }
@@ -251,7 +252,8 @@ pub fn database_name(worktree: &str, file: &str, test: Option<&str>) -> String {
     format!("test_{digits}")
 }
 
-/// Refuses the server of the bar: it has a schema `ordering`. Tests would delete its rows.
+/// Refuses the server of the bar: it has a schema `ordering`. Tests make and remove databases, so
+/// they must not run there.
 pub fn refuse_server_of_the_bar(schemas: &[String]) -> Result<(), String> {
     if schemas.iter().any(|schema| schema == "ordering") {
         return Err(
@@ -347,8 +349,8 @@ async fn keep_rows(name: &str) {
     }
 }
 
-/// Makes each table as the migrations left it. Also an empty one: its next AUTO_INCREMENT can be
-/// another one than at the start.
+/// Gives each table the rows that the migrations left. An empty one is emptied too: its next
+/// AUTO_INCREMENT can be another one than at the start.
 async fn empty_tables(name: &str) {
     let mut server = connect().await;
     for table in tables_of(&mut server, name).await {
