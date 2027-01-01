@@ -11,7 +11,7 @@ use contracts::ports::PortError;
 use serde_json::json;
 use sqlx::mysql::MySqlDatabaseError;
 
-/// The text of every 500. What went wrong stands in the log.
+/// The text of every 500 of an `AppError`. What went wrong stands in the log.
 const INTERNAL_TEXT: &str = "Internal server error";
 
 /// Every error code that the server sends.
