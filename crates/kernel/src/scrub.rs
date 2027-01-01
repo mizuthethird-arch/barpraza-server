@@ -215,10 +215,7 @@ fn scheme_length(text: &[u8]) -> usize {
 /// The password in `scheme://user:password@host`.
 fn url_password(text: &[u8]) -> Option<Range<usize>> {
     let start = "://".len();
-    // A password from a file often ends with a line break, so a line break, a tab or a form feed
-    // does not end the search for the `@`.
-    let ends_url = |byte| ends_path_token(byte) && !b"\n\r\t\x0c".contains(&byte);
-    let end = start + length_until(&text[start..], ends_url);
+    let end = start + length_until(&text[start..], ends_path_token);
     let host_sign = start + text[start..end].iter().rposition(|&byte| byte == b'@')?;
     let colon = start
         + text[start..host_sign]
