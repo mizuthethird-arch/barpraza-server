@@ -47,6 +47,28 @@ pub fn answer_schema<'a>(operation: &'a Value, status: &str) -> &'a Value {
     &operation["responses"][status]["content"]["application/json"]["schema"]
 }
 
+/// The schema of the JSON body that an operation takes. It is null when there is none.
+pub fn request_schema(operation: &Value) -> &Value {
+    &operation["requestBody"]["content"]["application/json"]["schema"]
+}
+
+/// The value itself, or what it points to when it is a reference.
+pub fn follow<'a>(document: &'a Document, value: &'a Value) -> &'a Value {
+    let Some(reference) = value["$ref"].as_str() else {
+        return value;
+    };
+    document
+        .raw
+        .pointer(reference.trim_start_matches('#'))
+        .unwrap_or_else(|| panic!("{reference} points to nothing in the document"))
+}
+
+/// True when a text fits the `pattern` of a schema. The other rules of the schema do not count.
+pub fn fits_pattern(schema: &Value, text: &str) -> bool {
+    let pattern = schema["pattern"].as_str().expect("there is a pattern");
+    jsonschema::is_valid(&json!({ "pattern": pattern }), &json!(text))
+}
+
 /// The statuses that an operation declares, sorted.
 pub fn statuses(operation: &Value) -> Vec<&str> {
     keys(&operation["responses"])

@@ -54,6 +54,23 @@ pub fn assert_no_event(name: &str) {
     );
 }
 
+/// Who sends an event and who reads it: one "notifyConsumeAlertRaised:receive" for each operation
+/// of asyncapi.yaml, sorted.
+pub fn event_operations(event_type: &str) -> Vec<String> {
+    let channel = format!("#/channels/{event_type}");
+    let document = asyncapi();
+    let operations = document["operations"].as_object().into_iter().flatten();
+    let mut operations: Vec<String> = operations
+        .filter(|(_, operation)| operation["channel"]["$ref"] == channel)
+        .map(|(name, operation)| {
+            let action = operation["action"].as_str().unwrap_or("nothing");
+            format!("{name}:{action}")
+        })
+        .collect();
+    operations.sort();
+    operations
+}
+
 /// An event with every field that asyncapi.yaml declares.
 pub struct Sample {
     pub event_type: &'static str,
