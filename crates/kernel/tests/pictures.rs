@@ -4,11 +4,14 @@ use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
+use kernel::limits::picture_decode;
 use kernel::pictures::{Copy, webp_copies};
 use moxcms::ColorProfile;
 
@@ -16,6 +19,8 @@ use moxcms::ColorProfile;
 const MEMORY: u64 = 195_312;
 /// The file that the test program reads when `memory_of` starts it.
 const CHILD: &str = "PICTURES_TEST_FILE";
+/// The widths for it, for example `1600 400`.
+const CHILD_WIDTHS: &str = "PICTURES_TEST_WIDTHS";
 const SECRET: &[u8] = b"leak-gps-42.24,-8.72";
 
 const RED: [u8; 3] = [220, 30, 30];
@@ -58,13 +63,13 @@ async fn picture_over_the_limit_gives_none() {
     // A small file that claims 20,000 x 20,000 pixels is not even unpacked.
     let claims = claims_to_be(20_000, 20_000);
     assert!(claims.len() < 2_000);
-    let (sizes, grown) = memory_of("claims_much", &claims);
+    let (sizes, grown) = memory_of("claims_much", &claims, &[1600, 400]);
     assert_eq!(sizes, "None");
     assert!(grown < 20_000, "{grown} kB for a picture that is refused");
 
     // 30 million pixels of 8 bytes are 240 MB.
     let deep = png_of(6_000, 5_000, ExtendedColorType::Rgba16, 8);
-    let (sizes, grown) = memory_of("deep_colours", &deep);
+    let (sizes, grown) = memory_of("deep_colours", &deep, &[1600, 400]);
     assert_eq!(sizes, "None");
     assert!(grown < 20_000, "{grown} kB for a picture that is refused");
 }
@@ -80,19 +85,67 @@ fn turned_photo_stays_in_its_memory() {
     if let Some(path) = std::env::var_os(CHILD) {
         return report_memory(Path::new(&path));
     }
-    let (sizes, grown) = memory_of("turned_photo", &phone_photo(6));
+    let (sizes, grown) = memory_of("turned_photo", &phone_photo(6), &[1600, 400]);
     assert_eq!(sizes, "1600x2133 400x533");
     // The photo alone is 144 MB, so there is no room for a second one.
     assert!(grown < MEMORY, "{grown} kB");
 }
 
-// 49 million pixels, but the clear PNG takes 196 MB before its first copy
+// Lanczos3 on a tall photo takes 16 bytes for each pixel of its width and of the new height.
+#[test]
+fn a_tall_photo_stays_in_its_memory() {
+    let mut faults = Vec::new();
+    for (width, height, widths, expected) in [
+        (3_200, 15_000, &[1600, 400][..], "1600x7500 400x1875"),
+        (4_000, 12_000, &[2000], "2000x6000"),
+        // 5998 or 5999: both are right
+        (4_001, 12_000, &[2000], "2000x599"),
+    ] {
+        let pixels = vec![90; 48_012_000 * 3];
+        let photo = jpeg_of(&pixels[..(width * height * 3) as usize], width, height, 1);
+        let (sizes, grown) = memory_of(&format!("tall_{width}"), &photo, widths);
+        if !sizes.starts_with(expected) || grown >= MEMORY {
+            faults.push(format!("{width}x{height}: {grown} kB for {sizes}"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+// 584 kB that unpack to 600 MB, before anybody asks for a pixel
+#[test]
+fn a_colour_profile_cannot_fill_the_memory() {
+    let mut file = Vec::new();
+    let mut encoder = PngEncoder::new(&mut file);
+    let set = encoder.set_icc_profile(vec![0; 600_000_000]);
+    set.expect("a PNG has a place for a profile");
+    let pixels = [90; 100 * 100];
+    write(encoder, &pixels, (100, 100), ExtendedColorType::L8, 1);
+    assert!(file.len() < 1_000_000, "{} bytes", file.len());
+
+    let (sizes, grown) = memory_of("profile", &file, &[1600, 400]);
+    assert!(grown < 20_000, "{grown} kB for {sizes}");
+    assert!(
+        ["None", "100x100 100x100"].contains(&sizes.as_str()),
+        "{sizes}"
+    );
+}
+
+// 49 million pixels, but the clear PNG takes 196 MB before its first copy. The lossless WebP has
+// fewer, and its decoder keeps a second picture.
 #[test]
 fn a_picture_near_the_limit_stays_in_its_memory_or_is_refused() {
     let clear = png_of(7_000, 7_000, ExtendedColorType::Rgba8, 4);
     let photo = webp::Encoder::from_rgb(&vec![90; 7_000 * 7_000 * 3], 7_000, 7_000).encode(80.0);
-    for (name, file) in [("clear_png", &clear[..]), ("large_webp", &photo[..])] {
-        let (sizes, grown) = memory_of(name, file);
+    let mut lossless = Vec::new();
+    let pixels = vec![90; 5_400 * 5_400 * 3];
+    let encoder = WebPEncoder::new_lossless(&mut lossless);
+    write(encoder, &pixels, (5_400, 5_400), ExtendedColorType::Rgb8, 1);
+    for (name, file) in [
+        ("clear_png", &clear[..]),
+        ("large_webp", &photo[..]),
+        ("lossless_webp", &lossless[..]),
+    ] {
+        let (sizes, grown) = memory_of(name, file, &[1600, 400]);
         assert!(grown < MEMORY, "{name}: {grown} kB for {sizes}");
         // Refused or finished, but never half a result.
         assert!(
@@ -106,16 +159,24 @@ fn a_picture_near_the_limit_stays_in_its_memory_or_is_refused() {
 #[test]
 fn a_progressive_jpeg_has_a_lower_limit() {
     let largest = progressive(6_000, 5_000, 2);
-    let (sizes, grown) = memory_of("progressive", &largest);
+    let (sizes, grown) = memory_of("progressive", &largest, &[1600, 400]);
     assert_eq!(sizes, "1600x1333 400x333");
     assert!(grown < MEMORY, "{grown} kB");
 
-    let (sizes, grown) = memory_of("progressive_over", &progressive(6_000, 5_001, 2));
+    let (sizes, grown) = memory_of(
+        "progressive_over",
+        &progressive(6_000, 5_001, 2),
+        &[1600, 400],
+    );
     assert_eq!(sizes, "None");
     assert!(grown < 20_000, "{grown} kB for a picture that is refused");
 
     // With full colours for each pixel the numbers take twice the memory.
-    let (sizes, grown) = memory_of("progressive_full", &progressive(6_000, 5_000, 1));
+    let (sizes, grown) = memory_of(
+        "progressive_full",
+        &progressive(6_000, 5_000, 1),
+        &[1600, 400],
+    );
     assert!(grown < MEMORY, "{grown} kB for {sizes}");
 }
 
@@ -181,6 +242,19 @@ async fn broken_picture_gives_none() {
         assert_none(file[..half].to_vec(), "half a file").await;
         assert_none(file[..start].to_vec(), "only the start").await;
     }
+    // Phones write bytes behind the end mark.
+    let more = [files[0].clone(), vec![90; 5_000]].concat();
+    assert_eq!(sizes(&copies_of(&more, &[100]).await), [(100, 50)]);
+    // The small picture inside of the EXIF block has an end mark of its own.
+    let mut half = files[0].clone();
+    let exif = half.windows(SECRET.len()).position(|bytes| bytes == SECRET);
+    let exif = exif.expect("the JPEG has its EXIF block");
+    half[exif..exif + 2].copy_from_slice(b"\xff\xd9");
+    assert_eq!(copies_of(&half, &[100]).await.len(), 1);
+    half.truncate(half.len() / 2);
+    assert!(holds(&half, b"\xff\xda"), "the half has pixels");
+    assert_none(half, "half a JPEG with an end mark in its EXIF block").await;
+
     assert_none(Vec::new(), "nothing").await;
     assert_none(b"this is no picture".to_vec(), "text").await;
     assert_none(vec![0; 10_000], "zeros").await;
@@ -291,6 +365,29 @@ async fn copies_are_lossy_with_quality_80_by_default() {
     assert!(holds(&usual, b"VP8 ") && !holds(&usual, b"VP8L"));
 }
 
+// a picture that gives up in the line would be lost without an error
+#[tokio::test(start_paused = true)]
+async fn a_long_wait_for_the_place_still_gives_copies() {
+    let (started, starts) = tokio::sync::oneshot::channel();
+    let (open, gate) = mpsc::channel::<()>();
+    let first = tokio::spawn(picture_decode(move || {
+        let _ = started.send(());
+        let _ = gate.recv_timeout(Duration::from_secs(20));
+    }));
+    starts.await.expect("the first picture runs");
+
+    let photo = jpeg(&four_colours(300, 200), 1);
+    let waiting = tokio::spawn(webp_copies(photo, &[60], None));
+    // It stands in the line before the clock moves.
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    drop(open);
+    let first = first.await.expect("the first does not panic");
+    first.expect("the first runs");
+    let copies = waiting.await.expect("the second does not panic");
+    assert_eq!(copies.map(|copies| sizes(&copies)), Some(vec![(60, 40)]));
+}
+
 #[tokio::test]
 async fn widths_at_the_edge() {
     let photo = jpeg(&four_colours(300, 200), 1);
@@ -312,8 +409,15 @@ fn report_memory(path: &Path) {
     let runtime = tokio::runtime::Runtime::new().expect("the runtime starts");
     let file = fs::read(path).expect("the file of the parent is there");
     println!("child read {} bytes", file.len());
+    let widths = std::env::var(CHILD_WIDTHS).expect("the parent names the widths");
+    println!("child widths {widths}");
+    let widths = widths
+        .split(' ')
+        .map(str::parse)
+        .collect::<Result<Vec<u32>, _>>();
+    let widths = widths.expect("the widths are numbers");
     let before = peak_memory();
-    let copies = runtime.block_on(webp_copies(file, &[1600, 400], None));
+    let copies = runtime.block_on(webp_copies(file, &widths, None));
     let grown = peak_memory() - before;
     let sizes = match copies {
         Some(copies) => sizes(&copies)
@@ -327,15 +431,21 @@ fn report_memory(path: &Path) {
     println!("child grew {grown} kB");
 }
 
-/// Makes the copies 1600 and 400 in a process of its own, because the peak of the memory belongs
+/// Makes copies of these widths in a process of its own, because the peak of the memory belongs
 /// to the whole process. Gives the sizes, or `None`, and by how many kB the peak has grown.
-fn memory_of(name: &str, file: &[u8]) -> (String, u64) {
+fn memory_of(name: &str, file: &[u8], widths: &[u32]) -> (String, u64) {
     let name = format!("{name}-{}", std::process::id());
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     fs::write(&path, file).expect("the file is written");
+    let widths = widths
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<String>>()
+        .join(" ");
     let output = Command::new(std::env::current_exe().expect("the program has a path"))
         .args(["--exact", "turned_photo_stays_in_its_memory", "--nocapture"])
         .env(CHILD, &path)
+        .env(CHILD_WIDTHS, &widths)
         .output()
         .expect("the test program starts");
     fs::remove_file(&path).expect("the file goes away");
@@ -347,8 +457,9 @@ fn memory_of(name: &str, file: &[u8]) -> (String, u64) {
         let (_, fact) = fact.unwrap_or_else(|| panic!("no {start:?} in {text}"));
         fact.to_string()
     };
-    // The child had the same file in its hands.
+    // The child had the same file and the same widths in its hands.
     assert_eq!(fact("child read "), format!("{} bytes", file.len()));
+    assert_eq!(fact("child widths "), widths);
     let grown = fact("child grew ").replace(" kB", "");
     (
         fact("child result "),
