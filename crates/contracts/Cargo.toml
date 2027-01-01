@@ -11,5 +11,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+sha2.workspace = true # shows that no old operation of identity.yaml has changed
+
 [lints]
 workspace = true
