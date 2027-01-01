@@ -102,10 +102,10 @@ pub fn run() -> ExitCode {
 }
 
 /// Writes secrets/, docker/mysql/01-databases.sql and env/dev.env below `root`.
-/// A secret that exists is never changed.
+/// A secret that exists is never changed. A wrong one is an error, and then the SQL stays as it was.
 pub fn generate_secrets(root: &Path) -> Result<(), String> {
     let folder = root.join("secrets");
-    create_folder(&folder)?;
+    create_private_folder(&folder)?;
 
     write_signing_keys(&folder)?;
     write_vapid_keys(&folder)?;
@@ -124,7 +124,11 @@ fn write_once(
 ) -> Result<String, String> {
     let path = folder.join(format!("{name}.txt"));
     if path.exists() {
-        return read_text(&path);
+        let value = read_text(&path)?;
+        if value.is_empty() {
+            return Err(format!("secrets/{name}.txt is empty"));
+        }
+        return Ok(value);
     }
     let value = make()?;
     OpenOptions::new()
@@ -215,7 +219,7 @@ fn write_vapid_keys(folder: &Path) -> Result<(), String> {
 /// Makes the passwords and writes the SQL again, so it always holds the current ones.
 /// The file is readable by the user of the MySQL container; its folder only by the owner.
 fn write_databases_sql(root: &Path, secrets: &Path) -> Result<(), String> {
-    write_once(secrets, "mysql_root_password", random_text::<24>)?;
+    password(secrets, "mysql_root_password")?;
 
     let mut sql = String::new();
     for schema in SCHEMAS {
@@ -224,8 +228,7 @@ fn write_databases_sql(root: &Path, secrets: &Path) -> Result<(), String> {
     sql.push_str(&monitor_sql(secrets)?);
 
     let folder = root.join(SQL_FOLDER);
-    create_folder(&folder)?;
-    set_mode(&folder, 0o700)?;
+    create_private_folder(&folder)?;
     let file = root.join(SQL_FILE);
     fs::write(&file, sql).map_err(|error| failed(&file, error))?;
     set_mode(&file, 0o644)
@@ -261,10 +264,13 @@ fn monitor_sql(secrets: &Path) -> Result<String, String> {
 }
 
 /// A password of MySQL. It goes into the SQL between quotes, so it must not be able to leave them.
+/// A control character, as a line end, is there by mistake, and the programs read it differently.
 fn password(secrets: &Path, name: &str) -> Result<String, String> {
     let password = write_once(secrets, name, random_text::<24>)?;
-    if password.contains(['\'', '\\']) {
-        return Err(format!("secrets/{name}.txt holds a quote or a backslash"));
+    if password.contains(|sign: char| sign == '\'' || sign == '\\' || sign.is_control()) {
+        return Err(format!(
+            "secrets/{name}.txt holds a quote, a backslash or a control character"
+        ));
     }
     Ok(password)
 }
@@ -303,8 +309,10 @@ fn name_of(line: &str) -> Option<&str> {
     (!name.starts_with('#')).then_some(name)
 }
 
-fn create_folder(path: &Path) -> Result<(), String> {
-    fs::create_dir_all(path).map_err(|error| failed(path, error))
+/// A folder that only its owner can open, also when it was there before.
+fn create_private_folder(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|error| failed(path, error))?;
+    set_mode(path, 0o700)
 }
 
 fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
