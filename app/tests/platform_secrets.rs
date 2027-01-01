@@ -342,15 +342,18 @@ fn generatesecrets_adds_the_keys_an_existing_env_file_lacks_and_keeps_its_own_va
     let machine = Machine::new("missing_settings");
     machine.write(
         SETTINGS_EXAMPLE,
-        "SERVICE_NAME=bp-catalog\n# Bucket\nS3_BUCKET=bp-media\n",
+        "SERVICE_NAME=bp-catalog\n# Bucket=one of four\nS3_BUCKET=bp-media\n",
     );
-    machine.write(SETTINGS_FILE, "SERVICE_NAME=mine");
-    machine.generate();
-    machine.generate();
-    assert_eq!(
-        machine.read(SETTINGS_FILE),
-        "SERVICE_NAME=mine\nS3_BUCKET=bp-media\n"
-    );
+    for old in ["SERVICE_NAME=mine", "SERVICE_NAME=mine\n"] {
+        machine.write(SETTINGS_FILE, old);
+        machine.generate();
+        machine.generate();
+        assert_eq!(
+            machine.read(SETTINGS_FILE),
+            "SERVICE_NAME=mine\nS3_BUCKET=bp-media\n",
+            "from {old:?}"
+        );
+    }
 }
 
 #[test]
@@ -533,6 +536,25 @@ fn a_private_part_that_does_not_fit_its_signing_key_is_an_error() {
 }
 
 #[test]
+fn a_signing_key_with_one_wrong_coordinate_is_an_error() {
+    let machine = Machine::with_secrets("wrong_coordinate");
+    let own = machine.only_key("jwt_signing_keys");
+    let foreign = Machine::with_secrets("foreign_coordinate").only_key("jwt_signing_keys");
+    let mut faults = Vec::new();
+    for coordinate in ["x", "y"] {
+        let mut key = own.clone();
+        key[coordinate] = foreign[coordinate].clone();
+        machine.write_secret("jwt_signing_keys", &key_set(&[&key]));
+        // The public keys agree with the wrong key, so only its `d` shows the fault.
+        key.as_object_mut().expect("a key is an object").remove("d");
+        machine.write_secret("jwt_public_keys", &key_set(&[&key]));
+        let what = format!("with a foreign {coordinate}");
+        faults.extend(machine.fault(&what, &["jwt_signing_keys"]));
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
 fn public_keys_that_do_not_fit_the_signing_keys_are_an_error() {
     let machine = Machine::with_secrets("wrong_public_keys");
     let own = machine.only_key("jwt_public_keys");
@@ -582,6 +604,17 @@ fn vapid_keys_that_are_no_pair_are_an_error() {
 }
 
 #[test]
+fn a_vapid_private_key_that_is_no_key_gets_no_public_key() {
+    let machine = Machine::with_secrets("no_vapid_key");
+    let public_file = machine.path("secrets/vapid_public_key.txt");
+    fs::remove_file(&public_file).expect("the public key can be removed");
+    machine.write_secret("vapid_private_key", "planted");
+    let fault = machine.fault("that is no key", &["vapid_private_key"]);
+    assert_eq!(fault, None);
+    assert!(!public_file.exists(), "a public key is written");
+}
+
+#[test]
 fn a_public_key_whose_private_key_is_lost_is_an_error() {
     let mut faults = Vec::new();
     for (private, public) in [
@@ -616,11 +649,44 @@ fn a_link_to_nowhere_and_broken_bytes_are_an_error() {
 }
 
 #[test]
-fn a_wrong_secret_on_a_new_machine_leaves_no_sql() {
+fn a_link_in_place_of_a_folder_with_secrets_is_an_error() {
+    let mut faults = Vec::new();
+    for folder in ["secrets", "docker/mysql"] {
+        let machine = Machine::new(&format!("link_folder_{}", folder.replace('/', "_")));
+        let outside = machine.path("outside");
+        fs::create_dir_all(&outside).expect("the folder can be created");
+        machine.set_mode("outside", 0o755);
+        fs::create_dir_all(machine.path("docker")).expect("the folder can be created");
+        symlink(&outside, machine.path(folder)).expect("the link can be made");
+
+        let output = machine.run_program();
+        if output.status.code() != Some(1) {
+            faults.push(format!("{folder}: it ends with {}", output.status));
+        }
+        // Each error of the program starts with this word, which is not the name of the folder.
+        let printed = printed(&output);
+        if !printed.trim_start_matches("secrets: ").contains(folder) {
+            faults.push(format!("{folder}: the error does not name it"));
+        }
+        let mut files = fs::read_dir(&outside).expect("the folder can be read");
+        if files.next().is_some() {
+            faults.push(format!("{folder}: a file is written behind the link"));
+        }
+        if machine.mode("outside") != 0o755 {
+            faults.push(format!("{folder}: the mode behind the link is changed"));
+        }
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn a_wrong_secret_on_a_new_machine_leaves_no_sql_and_no_settings() {
     let machine = Machine::new("wrong_from_the_start");
     machine.write_secret("db_password_venue", "");
     assert!(secrets::generate_secrets(&machine.root).is_err());
-    assert!(!machine.path(SQL_FILE).exists(), "the SQL is written");
+    for file in [SQL_FILE, SETTINGS_FILE] {
+        assert!(!machine.path(file).exists(), "{file} is written");
+    }
 }
 
 #[test]
@@ -869,11 +935,13 @@ impl Machine {
     }
 
     /// Runs the server with the word secrets, without PATH and any other variable.
+    /// Only the coverage may say where its profile goes: else it lands in the folder of the machine.
     fn run_program(&self) -> Output {
         Command::new(env!("CARGO_BIN_EXE_barpraza-server"))
             .arg("secrets")
             .current_dir(&self.root)
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .stdin(Stdio::null())
             .output()
             .expect("the server starts")
