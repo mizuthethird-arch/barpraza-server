@@ -1,6 +1,7 @@
 //! Workers that go on after a panic and start again when their task has ended.
 
 use std::collections::HashSet;
+use std::future::Ready;
 use std::io;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -147,6 +148,72 @@ fn worker_that_starts_again_too_often_is_named() {
     });
 }
 
+// in the pause after a panic too
+#[test]
+fn worker_in_the_pause_after_a_panic_is_named() {
+    run(async {
+        let name = "pauses-after-a-panic";
+        let worker = supervise(name, || async {
+            sleep(ROUND).await;
+            panic!("{SECRET}");
+        });
+        sleep(ROUND / 2).await;
+        assert!(!is_stopped(name), "the first round runs");
+
+        // The pause is from 100 ms to 1100 ms.
+        sleep(Duration::from_millis(60)).await;
+        assert!(is_stopped(name), "110 ms: the pause has begun");
+        sleep(Duration::from_millis(980)).await;
+        assert!(is_stopped(name), "1090 ms: the pause goes on");
+        sleep(Duration::from_millis(20)).await;
+        assert!(!is_stopped(name), "1110 ms: the second round runs");
+
+        // stop() waits for a round that panics, but for no pause after it.
+        let start = Instant::now();
+        worker.stop().await;
+        assert!(start.elapsed() < ROUND, "stop() waits for the pause");
+        assert_eq!(worker.panics(), 2);
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(worker.panics(), 2, "a round follows");
+        assert!(!is_stopped(name), "it should not run");
+    });
+}
+
+// a start after a panic counts like a start after an end
+#[test]
+fn worker_that_panics_too_often_is_named() {
+    let rounds = Rounds::default();
+    let counter = rounds.clone();
+
+    run(async move {
+        let name = "panics-too-often";
+        let worker = supervise(name, move || {
+            let number = counter.next();
+            async move {
+                if number <= 4 {
+                    sleep(Duration::from_secs(9)).await;
+                    panic!("{SECRET}");
+                }
+                sleep(ROUND).await;
+            }
+        });
+        // One start again every 10 s: after 10, 20, 30 and 40 s.
+        sleep(Duration::from_millis(50)).await;
+        for restarts in 1..=4 {
+            sleep(Duration::from_secs(10)).await;
+            assert_eq!(rounds.started(), restarts + 1, "a round runs");
+            assert_eq!(is_stopped(name), restarts > 3, "{restarts} restarts");
+        }
+
+        // The first one is a minute old at 70 s.
+        sleep(Duration::from_secs(28)).await;
+        assert!(is_stopped(name), "68 s: 4 in the last minute");
+        sleep(Duration::from_secs(4)).await;
+        assert!(!is_stopped(name), "72 s: 3 in the last minute");
+        worker.stop().await;
+    });
+}
+
 // stop() waits for the round in progress
 #[test]
 fn stop_ends_the_worker_after_its_round() {
@@ -211,6 +278,7 @@ fn worker_stops_at_once_in_the_pause_after_a_panic() {
 
         sleep(Duration::from_secs(5)).await;
         assert_eq!(rounds.started(), 1);
+        assert!(!is_stopped("stopped-after-a-panic"));
     });
 }
 
@@ -224,9 +292,14 @@ fn aborted_round_ends() {
         let worker = supervise("is-aborted", move || {
             let (owned, ended) = (owned.clone(), counter.clone());
             async move {
-                sleep(Duration::from_secs(3)).await;
-                ended.next();
-                drop(owned);
+                // As a subscriber does it: the message ends with its round.
+                let message = async move {
+                    sleep(Duration::from_secs(3)).await;
+                    ended.next();
+                    drop(owned);
+                    Ok(())
+                };
+                guarded(message).await.expect("the message is fine");
             }
         });
         // The test and the worker hold one each, a running round one more.
@@ -364,6 +437,12 @@ fn text_of_a_panic_does_not_reach_stderr() {
             let work = async { odd_message::<()>(&AtomicU32::new(0)) };
             let error = guarded(work).await.expect_err("the work panics");
             assert_eq!(cause_of(&error), "panic");
+
+            // The same for a round that panics before its first step.
+            let worker = supervise("panics-at-once", || -> Ready<()> { panic!("{SECRET}") });
+            sleep(ROUND).await;
+            assert_eq!(worker.panics(), 1);
+            worker.stop().await;
         });
         let outside = std::thread::spawn(|| panic!("outside of a worker"));
         assert!(outside.join().is_err());
