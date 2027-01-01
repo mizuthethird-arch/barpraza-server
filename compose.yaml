@@ -1,4 +1,5 @@
-# The local stack: `make up`. `make secrets` writes the secrets and env/dev.env before.
+# The local stack: `make up only=infra`. It calls `make secrets` first, which writes the secrets
+# and env/dev.env. migrate and server do nothing yet, so no script starts them.
 services:
   workspace:
     # A tool for `docker compose run`: `docker compose up` does not start it.
@@ -8,8 +9,12 @@ services:
       dockerfile: workspace.Dockerfile
     working_dir: /workspace
     volumes:
+      # The two tmpfs hide the real secrets and the SQL with the passwords. Only the second call of
+      # scripts/make/stack/secrets.sh puts the real folders in their place.
       - .:/workspace
       - cargo-registry:/usr/local/cargo/registry
+      - {type: tmpfs, target: /workspace/secrets}
+      - {type: tmpfs, target: /workspace/docker/mysql}
     # `test` is the network of the MySQL of the tests (compose.test.yaml).
     networks: [default, test]
     environment:
@@ -51,7 +56,9 @@ services:
           create_host_path: false
       - mysql-data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=$$(cat /run/secrets/mysql_root_password) mysqladmin ping -h 127.0.0.1 -uroot --silent"]
+      # A real login: `mysqladmin ping` is green even with a wrong password. The password is not
+      # behind -p, because the process list would show it.
+      test: ["CMD-SHELL", "MYSQL_PWD=$$(cat /run/secrets/mysql_root_password) mysql -h 127.0.0.1 -uroot -e 'select 1'"]
       interval: 5s
       timeout: 5s
       retries: 40
@@ -69,7 +76,7 @@ services:
       timeout: 3s
       retries: 30
 
-  # Makes the buckets and ends. `make up` runs it after the stack is healthy.
+  # Makes the buckets and ends. `make up only=infra` runs it after the stack is healthy.
   seaweedfs-init:
     profiles: [tools]
     image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
@@ -121,6 +128,8 @@ services:
     volumes:
       - .:/workspace
       - cargo-registry:/usr/local/cargo/registry
+      - {type: tmpfs, target: /workspace/secrets}
+      - {type: tmpfs, target: /workspace/docker/mysql}
     env_file: [env/dev.env]
     command: ["cargo", "run", "-p", "app", "--bin", "barpraza-server", "--", "migrate", "up"]
     secrets:
@@ -157,6 +166,8 @@ services:
     volumes:
       - .:/workspace
       - cargo-registry:/usr/local/cargo/registry
+      - {type: tmpfs, target: /workspace/secrets}
+      - {type: tmpfs, target: /workspace/docker/mysql}
     env_file: [env/dev.env]
     command: ["cargo", "run", "-p", "app", "--bin", "barpraza-server", "--", "serve"]
     secrets:
