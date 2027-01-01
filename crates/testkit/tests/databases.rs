@@ -33,7 +33,7 @@ const KERNEL_MIGRATIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../kernel/
 /// Set when a test runs its own program again.
 const CHILD: &str = "TEST_DATABASES_CHILD";
 
-/// Tables of each kind, two of them with rows of the migration.
+/// Tables of each kind and a view. Three tables have rows of the migration.
 const TABLES: &str = "
 CREATE TABLE roles (id INT PRIMARY KEY, name VARCHAR(20) NOT NULL,
   shout VARCHAR(20) AS (UPPER(name)) STORED, whisper VARCHAR(20) AS (LOWER(name)) VIRTUAL);
@@ -41,6 +41,7 @@ CREATE TABLE people (id INT AUTO_INCREMENT PRIMARY KEY, role_id INT NOT NULL, na
   FOREIGN KEY (role_id) REFERENCES roles (id));
 CREATE TABLE `order` (`key` VARCHAR(20) PRIMARY KEY, `a b` JSON, raw VARBINARY(4));
 CREATE TABLE notes (id INT AUTO_INCREMENT PRIMARY KEY, text VARCHAR(50));
+CREATE VIEW names AS SELECT name FROM people;
 INSERT INTO roles (id, name) VALUES (1, 'Owner'), (2, 'Floor');
 INSERT INTO people (role_id, name) VALUES (1, 'Zé 🍋');
 INSERT INTO `order` VALUES ('first', '{\"n\": 1}', x'00FF');";
@@ -261,18 +262,25 @@ async fn each_table_is_as_the_migrations_left_it() {
     for _ in 0..2 {
         let db = file_database(tables()).await;
         assert_eq!(texts(&db.pool, rows).await, expected);
-        // The ids begin again, and the keys between the tables hold.
+        // Whatever a test does, the next one starts as the first.
         run(
             &db.pool,
             "INSERT INTO notes (text) VALUES ('a'), ('b'); DELETE FROM notes",
         )
         .await;
         run(&db.pool, "INSERT INTO people (role_id) VALUES (2)").await;
-        let orphan = raw_sql("INSERT INTO people (role_id) VALUES (9)");
-        assert!(
-            orphan.execute(&db.pool).await.is_err(),
-            "no role has the id 9"
-        );
+        // Emptying the tables may switch the check of the keys off, but not for the test.
+        let mut connections = Vec::new();
+        for _ in 0..3 {
+            let mut connection = db.pool.acquire().await.expect("a connection is free");
+            let checks: i64 = sqlx::query_scalar("SELECT @@foreign_key_checks")
+                .fetch_one(&mut *connection)
+                .await
+                .expect("the session answers");
+            assert_eq!(checks, 1);
+            connections.push(connection);
+        }
+        drop(connections);
         run(
             &db.pool,
             "INSERT INTO roles (id, name) VALUES (3, 'Kitchen');
@@ -293,7 +301,9 @@ async fn each_table_is_as_the_migrations_left_it() {
 #[tokio::test]
 async fn two_files_hold_their_own_rows() {
     let mine = file_database(tables()).await;
-    let other = other_file::database(tables()).await;
+    let other = timeout(Duration::from_secs(10), other_file::database(tables()))
+        .await
+        .expect("the files do not wait for each other");
     assert_ne!(mine.name, other.name);
 
     run(&mine.pool, "INSERT INTO notes (text) VALUES ('mine')").await;
