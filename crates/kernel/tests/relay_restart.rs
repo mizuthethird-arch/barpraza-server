@@ -2,7 +2,6 @@
 //! those of `relay-mysql-restart` and `tracing.integration.test.ts`.
 
 mod common;
-#[path = "common/relay_tools.rs"]
 mod relay_tools;
 
 use std::io;

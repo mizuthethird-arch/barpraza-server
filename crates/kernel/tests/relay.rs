@@ -2,7 +2,6 @@
 //! those of `outbox-relay`, `relay-locks` and `relay-purge.integration.test.ts`.
 
 mod common;
-#[path = "common/relay_tools.rs"]
 mod relay_tools;
 
 use std::path::Path;
