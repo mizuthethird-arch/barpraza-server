@@ -134,7 +134,9 @@ impl AppError {
             Some(cause) => cause_chain(cause.as_ref()),
             None => self.message.clone(),
         };
-        // `?` escapes line breaks, so one error stays on one line.
+        // `?` writes the cause as quoted text with its line breaks escaped: one error stays on one
+        // line, a password with a line break is hidden whole, and a cause that is JSON is not read
+        // as JSON.
         tracing::error!(?cause, "unhandled request error");
     }
 }

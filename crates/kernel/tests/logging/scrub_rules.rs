@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use axum::extract::Request;
 use axum::http::HeaderMap;
+use axum::response::IntoResponse;
+use kernel::error::AppError;
 use kernel::scrub::scrub;
 use serde_json::{Value, json};
 
@@ -14,7 +16,7 @@ const SECRET: &str = "leak-Zm9v";
 const HIDDEN: &str = "[REDACTED]";
 
 /// The names whose value is secret in any text.
-const NAMES: [&str; 24] = [
+const NAMES: [&str; 25] = [
     "password",
     "pin",
     "token",
@@ -39,6 +41,7 @@ const NAMES: [&str; 24] = [
     "x-forwarded-for",
     "x-real-ip",
     "X-Real-IP",
+    "x_real_ip",
 ];
 
 // `password: x` and `password=x`
@@ -84,6 +87,7 @@ fn the_word_after_a_scheme_is_hidden() {
         "identity: Bearer §",
         "secret=bearer  §",
         "refused token: Bearer § with 401",
+        "bank refused Basic §",
         "/a?token=Bearer §&b=1",
     ];
     for row in rows {
@@ -122,6 +126,66 @@ fn the_password_of_a_url_is_hidden() {
         assert!(clean.contains("mysql://"), "{clean}");
         assert!(clean.contains("db:3306/bar"), "{clean}");
     }
+}
+
+// Only the cause of an error: a password from a file often ends with a line break, and the cause
+// of a failed connection can show it. The message and the fields of a line are not checked here.
+// The cause is a debug text: its quotes keep a cause that is JSON from being read as JSON.
+#[test]
+fn a_line_break_does_not_end_the_password_of_a_url_in_a_cause() {
+    let clean = format!("connect mysql://app:{HIDDEN}@db failed");
+    let mut faults = Vec::new();
+    for sign in ["\n", "\r", "\t", "\u{c}", "\r\n"] {
+        for password in [
+            format!("{sign}{SECRET}"),
+            format!("{SECRET}{sign}{SECRET}"),
+            format!("{SECRET}{sign}"),
+        ] {
+            let text = format!("connect mysql://app:{password}@db failed");
+            let rows = [
+                (text.clone(), clean.clone()),
+                (
+                    json!({ "error": text }).to_string(),
+                    json!({ "error": clean }).to_string(),
+                ),
+                (json!([text]).to_string(), json!([clean]).to_string()),
+            ];
+            for (row, expected) in rows {
+                let cause = log_cause(&row);
+                if cause != format!("{expected:?}") {
+                    faults.push(format!("{row:?}: {cause}"));
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+// the port is no password, and the `@` belongs to a later word
+#[test]
+fn a_space_ends_the_search_for_the_password_of_a_url() {
+    assert_scrubbed("http://bar.example:3000 failed,\nmail to ana@bar.example");
+}
+
+// the port is no password, and the `@` belongs to the password two lines below
+#[test]
+fn a_url_with_a_port_does_not_show_the_end_of_a_later_password() {
+    let start = "url=http://db:3000\nname=someservice\npassword=";
+    let text = format!("{start}{SECRET}-{SECRET}-{SECRET}@{SECRET} end");
+    let expected = format!("{start}{HIDDEN} end");
+
+    let results = [
+        ("scrub", json!(scrub(&text))),
+        ("message", log_message(&text)),
+        ("field", log_field(&text)),
+    ];
+    let mut faults = Vec::new();
+    for (place, clean) in results {
+        if clean != expected {
+            faults.push(format!("{place}: {clean}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 // the names that count only as a whole, each one alone
@@ -273,6 +337,24 @@ fn a_list_keeps_the_item_after_a_text_with_a_secret_word() {
         let output = log_of(|| tracing::info!(%list, "test"));
         let expected = json!([name, HIDDEN, "Accept", "*/*"]);
         assert_eq!(output.line("test")["list"], expected);
+    }
+}
+
+// the item after a secret name can be a number or a list
+#[test]
+fn an_item_of_any_type_after_a_secret_name_is_hidden() {
+    let rows = [
+        (r#"["pin",987654]"#, r#"["pin","[REDACTED]"]"#),
+        (
+            r#"["set-cookie",["sid=§"]]"#,
+            r#"["set-cookie","[REDACTED]"]"#,
+        ),
+    ];
+    for (row, expected) in rows {
+        let text = secret_in(row);
+        assert_eq!(scrub(&text), expected);
+        assert_eq!(log_message(&text), expected);
+        assert_eq!(log_field(&text).to_string(), expected);
     }
 }
 
@@ -683,4 +765,12 @@ fn log_message(text: &str) -> Value {
 fn log_field(text: &str) -> Value {
     let output = log_of(|| tracing::info!(text, "test"));
     output.line("test")["text"].clone()
+}
+
+/// The text as the cause of an error that a route gives.
+fn log_cause(text: &str) -> Value {
+    let output = log_of(|| {
+        let _answer = AppError::internal(text.into()).into_response();
+    });
+    output.line("unhandled request error")["cause"].clone()
 }
