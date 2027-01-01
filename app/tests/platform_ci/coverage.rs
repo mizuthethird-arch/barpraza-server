@@ -42,6 +42,12 @@ fn table(lines: &str) -> String {
 /// What llvm-cov prints for a crate without a line to measure, such as one with only traits.
 const NOTHING_TO_MEASURE: &str = "TOTAL 0 0 - 0 0 - 0 0 - 0 0 -\n";
 
+/// The last line of make when a crate is under its limit: cargo llvm-cov ends with 1 then.
+const UNDER_THE_LIMIT: &str = "make: *** [Makefile:46: coverage] Error 1\n";
+
+/// What cargo writes behind a failing test.
+const TEST_FAILED: &str = "error: test failed, to rerun pass `-p kernel --lib`\n";
+
 /// A workspace whose crates have code and are covered well.
 fn workspace(name: &str, crates: &[&str]) -> Checked<Planted> {
     let planted = Planted::new(name)?;
@@ -259,10 +265,9 @@ fn add_trait_crate(planted: &Planted, folder: &str) -> Checked {
         "pub trait Clock {\n    fn now(&self);\n}\n",
     )?;
     let name = folder.rsplit('/').next().unwrap_or(folder);
-    planted.answer(name, NOTHING_TO_MEASURE, 2)
+    planted.answer(name, &format!("{NOTHING_TO_MEASURE}{UNDER_THE_LIMIT}"), 2)
 }
 
-/// The number of make does not matter then.
 #[test]
 fn crate_without_a_line_to_measure_has_no_code_yet() -> Checked {
     let planted = workspace("coverage-traits", &["app"])?;
@@ -271,21 +276,60 @@ fn crate_without_a_line_to_measure_has_no_code_yet() -> Checked {
     // Only the lines count, not the regions and the functions.
     let only_lines = "TOTAL 3 0 100.00% 1 0 100.00% 0 0 - 0 0 -\n";
     let long = format!("{}{NOTHING_TO_MEASURE}{}", long_text(), long_text());
-    // Only at the start of a line these words mean that a test failed.
+    // cargo writes another sentence behind a failing test.
     let words =
         format!("the words test result: FAILED and error: test failed\n{NOTHING_TO_MEASURE}");
-    for output in [NOTHING_TO_MEASURE, only_lines, &long, &words] {
-        for code in [0, 1, 2, 101] {
-            planted.answer("kernel", output, code)?;
+    let no_test = format!("test result: ok. 0 passed\n{NOTHING_TO_MEASURE}");
+    // The first row comes from a test, and the last one from llvm-cov.
+    let two_rows = format!("{NOTHING_TO_MEASURE}test result: ok. 1 passed\n{NOTHING_TO_MEASURE}");
+    // The last line of make counts, also when a test printed another one.
+    let two_errors = format!("make: *** [Makefile:46: coverage] Error 101\n{NOTHING_TO_MEASURE}");
+    for output in [
+        NOTHING_TO_MEASURE,
+        only_lines,
+        &long,
+        &words,
+        &no_test,
+        &two_rows,
+        &two_errors,
+    ] {
+        // Inside of another make it has a number, and a line stands behind the error.
+        let inner = UNDER_THE_LIMIT.replace("make:", "make[1]:");
+        let inner = format!("{inner}make[1]: Leaving directory '/work'\n");
+        for error in [UNDER_THE_LIMIT, &inner] {
+            planted.answer("kernel", &format!("{output}{error}"), 2)?;
             let run = planted.run_script(SCRIPT, &[])?;
             let printed = planted.run_script_with(SCRIPT, &[], false)?;
             for (run, table) in [(&run, &run.summary), (&printed, &printed.text)] {
-                assert_eq!(run.code, Some(0), "make ends with {code}: {}", run.text);
+                assert_eq!(run.code, Some(0), "{}", run.text);
                 assert_row(table, ["app", "98.76", "75", "ok"]);
                 assert_row(table, ["kernel", "-", "75", "no code yet"]);
                 assert_row(table, ["identity", "-", "95", "no code yet"]);
             }
         }
+    }
+    Ok(())
+}
+
+/// Prints the line of its error in English only when the script asks for it.
+const MAKE_WITH_LANGUAGES: &str = r#"#!/bin/sh
+case "$*:$LC_ALL" in
+*m=app:*) cat "$ANSWERS/app.txt"; exit 0 ;;
+*:C) cat "$ANSWERS/kernel.txt" ;;
+*) sed 's/Error/Fehler/' "$ANSWERS/kernel.txt" ;;
+esac
+exit 2
+"#;
+
+#[test]
+fn make_answers_in_english_on_every_machine() -> Checked {
+    let planted = workspace("coverage-language", &["app"])?;
+    add_trait_crate(&planted, "crates/kernel")?;
+    planted.stand_in("make", MAKE_WITH_LANGUAGES)?;
+    for variables in [&[][..], &[("LC_ALL", "de_DE.UTF-8")]] {
+        let run = planted.run_script(SCRIPT, variables)?;
+        assert_eq!(run.code, Some(0), "{variables:?}: {}", run.text);
+        assert_row(&run.summary, ["kernel", "-", "75", "no code yet"]);
     }
     Ok(())
 }
@@ -306,8 +350,23 @@ fn crate_without_a_line_to_measure_hides_no_red_one() -> Checked {
     Ok(())
 }
 
+/// The crate kernel is FAIL with this output of make, and app is measured all the same.
+#[track_caller]
+fn assert_kernel_fails(planted: &Planted, output: &str, code: i32) -> Checked {
+    planted.answer("kernel", output, code)?;
+    let output: String = output.chars().take(200).collect();
+    let run = planted.assert_red(&format!("the output {output:?}"), SCRIPT, &[])?;
+    let mut rows = rows(HEADER, &run.summary);
+    rows.retain(|row| row[0] == "kernel");
+    assert_eq!(rows.len(), 1, "{output:?}: {}", run.summary);
+    assert_eq!(rows[0][3], "FAIL", "{output:?}: {}", run.summary);
+    assert_row(&run.summary, ["app", "98.76", "75", "ok"]);
+    Ok(())
+}
+
 /// Only 0 lines and `-` in the last row TOTAL mean that there is nothing to measure, and only
-/// when no test failed: a failing test can print such a row itself.
+/// when no test failed: a failing test can print such a row itself. The line of make is the
+/// good one each time, so only the table or the failed test makes the crate red.
 #[test]
 fn table_that_only_looks_empty_is_red() -> Checked {
     let planted = workspace("coverage-looks-empty", &["app", "crates/kernel"])?;
@@ -323,18 +382,45 @@ fn table_that_only_looks_empty_is_red() -> Checked {
         "TOTAL 0 0 - 0 0 - 7 7 0.00% 0 0 -\n",
         "TOTAL 0 0 - 0 0 - 10 0 100.00% 0 0 -\n",
         &format!("{NOTHING_TO_MEASURE}{failed}"),
-        &format!("{NOTHING_TO_MEASURE}error: test failed\n"),
-        &format!("{failed}{NOTHING_TO_MEASURE}{}", long_text()),
+        &format!("{NOTHING_TO_MEASURE}{TEST_FAILED}"),
+        &format!("{failed}{TEST_FAILED}{NOTHING_TO_MEASURE}{}", long_text()),
         &real_row_behind,
     ] {
-        planted.answer("kernel", output, 2)?;
-        let output: String = output.chars().take(100).collect();
-        let run = planted.assert_red(&format!("the output {output:?}"), SCRIPT, &[])?;
-        let mut rows = rows(HEADER, &run.summary);
-        rows.retain(|row| row[0] == "kernel");
-        assert_eq!(rows.len(), 1, "{output:?}: {}", run.summary);
-        assert_eq!(rows[0][3], "FAIL", "{output:?}: {}", run.summary);
-        assert_row(&run.summary, ["app", "98.76", "75", "ok"]);
+        assert_kernel_fails(&planted, &format!("{output}{UNDER_THE_LIMIT}"), 2)?;
+    }
+    Ok(())
+}
+
+/// A test can print the empty row itself. So the row counts only when make says that the crate
+/// is under its limit, when no test failed, and when it stands behind all tests. Each output
+/// breaks one of these three.
+#[test]
+fn empty_table_of_a_run_that_failed_is_red() -> Checked {
+    let planted = workspace("coverage-failed-empty", &["app", "crates/kernel"])?;
+    let row = NOTHING_TO_MEASURE;
+    let make = "make: *** [Makefile:46: coverage]";
+    for (output, code) in [
+        // 1. The last line of make has another error, or there is none.
+        (format!("{row}{make} Error 101\n"), 2),
+        (format!("{row}{make} Error 137\n"), 2),
+        (format!("{row}{make} Killed\n"), 2),
+        (format!("{row}make: *** [Makefile:30: db] Error 1\n"), 2),
+        (format!("{UNDER_THE_LIMIT}{row}{make} Error 101\n"), 2),
+        (row.to_string(), 0),
+        (row.to_string(), 2),
+        // 2. A test failed, and its program ended with 1. It left its last line unfinished.
+        (format!("x{TEST_FAILED}{row}{UNDER_THE_LIMIT}"), 2),
+        // 3. A green test wrote the row, and llvm-cov ended without a table.
+        (
+            format!("{row}test result: ok. 1 passed\n{UNDER_THE_LIMIT}"),
+            2,
+        ),
+        (
+            format!("{row}xtest result: ok. 1 passed\n{UNDER_THE_LIMIT}"),
+            2,
+        ),
+    ] {
+        assert_kernel_fails(&planted, &output, code)?;
     }
     Ok(())
 }
