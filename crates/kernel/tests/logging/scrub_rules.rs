@@ -14,7 +14,7 @@ const SECRET: &str = "leak-Zm9v";
 const HIDDEN: &str = "[REDACTED]";
 
 /// The names whose value is secret in any text.
-const NAMES: [&str; 24] = [
+const NAMES: [&str; 25] = [
     "password",
     "pin",
     "token",
@@ -39,6 +39,7 @@ const NAMES: [&str; 24] = [
     "x-forwarded-for",
     "x-real-ip",
     "X-Real-IP",
+    "x_real_ip",
 ];
 
 // `password: x` and `password=x`
@@ -84,6 +85,7 @@ fn the_word_after_a_scheme_is_hidden() {
         "identity: Bearer §",
         "secret=bearer  §",
         "refused token: Bearer § with 401",
+        "bank refused Basic §",
         "/a?token=Bearer §&b=1",
     ];
     for row in rows {
@@ -273,6 +275,24 @@ fn a_list_keeps_the_item_after_a_text_with_a_secret_word() {
         let output = log_of(|| tracing::info!(%list, "test"));
         let expected = json!([name, HIDDEN, "Accept", "*/*"]);
         assert_eq!(output.line("test")["list"], expected);
+    }
+}
+
+// the item after a secret name can be a number or a list
+#[test]
+fn an_item_of_any_type_after_a_secret_name_is_hidden() {
+    let rows = [
+        (r#"["pin",987654]"#, r#"["pin","[REDACTED]"]"#),
+        (
+            r#"["set-cookie",["sid=§"]]"#,
+            r#"["set-cookie","[REDACTED]"]"#,
+        ),
+    ];
+    for (row, expected) in rows {
+        let text = secret_in(row);
+        assert_eq!(scrub(&text), expected);
+        assert_eq!(log_message(&text), expected);
+        assert_eq!(log_field(&text).to_string(), expected);
     }
 }
 

@@ -109,6 +109,16 @@ fn a_number_is_written_as_a_number() {
     assert_eq!(line["unknown"], Value::Null);
 }
 
+// a line needs no message
+#[test]
+fn a_line_with_fields_only_is_written() {
+    let output = log_of(|| tracing::info!(orderId = "o-1"));
+
+    let lines = output.lines();
+    assert_eq!(lines.len(), 1, "{}", output.text());
+    assert_eq!(lines[0]["orderId"], "o-1");
+}
+
 // lines of several threads can only mix when a line is written in parts
 #[test]
 fn a_line_is_written_at_once_and_ends_with_its_only_line_break() {
@@ -249,6 +259,17 @@ fn a_request_leaves_one_line_with_its_facts() {
         assert_eq!(line["res"]["statusCode"], status, "url {url}");
         assert_eq!(line["level"], 30, "url {url}");
     }
+}
+
+// a header of the answer that is no secret
+#[test]
+fn the_line_has_the_ordinary_headers_of_the_answer() {
+    let output = log_of(|| {
+        send(app(), get_request("/healthz"));
+    });
+
+    let headers = &output.line("request completed")["res"]["headers"];
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
 }
 
 // over HTTP/2 the request holds the whole address
