@@ -2,15 +2,18 @@ use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::time::Duration;
 
-use sqlx::ConnectOptions;
-use sqlx::Transaction;
 use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions};
+use sqlx::{ConnectOptions, Transaction, raw_sql};
+use tokio::time::timeout;
 
 use crate::config::BaseConfig;
 use crate::error::AppError;
 
 /// How long a caller waits for a connection, a new one or one of the pool.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a connection that comes back has for its ROLLBACK.
+const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The connections of one module.
 pub type DbPool = MySqlPool;
@@ -62,7 +65,22 @@ pub fn create_pool(config: &BaseConfig) -> DbPool {
                 Ok(())
             })
         })
+        .after_release(|connection, _| Box::pin(clean_up(connection)))
         .connect_lazy_with(options)
+}
+
+/// Ends a transaction that a caller left open. An error throws the connection away.
+///
+/// sqlx knows of a transaction only after the answer of BEGIN. A caller that is dropped before
+/// leaves it open, and the next write of another caller would be lost.
+async fn clean_up(connection: &mut MySqlConnection) -> Result<bool, sqlx::Error> {
+    let rollback = raw_sql("ROLLBACK").execute(connection);
+    match timeout(ROLLBACK_TIMEOUT, rollback).await {
+        Ok(Ok(_)) => Ok(true),
+        // sqlx logs this error. The one of MySQL can be the late answer to a statement of the
+        // dropped caller, with values of a row.
+        _ => Err(sqlx::Error::Protocol("the ROLLBACK failed".to_string())),
+    }
 }
 
 /// True when the database answers.
@@ -70,11 +88,13 @@ pub async fn ping(pool: &DbPool) -> bool {
     sqlx::query("SELECT 1").execute(pool).await.is_ok()
 }
 
-/// Runs `work` in one transaction: all of it is kept, or nothing.
+/// Runs `work` in one transaction: all of it is kept, or nothing. The pool comes from `create_pool`,
+/// which also cleans up after a caller that goes away.
 /// The first error is the answer, also when the rollback fails too.
 ///
 /// An error of COMMIT is an error too. `Unavailable` does not mean that nothing was saved: when the
-/// connection is lost at COMMIT, nobody knows. A route that writes needs its idempotency key.
+/// connection is lost at COMMIT, nobody knows, and so it is when the caller goes away there.
+/// A route that writes needs its idempotency key.
 ///
 /// `work` passes on every error of the database, except a code that it expects, such as 1062.
 /// After a deadlock (1213) MySQL has ended the transaction: what `work` writes then is saved at once.
@@ -93,7 +113,7 @@ pub async fn with_transaction<'a, T>(
             Ok(value)
         }
         Err(error) => {
-            // When the rollback fails the connection is broken, and MySQL rolls back by itself.
+            // When it fails, `clean_up` rolls back again or throws the connection away.
             let _ = tx.transaction.rollback().await;
             Err(error)
         }
