@@ -3,7 +3,7 @@
 mod common;
 
 use common::{
-    answer_schema, assert_access, assert_answers, assert_has_all, assert_no_skeleton, item_at,
+    answer_schema, assert_access, assert_answers, assert_has_all, assert_no_skeleton, at, item_at,
     keys, load, operation_named, parameter, schema, statuses, texts,
 };
 use contracts::openapi::Document;
@@ -30,6 +30,7 @@ fn t235_versions_releases_contracts_0_85_0_with_catalog_1_6_0() {
 #[test]
 fn t235_allergens_confirmed_on_the_public_menu_always_says_whether_its_allergens_are_confirmed() {
     let catalog = load("catalog");
+    assert_eq!(at(&catalog, "MenuBundle.courses")["type"], "array");
     let rows = [
         ("a dish", "MenuItem"),
         ("an option of a combo", "MenuBundle.courses.options"),
@@ -176,6 +177,7 @@ fn catalog_t103_to_t105_media_translations_and_daily_features_gives_every_menu_i
 fn catalog_t103_to_t105_media_translations_and_daily_features_lists_the_id_and_the_order_of_each_category_for()
  {
     let catalog = load("catalog");
+    assert_eq!(at(&catalog, "AdminProducts.categories")["type"], "array");
     let category = item_at(&catalog, "AdminProducts.categories");
     assert_has_all(&texts(&category["required"]), &["id", "sort"], "a category");
 }

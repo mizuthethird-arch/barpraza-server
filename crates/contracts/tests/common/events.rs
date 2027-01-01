@@ -154,6 +154,12 @@ impl Sample {
         minimum.is_none_or(|minimum| minimum < 0)
     }
 
+    /// A text that needs a form, such as a phone or a date.
+    fn has_form(&self, place: &str) -> bool {
+        let schema = self.schema_at(place);
+        schema.get("format").is_some() || schema.get("pattern").is_some()
+    }
+
     /// A text for which the contract sets no rule.
     fn is_free_text(&self, place: &str) -> bool {
         let schema = self.schema_at(place);
@@ -296,6 +302,7 @@ const MARKER_NUMBER: i64 = 918_273_645;
 
 /// An error can reach a log, and a body can hold personal data. So no error shows a marker that
 /// stands in the body: as a text, a number, a list item, a field name or the value of a neighbour.
+/// A marker does not fit where a text needs a form. There the value of the sample is the marker.
 fn shown_values(sample: &Sample) -> Vec<String> {
     let full = sample.event();
     let mut events = Vec::new();
@@ -320,17 +327,26 @@ fn shown_values(sample: &Sample) -> Vec<String> {
     let marked = free_texts.iter().fold(full.clone(), |event, place| {
         with_value(&event, place, json!(MARKER_TEXT))
     });
+    let numbers = places_in(&full, "", Value::is_number);
+    let marked = numbers.iter().fold(marked, |event, place| {
+        with_value(&event, place, json!(MARKER_NUMBER))
+    });
     for field in fields_in(&full, "") {
         let missing = without_field(&marked, &field);
-        events.push((format!("marked texts, without {field}"), missing));
+        events.push((format!("marked values, without {field}"), missing));
     }
+
+    let mut markers = vec![MARKER_TEXT.to_string(), MARKER_NUMBER.to_string()];
+    let mut formed_texts = places_in(&full, "", Value::is_string);
+    formed_texts.retain(|place| sample.has_form(place));
+    let values = formed_texts.iter().map(|place| full.pointer(place));
+    markers.extend(values.filter_map(|value| Some(value?.as_str()?.to_string())));
 
     let faults = events.iter().filter_map(|(what, event)| {
         let problem = match events::parse(sample.event_type, event) {
             Ok(_) => return None,
             Err(error @ EventError::Refused { .. }) => {
                 let text = format!("{error} {error:?}");
-                let markers = [MARKER_TEXT.to_string(), MARKER_NUMBER.to_string()];
                 if !markers.iter().any(|marker| text.contains(marker)) {
                     return None;
                 }
@@ -443,6 +459,10 @@ fn struct_faults(sample: &Sample, names: &[(String, Value)]) -> Vec<String> {
     for item in list_items_in(&full["data"], "/data") {
         let empty = with_value(&full, &item, json!({}));
         check_refused(&empty, &format!("list item {item} is {{}}"));
+        if !sample.may_be_null(&item) {
+            let null = with_value(&full, &item, Value::Null);
+            check_refused(&null, &format!("list item {item} is null"));
+        }
     }
     for field in fields_in(&full["data"], "/data") {
         let wrong_type = with_value(&full, &field, json!({}));

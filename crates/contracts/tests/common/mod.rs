@@ -80,9 +80,13 @@ pub fn at<'a>(document: &'a Document, path: &str) -> &'a Value {
     })
 }
 
-/// Like `at`, but a list at the end stands for its items too.
+/// The items of the list at a path. A name alone, such as "MenuItem", is the schema itself.
 pub fn item_at<'a>(document: &'a Document, path: &str) -> &'a Value {
-    items_of(document, at(document, path))
+    let found = at(document, path);
+    let kind = &found["type"];
+    let is_list = kind == "array" || *kind == json!(["array", "null"]);
+    assert!(is_list || !path.contains('.'), "{path} is no list: {kind}");
+    items_of(document, found)
 }
 
 fn items_of<'a>(document: &'a Document, schema: &'a Value) -> &'a Value {
@@ -117,10 +121,16 @@ pub fn sorted_texts(list: &Value) -> Vec<&str> {
     texts
 }
 
-/// The texts of a list, in the order of the document.
+/// The texts of a list, in the order of the document. A missing list has none.
+/// An item that is no text stops the test: left out, nobody would see the fault.
 pub fn texts(list: &Value) -> Vec<&str> {
-    let items = list.as_array().into_iter().flatten();
-    items.filter_map(Value::as_str).collect()
+    if list.is_null() {
+        return Vec::new();
+    }
+    let text = |item| Value::as_str(item).unwrap_or_else(|| panic!("{item} is no text in {list}"));
+    let items = list.as_array();
+    let items = items.unwrap_or_else(|| panic!("{list} is no list"));
+    items.iter().map(text).collect()
 }
 
 /// One "query:limit" for each parameter, in the order of the document.
