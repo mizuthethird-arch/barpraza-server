@@ -103,23 +103,22 @@ async fn bp_migrate_commands_answers_2_with_usage_for() {
 #[tokio::test]
 async fn bp_migrate_commands_rethrows_unexpected_errors() {
     let setup = setup("rethrows").await;
-    fs::remove_dir_all(&setup.folder).expect("the folder is removed");
+    let up = ["up".to_string()];
     let (mut out, mut err) = (String::new(), String::new());
 
-    let error = migrate_command::run(
-        &["up".to_string()],
-        &setup.folder,
-        &setup.pool,
-        &mut out,
-        &mut err,
-    )
-    .await
-    .expect_err("there is no folder");
+    setup.write("0001_a.sql", "CREATE TABEL a (id INT);");
+    let broken = migrate_command::run(&up, &setup.folder, &setup.pool, &mut out, &mut err).await;
+    fs::remove_dir_all(&setup.folder).expect("the folder is removed");
+    let missing = migrate_command::run(&up, &setup.folder, &setup.pool, &mut out, &mut err).await;
 
     assert!(
-        matches!(&error, MigrateError::Read { source, .. } if source.kind() == ErrorKind::NotFound),
-        "{error:?}"
+        matches!(&broken, Err(MigrateError::Statement { .. })),
+        "{broken:?}"
     );
+    let Err(MigrateError::Read { source, .. }) = missing else {
+        panic!("there is no folder: {missing:?}");
+    };
+    assert_eq!(source.kind(), ErrorKind::NotFound);
     assert_eq!((out.as_str(), err.as_str()), ("", ""));
 }
 

@@ -54,18 +54,23 @@ fn bp_migrate_check_passes_for_an_empty_folder() {
     assert_eq!(run(&folder), (0, ALL_GOOD.to_string(), String::new()));
 }
 
+/// Stricter than the original: a folder that is not there is an error too, so a typing error in
+/// the path is not green.
 #[test]
 fn bp_migrate_check_rethrows_an_error_that_is_not_a_missing_folder() {
-    let file = folder("check_not_a_folder").join("file.txt");
-    fs::write(&file, "x").expect("the file is written");
+    let folder = folder("check_not_a_folder");
+    fs::write(folder.join("file.txt"), "x").expect("the file is written");
 
-    let error =
-        check(&file, &mut String::new(), &mut String::new()).expect_err("a file is not a folder");
-
-    assert!(
-        matches!(&error, MigrateError::Read { path, .. } if *path == file),
-        "{error:?}"
-    );
+    for name in ["file.txt", "no_such_folder"] {
+        let place = folder.join(name);
+        let (mut out, mut err) = (String::new(), String::new());
+        let result = check(&place, &mut out, &mut err);
+        assert!(
+            matches!(&result, Err(MigrateError::Read { path, .. }) if *path == place),
+            "{name}: {result:?}"
+        );
+        assert_eq!((out.as_str(), err.as_str()), ("", ""), "{name}");
+    }
 }
 
 /// The disk gives the names in any order.

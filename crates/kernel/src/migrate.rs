@@ -28,10 +28,11 @@ pub enum MigrateError {
     MissingDown(String),
     /// Another runner holds the lock of this database.
     Busy,
-    /// A file or the folder cannot be read, or a file is not UTF-8.
+    /// A file or the folder cannot be read, or a file is not UTF-8,
+    /// or its name has more than 190 characters.
     Read { path: PathBuf, source: io::Error },
     /// A statement of a file failed. The first one has the number 1.
-    /// `cause` has the code of MySQL, and its text only where that can hold no row.
+    /// `cause` has the code of MySQL, and its text only for codes that speak about the statement.
     Statement {
         file: String,
         number: usize,
@@ -55,6 +56,7 @@ pub async fn run_migrations(_pool: &DbPool, _folder: &Path) -> Result<Vec<String
 }
 
 /// Takes back the newest `steps` migrations, the newest first. Gives their names.
+/// Without a ledger nothing is applied.
 pub async fn migrate_down(
     _pool: &DbPool,
     _steps: usize,
@@ -63,7 +65,7 @@ pub async fn migrate_down(
     Err(not_built())
 }
 
-/// Each migration file of the folder with its state.
+/// Each migration file of the folder with its state. It only reads the database.
 pub async fn migrate_status(
     _pool: &DbPool,
     _folder: &Path,

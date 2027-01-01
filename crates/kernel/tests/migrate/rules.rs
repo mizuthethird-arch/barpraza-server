@@ -2,8 +2,9 @@
 
 use std::fs;
 use std::io::ErrorKind;
+use std::path::Path;
 
-use kernel::migrate::MigrateError;
+use kernel::migrate::{MigrateError, MigrationState, migrate_status};
 
 use crate::common::texts;
 use crate::tools::setup;
@@ -46,6 +47,13 @@ async fn a_failing_statement_stops_the_run_and_names_its_place() {
     let error = setup.up().await.expect_err("the table is there already");
 
     assert_statement(&error, "0002_b.sql", 2, "mysql 1050");
+    // This code speaks about the statement, so its text may be shown.
+    let text = error.to_string();
+    assert!(text.contains("Table 'a' already exists"), "{text}");
+    // MySQL cannot take back a CREATE TABLE: the text says what to do.
+    for words in ["stay", "by hand"] {
+        assert!(text.contains(words), "{words} is missing: {text}");
+    }
     assert_eq!(setup.ledger().await, ["0001_a.sql"]);
     assert_eq!(setup.tables().await, ["a", "b"]);
 }
@@ -83,6 +91,10 @@ async fn an_error_shows_no_value_of_a_row() {
             "INSERT INTO a (email, age) VALUES ('c', 'anna@example.com')",
             1366,
         ),
+        (
+            "INSERT INTO a (email, day) SELECT 'd', STR_TO_DATE(email, '%Y-%m-%d') FROM a",
+            1411,
+        ),
     ];
 
     for (statement, code) in rows {
@@ -94,19 +106,66 @@ async fn an_error_shows_no_value_of_a_row() {
     }
 }
 
+/// All files are read before the first statement: the good one before it does not run.
 #[tokio::test]
 async fn a_file_that_is_not_utf_8_is_an_error() {
     let setup = setup(file!(), "not_utf_8").await;
-    setup.write("0001_a.sql", b"CREATE TABLE a (id INT COMMENT 'caf\xe9');");
+    setup.write("0001_a.sql", "CREATE TABLE a (id INT);");
+    setup.write("0002_b.sql", b"CREATE TABLE b (id INT COMMENT 'caf\xe9');");
 
     let error = setup.up().await.expect_err("the file is not UTF-8");
 
-    let MigrateError::Read { path, source } = &error else {
-        panic!("another error: {error:?}");
-    };
-    assert_eq!(path, &setup.folder.join("0001_a.sql"));
-    assert_eq!(source.kind(), ErrorKind::InvalidData);
+    assert_read(
+        &error,
+        &setup.folder.join("0002_b.sql"),
+        ErrorKind::InvalidData,
+    );
     assert!(setup.tables().await.is_empty());
+}
+
+/// The ledger has room for 190 characters. An `é` is one character and two bytes.
+#[tokio::test]
+async fn a_name_that_does_not_fit_into_the_ledger_is_an_error() {
+    let setup = setup(file!(), "a_long_name").await;
+    let fits = format!("0001_é{}.sql", "a".repeat(180));
+    let too_long = format!("0002_{}.sql", "b".repeat(182));
+    assert_eq!((fits.chars().count(), too_long.chars().count()), (190, 191));
+    setup.write(&fits, "CREATE TABLE a (id INT);");
+    setup.write(&too_long, "CREATE TABLE b (id INT);");
+
+    let error = setup.up().await.expect_err("the name is too long");
+
+    let path = setup.folder.join(&too_long);
+    assert_read(&error, &path, ErrorKind::InvalidInput);
+    assert!(setup.tables().await.is_empty());
+
+    fs::remove_file(path).expect("the file is removed");
+    assert_eq!(setup.up().await.expect("up runs"), [fits]);
+}
+
+/// The server may not create a table. It only looks whether its schema is up to date.
+#[tokio::test]
+async fn the_status_only_reads_and_needs_no_ledger() {
+    let setup = setup(file!(), "the_status_only_reads").await;
+    setup.write("0001_a.sql", "CREATE TABLE a (id INT);");
+    setup.write("down/0001_a.down.sql", "DROP TABLE a;");
+    let server = setup.db.row_user().await;
+
+    for pool in [&setup.pool, &server] {
+        let status = migrate_status(pool, &setup.folder).await;
+        let status = status.expect("the status without a ledger");
+        assert_eq!(status[0].state, MigrationState::Pending);
+    }
+    let reverted = setup.down(1).await.expect("down without a ledger");
+    assert!(reverted.is_empty(), "{reverted:?}");
+    let tables = texts(&setup.pool, "SHOW TABLES").await;
+    assert!(tables.is_empty(), "only up makes the ledger: {tables:?}");
+
+    setup.up().await.expect("up runs");
+    let status = migrate_status(&server, &setup.folder).await;
+    let status = status.expect("the status with a ledger");
+    assert_eq!(status[0].state, MigrationState::Applied);
+    setup.db.drop_row_user().await;
 }
 
 #[tokio::test]
@@ -116,10 +175,7 @@ async fn a_folder_that_is_not_there_is_an_error() {
 
     let error = setup.up().await.expect_err("there is no folder");
 
-    assert!(
-        matches!(&error, MigrateError::Read { path, .. } if *path == setup.folder),
-        "{error:?}"
-    );
+    assert_read(&error, &setup.folder, ErrorKind::NotFound);
 }
 
 /// Lines that begin with `--` fall out, also inside a text. Then each `;` is a cut.
@@ -161,6 +217,13 @@ async fn a_statement_that_cannot_be_prepared_runs_too() {
     );
 
     assert_eq!(setup.up().await.expect("up runs"), ["0001_a.sql"]);
+}
+
+fn assert_read(error: &MigrateError, expected: &Path, kind: ErrorKind) {
+    let MigrateError::Read { path, source } = error else {
+        panic!("another error: {error:?}");
+    };
+    assert_eq!((path.as_path(), source.kind()), (expected, kind));
 }
 
 fn assert_statement(error: &MigrateError, file: &str, number: usize, code: &str) {
