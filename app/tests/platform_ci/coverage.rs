@@ -235,6 +235,31 @@ fn run_that_measures_nothing_is_red() -> Checked {
     Ok(())
 }
 
+/// `under target` is a measured crate too, so a run without any `ok` is green.
+#[test]
+fn run_with_every_crate_under_the_target_is_green() -> Checked {
+    let planted = workspace("coverage-all-under-target", &["app", "crates/kernel"])?;
+    planted.answer("app", &table("75.00"), 0)?;
+    planted.answer("kernel", &table("79.99"), 0)?;
+    let run = planted.run_script(SCRIPT, &[])?;
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert_row(&run.summary, ["app", "75.00", "75", "under target"]);
+    assert_row(&run.summary, ["kernel", "79.99", "75", "under target"]);
+    Ok(())
+}
+
+/// A green test wrote an empty row, and the last row is the one of llvm-cov.
+#[test]
+fn real_table_behind_an_empty_row_counts() -> Checked {
+    let planted = workspace("coverage-real-behind", &["app"])?;
+    let output = format!("{NOTHING_TO_MEASURE}{}", table("98.76"));
+    planted.answer("app", &output, 0)?;
+    let run = planted.run_script(SCRIPT, &[])?;
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert_row(&run.summary, ["app", "98.76", "75", "ok"]);
+    Ok(())
+}
+
 /// A crate is only `ok` with a table and without an error, and the others are measured all
 /// the same.
 #[test]
@@ -244,6 +269,7 @@ fn crate_without_a_table_or_with_an_error_is_red() -> Checked {
     for (what, output, code) in [
         ("does not build", "error: could not compile\n", 2),
         ("has no table", "Nothing to show.\n", 0),
+        ("has no percent", "TOTAL 0 0 - 0 0 - 7 7 - 0 0 -\n", 0),
         ("has a failing test", &table, 2),
         ("ends with another number", &table, 1),
         ("is killed", &table, 137),
@@ -277,8 +303,7 @@ fn crate_without_a_line_to_measure_has_no_code_yet() -> Checked {
     let only_lines = "TOTAL 3 0 100.00% 1 0 100.00% 0 0 - 0 0 -\n";
     let long = format!("{}{NOTHING_TO_MEASURE}{}", long_text(), long_text());
     // cargo writes another sentence behind a failing test.
-    let words =
-        format!("the words test result: FAILED and error: test failed\n{NOTHING_TO_MEASURE}");
+    let words = format!("the words error: test failed\n{NOTHING_TO_MEASURE}");
     let no_test = format!("test result: ok. 0 passed\n{NOTHING_TO_MEASURE}");
     // The first row comes from a test, and the last one from llvm-cov.
     let two_rows = format!("{NOTHING_TO_MEASURE}test result: ok. 1 passed\n{NOTHING_TO_MEASURE}");
@@ -296,7 +321,9 @@ fn crate_without_a_line_to_measure_has_no_code_yet() -> Checked {
         // Inside of another make it has a number, and a line stands behind the error.
         let inner = UNDER_THE_LIMIT.replace("make:", "make[1]:");
         let inner = format!("{inner}make[1]: Leaving directory '/work'\n");
-        for error in [UNDER_THE_LIMIT, &inner] {
+        // A program left its last line unfinished.
+        let unfinished = format!("x{UNDER_THE_LIMIT}");
+        for error in [UNDER_THE_LIMIT, &inner, &unfinished] {
             planted.answer("kernel", &format!("{output}{error}"), 2)?;
             let run = planted.run_script(SCRIPT, &[])?;
             let printed = planted.run_script_with(SCRIPT, &[], false)?;
@@ -399,6 +426,7 @@ fn empty_table_of_a_run_that_failed_is_red() -> Checked {
     let planted = workspace("coverage-failed-empty", &["app", "crates/kernel"])?;
     let row = NOTHING_TO_MEASURE;
     let make = "make: *** [Makefile:46: coverage]";
+    let failed = "test result: FAILED. 0 passed; 1 failed\n";
     for (output, code) in [
         // 1. The last line of make has another error, or there is none.
         (format!("{row}{make} Error 101\n"), 2),
@@ -406,10 +434,14 @@ fn empty_table_of_a_run_that_failed_is_red() -> Checked {
         (format!("{row}{make} Killed\n"), 2),
         (format!("{row}make: *** [Makefile:30: db] Error 1\n"), 2),
         (format!("{UNDER_THE_LIMIT}{row}{make} Error 101\n"), 2),
+        (format!("{UNDER_THE_LIMIT}{row}x{make} Error 101\n"), 2),
         (row.to_string(), 0),
         (row.to_string(), 2),
         // 2. A test failed, and its program ended with 1. It left its last line unfinished.
         (format!("x{TEST_FAILED}{row}{UNDER_THE_LIMIT}"), 2),
+        // The same without the sentence of cargo.
+        (format!("{failed}{row}{UNDER_THE_LIMIT}"), 2),
+        (format!("x{failed}{row}{UNDER_THE_LIMIT}"), 2),
         // 3. A green test wrote the row, and llvm-cov ended without a table.
         (
             format!("{row}test result: ok. 1 passed\n{UNDER_THE_LIMIT}"),
