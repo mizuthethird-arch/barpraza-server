@@ -69,6 +69,11 @@ pub fn create_pool(config: &BaseConfig) -> DbPool {
         .connect_lazy_with(options)
 }
 
+/// The pool of the schema `bus`.
+pub fn create_bus_pool(config: &BaseConfig) -> DbPool {
+    create_pool(config)
+}
+
 /// Ends a transaction that a caller left open. An error throws the connection away.
 ///
 /// sqlx knows of a transaction only after the answer of BEGIN. A caller that is dropped before
