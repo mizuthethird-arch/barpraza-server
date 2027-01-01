@@ -277,6 +277,7 @@ fn every_answer_has_the_security_headers_and_one_log_line() {
 fn a_known_path_with_another_method_is_404_everywhere() {
     run("silent", async {
         let app = app(up());
+        let mut with_allow = Vec::new();
         for (method, path) in [
             ("POST", "/healthz"),
             ("DELETE", "/readyz"),
@@ -293,7 +294,12 @@ fn a_known_path_with_another_method_is_404_everywhere() {
             assert_eq!(answer.status, 404, "{method} {path}");
             let expected = error("not_found", "Route not found");
             assert_eq!(answer.json(), expected, "{method} {path}");
+            if let Some(allow) = answer.headers.get("allow") {
+                with_allow.push(format!("{method} {path}: {allow:?}"));
+            }
         }
+        // The header would show that the path exists.
+        assert!(with_allow.is_empty(), "404 with Allow: {with_allow:#?}");
         assert_eq!(send(&app, bare("GET", "/v2/inner/thing")).await.status, 200);
     });
 }
@@ -404,6 +410,20 @@ fn client_ip_takes_the_first_address_that_is_not_in_the_list() {
             "203.0.113.7",
         ),
         (&["10.0.0.0/8"], "::ffff:192.0.2.1", &[], "192.0.2.1"),
+        // and a range in that form for an IPv4 address
+        (
+            &["::ffff:10.0.0.0/104"],
+            "10.255.0.1",
+            &["203.0.113.7"],
+            "203.0.113.7",
+        ),
+        (
+            &["::ffff:10.0.0.0/104"],
+            "11.0.0.1",
+            &["203.0.113.7"],
+            "11.0.0.1",
+        ),
+        (&["::/0"], "192.0.2.1", &["203.0.113.7"], "203.0.113.7"),
         // garbage
         (
             &["10.0.0.0/8"],

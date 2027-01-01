@@ -177,6 +177,15 @@ fn a_compressed_body_is_refused() {
             request.headers_mut().insert("content-encoding", value);
             assert_malformed(&send(&app(), request).await, encoding);
         }
+        // Two headers are one list.
+        for encodings in [["identity", "gzip"], ["gzip", "identity"]] {
+            let mut request = json_to("/echo", r#"{"name":"Anna"}"#);
+            for encoding in encodings {
+                let value = encoding.parse().expect("the header is valid");
+                request.headers_mut().append("content-encoding", value);
+            }
+            assert_malformed(&send(&app(), request).await, &encodings.join(" and "));
+        }
         // `identity` means that it is not compressed.
         for encoding in ["identity", "Identity"] {
             let mut request = json_to("/echo", r#"{"a":1}"#);
