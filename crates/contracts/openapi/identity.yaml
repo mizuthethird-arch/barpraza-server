@@ -1689,6 +1689,11 @@ paths:
       responses:
         "200":
           description: The public keys. No private part.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: public, max-age=300
           content:
             application/json:
               schema:
@@ -1793,11 +1798,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "403":
-          description: Missing or mismatched CSRF header (csrf).
+          description: "csrf: the CSRF header is missing or does not match. second_factor_required: the owner still owes the second step. It sets bp_s_2fa for 10 minutes and opens no session."
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                anyOf:
+                  - $ref: "#/components/schemas/ErrorEnvelope"
+                  - $ref: "#/components/schemas/SecondFactorRequiredError"
         "410":
           description: The link was used, expired, or replaced by a newer one (link_expired).
           content:
