@@ -89,6 +89,31 @@ has_mod_line() { # <crate> <path inside the crate>
     grep -qsE "^[[:blank:]]*${public}mod[[:blank:]]+(r#)?$name[[:blank:]]*;" "${parents[@]}"
 }
 
+find_links() {
+    local folder
+    for folder in app crates modules; do
+        # -e follows a link, so only -L sees a broken one.
+        if [ -e "$folder" ] || [ -L "$folder" ]; then
+            find "$folder" -type l -print0 || return 1
+        fi
+    done
+}
+
+# A link can lead a search out of the repository, so the other searches run only without one.
+has_no_links() {
+    local links
+    if ! find_links > "$log"; then
+        fail "the search for links failed"
+        return 1
+    fi
+    mapfile -d '' -t links < "$log"
+    if [ "${#links[@]}" -gt 0 ]; then
+        fail "a link is not allowed here:"
+        printf -- '- %s\n' "${links[@]//[[:cntrl:]]/ }"
+        return 1
+    fi
+}
+
 # cargo never compiles a file that no mod line names, so a red test in it stays unseen.
 check_mod_lines() { # <tests or src>
     local crate file lost=()
@@ -96,7 +121,7 @@ check_mod_lines() { # <tests or src>
         if [ ! -d "$crate/$1" ]; then
             continue
         fi
-        find -L "$crate/$1" -name '*.rs' ! -type d -print0 > "$log" || fail "the search for files failed"
+        find "$crate/$1" -name '*.rs' ! -type d -print0 > "$log" || fail "the search for files failed"
         while IFS= read -r -d '' file; do
             if ! is_root "${file#"$crate/"}" && ! has_mod_line "$crate" "${file#"$crate/"}"; then
                 lost+=("$file")
@@ -149,10 +174,16 @@ check_log() {
 }
 
 case $kind in
-unit) check_mod_lines src ;;
+unit)
+    if has_no_links; then
+        check_mod_lines src
+    fi
+    ;;
 integration)
-    check_mod_lines tests
-    check_own_targets
+    if has_no_links; then
+        check_mod_lines tests
+        check_own_targets
+    fi
     ;;
 esac
 
