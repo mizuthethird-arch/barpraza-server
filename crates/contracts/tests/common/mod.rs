@@ -23,6 +23,11 @@ pub fn operation<'a>(document: &'a Document, method: &str, path: &str) -> &'a Va
         .unwrap_or_else(|| panic!("{method} {path} is missing from the document"))
 }
 
+/// An operation by its method and path in one value.
+pub fn route<'a>(document: &'a Document, (method, path): (&str, &str)) -> &'a Value {
+    operation(document, method, path)
+}
+
 pub fn operation_named<'a>(document: &'a Document, id: &str) -> &'a Value {
     let operations = document.operations();
     let found = operations
@@ -61,6 +66,28 @@ pub fn follow<'a>(document: &'a Document, value: &'a Value) -> &'a Value {
         .raw
         .pointer(reference.trim_start_matches('#'))
         .unwrap_or_else(|| panic!("{reference} points to nothing in the document"))
+}
+
+/// The schema at a path such as "BundleWrite.courses.options". A list on the way stands for its
+/// items, and a reference for its target.
+pub fn at<'a>(document: &'a Document, path: &str) -> &'a Value {
+    let mut names = path.split('.');
+    let first = schema(document, names.next().unwrap_or_default());
+    names.fold(follow(document, first), |parent, name| {
+        let field = items_of(document, parent)["properties"].get(name);
+        let field = field.unwrap_or_else(|| panic!("{path}: there is no {name}"));
+        follow(document, field)
+    })
+}
+
+/// Like `at`, but a list at the end stands for its items too.
+pub fn item_at<'a>(document: &'a Document, path: &str) -> &'a Value {
+    items_of(document, at(document, path))
+}
+
+fn items_of<'a>(document: &'a Document, schema: &'a Value) -> &'a Value {
+    let items = schema.get("items");
+    items.map_or(schema, |items| follow(document, items))
 }
 
 /// True when a text fits the `pattern` of a schema. The other rules of the schema do not count.
@@ -115,6 +142,19 @@ pub fn parameter<'a>(operation: &'a Value, name: &str) -> &'a Value {
         .unwrap_or(&Value::Null)
 }
 
+/// The same, also when the operation names its parameter by a reference.
+pub fn followed_parameter<'a>(
+    document: &'a Document,
+    operation: &'a Value,
+    name: &str,
+) -> &'a Value {
+    let parameters = operation["parameters"].as_array().into_iter().flatten();
+    parameters
+        .map(|parameter| follow(document, parameter))
+        .find(|parameter| parameter["name"] == name)
+        .unwrap_or(&Value::Null)
+}
+
 /// The second number of the version of a document: 11 for 0.11.0.
 pub fn minor_version(document: &Document) -> u32 {
     let version = document.raw["info"]["version"].as_str();
@@ -139,6 +179,14 @@ pub fn assert_needs_idempotency_key(operation: &Value, what: &str) {
     assert!(
         parameters.is_some_and(|parameters| parameters.contains(&reference)),
         "{what} takes no Idempotency-Key"
+    );
+}
+
+pub fn assert_takes_from_path(operation: &Value, name: &str, what: &str) {
+    assert_includes(
+        parameter(operation, name),
+        &json!({ "name": name, "in": "path", "required": true }),
+        what,
     );
 }
 
@@ -204,6 +252,13 @@ pub fn assert_fields(schema: &Value, wanted: &[&str], what: &str) {
     wanted.sort_unstable();
     assert_eq!(keys(&schema["properties"]), wanted, "{what}");
     assert_eq!(sorted_texts(&schema["required"]), wanted, "{what}");
+}
+
+/// The schema requires some fields, and this one is not among them.
+pub fn assert_optional(schema: &Value, field: &str, what: &str) {
+    let required = texts(&schema["required"]);
+    assert!(!required.is_empty(), "{what} requires nothing");
+    assert!(!required.contains(&field), "{what} requires {field}");
 }
 
 /// The fields of `assert_fields`, and no unknown one.

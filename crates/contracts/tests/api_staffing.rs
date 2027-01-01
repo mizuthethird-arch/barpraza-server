@@ -4,11 +4,10 @@ mod common;
 
 use common::{
     accept, answer_schema, assert_has_all, assert_no_skeleton, assert_refused, event, fits_pattern,
-    follow, keys, load, operation, parameter, request_schema, schema, schema_reference,
+    follow, keys, load, operation, parameter, request_schema, route, schema, schema_reference,
     sorted_texts, statuses,
 };
-use contracts::openapi::Document;
-use serde_json::{Value, json};
+use serde_json::json;
 
 // T226 loyalty stamp card
 
@@ -88,10 +87,6 @@ const ENTRIES: (&str, &str) = ("get", "/timeclock/entries");
 const CORRECT: (&str, &str) = ("patch", "/timeclock/entries/{id}");
 const STAFF_LIST: (&str, &str) = ("get", "/internal/staff");
 const PIN_CHECK: (&str, &str) = ("post", "/internal/staff/{id}/pin-check");
-
-fn route<'a>(document: &'a Document, (method, path): (&str, &str)) -> &'a Value {
-    operation(document, method, path)
-}
 
 #[test]
 fn t230_every_route_is_specified_with_its_access() {

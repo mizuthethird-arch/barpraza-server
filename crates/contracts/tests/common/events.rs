@@ -32,16 +32,35 @@ pub fn event(event_type: &str, producer: &str, data: &Value) -> Value {
     })
 }
 
+/// What the kitchen prints, in `order.items_sent`.
+pub fn ticket() -> Value {
+    json!({
+        "number": "12",
+        "channel": "table",
+        "table_label": "4",
+        "items": [{ "id": "i1", "name": "Pulpo á feira", "qty": 2, "note": null }],
+    })
+}
+
+pub fn items_sent(ticket: Option<Value>) -> Value {
+    let mut data = json!({ "order_id": "o1", "item_ids": ["i1"], "station": "kitchen" });
+    if let Some(ticket) = ticket {
+        data["ticket"] = ticket;
+    }
+    event("order.items_sent", "ordering", &data)
+}
+
 pub fn accept(event_type: &str, event: &Value, what: &str) -> EventEnvelope {
     events::parse(event_type, event)
         .unwrap_or_else(|error| panic!("{event_type}, {what}: not accepted: {error}\n{event}"))
 }
 
-/// The contract itself must refuse the event. An unknown type or an unreadable asyncapi.yaml is no refusal.
+/// The contract itself must refuse the event. An unknown type or an unreadable asyncapi.yaml is no
+/// refusal, and a struct that refuses would hide a rule that the contract has lost.
 pub fn assert_refused(event_type: &str, event: &Value, what: &str) {
     let result = events::parse(event_type, event);
     assert!(
-        matches!(result, Err(EventError::Refused { .. })),
+        matches!(&result, Err(EventError::Refused { reason, .. }) if reason.contains("rule")),
         "{event_type}, {what}: expected a refusal, got {result:?}"
     );
 }

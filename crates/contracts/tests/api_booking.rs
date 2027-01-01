@@ -5,10 +5,9 @@ mod common;
 use common::{
     accept, answer_schema, assert_access, assert_answers, assert_closed, assert_exact_fields,
     assert_has_all, assert_includes, assert_needs_idempotency_key, assert_refers_to,
-    assert_refused, assert_specified, assert_takes, event, follow, keys, load, operation,
-    parameter, request_schema, schema, sorted_texts, statuses, texts,
+    assert_refused, assert_specified, assert_takes, assert_takes_from_path, event, follow,
+    items_sent, keys, load, request_schema, route, schema, sorted_texts, statuses, texts, ticket,
 };
-use contracts::openapi::Document;
 use serde_json::{Value, json};
 
 /// Method and path of the routes of the QR, in booking.yaml, venue.yaml and ordering.yaml.
@@ -24,18 +23,6 @@ const ADD: (&str, &str) = ("post", "/printers");
 const REVOKE: (&str, &str) = ("delete", "/printers/{id}");
 const NEXT: (&str, &str) = ("get", "/print-jobs/next");
 const ACK: (&str, &str) = ("post", "/print-jobs/{id}/ack");
-
-fn route<'a>(document: &'a Document, (method, path): (&str, &str)) -> &'a Value {
-    operation(document, method, path)
-}
-
-fn assert_takes_from_path(operation: &Value, name: &str, what: &str) {
-    assert_includes(
-        parameter(operation, name),
-        &json!({ "name": name, "in": "path", "required": true }),
-        what,
-    );
-}
 
 // T229 contract versions
 
@@ -415,23 +402,6 @@ fn t232_events_order_items_sent_refuses_a_ticket_with() {
     for (what, bad) in rows {
         assert_refused("order.items_sent", &items_sent(Some(bad)), what);
     }
-}
-
-fn ticket() -> Value {
-    json!({
-        "number": "12",
-        "channel": "table",
-        "table_label": "4",
-        "items": [{ "id": "i1", "name": "Pulpo á feira", "qty": 2, "note": null }],
-    })
-}
-
-fn items_sent(ticket: Option<Value>) -> Value {
-    let mut data = json!({ "order_id": "o1", "item_ids": ["i1"], "station": "kitchen" });
-    if let Some(ticket) = ticket {
-        data["ticket"] = ticket;
-    }
-    event("order.items_sent", "ordering", &data)
 }
 
 #[test]
