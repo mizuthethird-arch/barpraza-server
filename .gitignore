@@ -1,8 +1,14 @@
 # Build output, local data, secrets and coverage reports.
+# The secrets are also the SQL of the MySQL users (it holds their passwords) and env/dev.env.
+# The coverage reports are also the raw profiles (*.profraw).
 target/
 temp-data/
 secrets/
+docker/mysql/01-databases.sql
 .env
+.env.local
+env/dev.env
 *.pem
+*.key
 coverage/
 *.profraw

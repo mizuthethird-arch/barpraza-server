@@ -4,8 +4,11 @@ members = ["app", "crates/*", "modules/*"]
 
 [workspace.dependencies]
 axum = "0.8.9" # routes and answers
+base64 = "0.22.1" # writes the keys of the secret generator
 jsonschema = { version = "0.68.0", default-features = false } # checks events; loads nothing over the network
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] } # trace ids of the log lines
+p256 = { version = "0.14", default-features = false, features = ["arithmetic", "getrandom"] } # makes the signing keys and the random bytes of the secrets; not the rsa crate
 saphyr = { version = "=0.5.0", default-features = false } # reads YAML; knows anchor names defined twice
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
