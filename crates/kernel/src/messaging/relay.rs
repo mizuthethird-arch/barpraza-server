@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use sqlx::mysql::MySqlConnection;
+use sqlx::mysql::{MySql, MySqlConnection};
 use sqlx::{Connection, QueryBuilder};
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep};
@@ -197,19 +197,34 @@ impl Copier {
 }
 
 /// Locks the oldest events that wait. A row that somebody else holds is for a later round.
+///
+/// The ids come first and the payloads after them: MySQL cannot sort a payload that is larger than
+/// its sort buffer (256 KB, error 1038), and then no event of the module would leave any more.
 async fn read_batch(outbox: &mut MySqlConnection) -> Result<Vec<Event>, AppError> {
-    let rows: Vec<(String, String, Value)> = sqlx::query_as(
-        "SELECT id, type, payload FROM outbox WHERE published_at IS NULL
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM outbox WHERE published_at IS NULL
          ORDER BY occurred_at, id LIMIT 100 FOR UPDATE SKIP LOCKED",
     )
-    .fetch_all(outbox)
+    .fetch_all(&mut *outbox)
     .await?;
-    let events = rows.into_iter().map(|(id, event_type, payload)| Event {
-        id,
-        event_type,
-        payload,
-    });
-    Ok(events.collect())
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows: Vec<(String, String, Value)> = with_ids("SELECT id, type, payload FROM outbox", &ids)
+        .build_query_as()
+        .fetch_all(outbox)
+        .await?;
+    let mut events: Vec<Event> = rows
+        .into_iter()
+        .map(|(id, event_type, payload)| Event {
+            id,
+            event_type,
+            payload,
+        })
+        .collect();
+    events.sort_by_key(|event| ids.iter().position(|id| *id == event.id));
+    Ok(events)
 }
 
 /// A row that is there already stays as it is. Not INSERT IGNORE: that would also cut a value that
@@ -252,15 +267,21 @@ async fn update_events(
     statement: &str,
     events: &[Event],
 ) -> Result<(), AppError> {
+    let ids = events.iter().map(|event| &event.id);
+    with_ids(statement, ids).build().execute(outbox).await?;
+    Ok(())
+}
+
+/// Adds the WHERE for these ids to a statement. There must be one at least.
+fn with_ids<'a>(statement: &str, ids: impl IntoIterator<Item = &'a String>) -> QueryBuilder<MySql> {
     let mut query = QueryBuilder::new(statement);
     query.push(" WHERE id IN (");
-    let mut ids = query.separated(", ");
-    for event in events {
-        ids.push_bind(&event.id);
+    let mut list = query.separated(", ");
+    for id in ids {
+        list.push_bind(id.clone());
     }
     query.push(")");
-    query.build().execute(outbox).await?;
-    Ok(())
+    query
 }
 
 /// After an error in one table it goes on with the next. `Unavailable` ends it: most often the
