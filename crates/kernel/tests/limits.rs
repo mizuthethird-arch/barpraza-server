@@ -279,6 +279,20 @@ fn the_text_of_a_panic_goes_nowhere() {
     assert!(status.success(), "{output}");
     assert!(output.contains("causes: panic, panic, panic"), "{output}");
     assert!(!output.contains(SECRET), "{output}");
+    // One line for each panic, with the place of its own `panic!` in this file.
+    let mut places: Vec<Value> = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["msg"] == "guarded work panicked")
+        .map(|line| line["place"].clone())
+        .collect();
+    assert_eq!(places.len(), 3, "{output}");
+    places.dedup();
+    assert_eq!(places.len(), 3, "{places:?}");
+    for place in &places {
+        let place = place.as_str().unwrap_or_default();
+        assert!(place.contains("tests/limits.rs:"), "{places:?}");
+    }
     // Any other panic is printed as before.
     assert!(output.contains("an ordinary panic"), "{output}");
 }
