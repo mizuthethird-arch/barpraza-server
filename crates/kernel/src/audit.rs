@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::json;
+
 use crate::db::Tx;
 use crate::error::AppError;
 use crate::messaging::outbox::Outbox;
+use crate::redact::redact;
 
 /// One entry of the audit log. Only `action` must be there.
 #[derive(Clone, Debug, Default)]
@@ -23,15 +26,30 @@ pub struct AuditEntry {
 
 /// Writes the audit entries of one module.
 #[derive(Clone)]
-pub struct Audit;
+pub struct Audit {
+    outbox: Outbox,
+}
 
-pub fn create_audit(_outbox: Outbox) -> Audit {
-    Audit
+pub fn create_audit(outbox: Outbox) -> Audit {
+    Audit { outbox }
 }
 
 impl Audit {
     /// Saves the entry as the event `audit.entry`. Returns the id of the event.
-    pub async fn write(&self, _tx: &mut Tx<'_>, _entry: AuditEntry) -> Result<String, AppError> {
-        Err(AppError::internal("write is not built".into()))
+    pub async fn write(&self, tx: &mut Tx<'_>, entry: AuditEntry) -> Result<String, AppError> {
+        if entry.action.is_empty() {
+            return Err(AppError::internal("An audit entry needs an action".into()));
+        }
+        let data = json!({
+            "actor_kind": entry.actor_kind,
+            "actor_id": entry.actor_id,
+            "action": entry.action,
+            "entity": entry.entity,
+            "entity_id": entry.entity_id,
+            "data": redact(&json!(entry.data)),
+            "ip_hash": entry.ip_hash,
+            "request_id": entry.request_id,
+        });
+        self.outbox.enqueue(tx, "audit.entry", &data).await
     }
 }

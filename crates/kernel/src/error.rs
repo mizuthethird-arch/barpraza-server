@@ -228,11 +228,11 @@ fn mysql_code_of(error: &sqlx::Error) -> Option<u16> {
 fn is_unavailable(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => true,
-        // Too many connections (1040, 1203), shutdown (1053), wait for a lock (1205),
-        // deadlock (1213), closed because it was idle (4031).
+        // Too many connections (1040, 1203, 1226 for one user), shutdown (1053), wait for a lock
+        // (1205), deadlock (1213), closed because it was idle (4031).
         _ => matches!(
             mysql_code_of(error),
-            Some(1040 | 1053 | 1203 | 1205 | 1213 | 4031)
+            Some(1040 | 1053 | 1203 | 1205 | 1213 | 1226 | 4031)
         ),
     }
 }
