@@ -22,11 +22,6 @@ const IMAGES: [&str; 6] = [
 /// The containers that are built from docker/workspace.Dockerfile.
 const BUILT: [&str; 3] = ["workspace", "server", "migrate"];
 
-/// The containers that run all the time. The others do one thing and end.
-const RUNNING: [&str; 6] = ["caddy", "mysql", "seaweedfs", "mailpit", "lgtm", "server"];
-
-const WITH_PORTS: [&str; 5] = ["caddy", "mysql", "seaweedfs", "mailpit", "lgtm"];
-
 /// The 19 modules with a database, and bus.
 const SCHEMAS: [&str; 20] = [
     "booking",
@@ -110,19 +105,71 @@ const REPOSITORY_MOUNTS: [&str; 4] = [
     "tmpfs:/workspace/docker/mysql",
 ];
 
-/// Keys that bring files or settings into a service past its lists of volumes and secrets.
-/// With the short key tmpfs, `docker compose run --volume` cannot replace the mount.
-const SIDE_WAYS: [&str; 5] = ["tmpfs", "configs", "volumes_from", "extends", "<<"];
-
-/// Ends of the names whose value is a secret.
-const SECRET_NAMES: [&str; 7] = [
-    "PASSWORD", "SECRET", "KEY", "KEYS", "TOKEN", "PEPPER", "SALT",
+/// Keys that no service has. The first five bring files or settings in past the lists of volumes
+/// and secrets; with the short key tmpfs, `docker compose run --volume` cannot replace the mount.
+/// network_mode leaves the network of compose. The last three open the machine to the container.
+const FORBIDDEN_KEYS: [&str; 9] = [
+    "tmpfs",
+    "configs",
+    "volumes_from",
+    "extends",
+    "<<",
+    "network_mode",
+    "privileged",
+    "devices",
+    "cap_add",
 ];
 
-/// The one right health check of mysql. `mysqladmin ping` is green even with a wrong password,
-/// and the process list shows a password behind -p. Compose turns $$ into $.
+/// Ends of the names whose value is a secret.
+const SECRET_NAMES: [&str; 8] = [
+    "PASSWORD", "PASS", "SECRET", "KEY", "KEYS", "TOKEN", "PEPPER", "SALT",
+];
+
+/// `mysqladmin ping` is green even with a wrong password, and the process list shows a password
+/// behind -p. Compose turns $$ into $.
 const MYSQL_CHECK: &str = "MYSQL_PWD=$$(cat /run/secrets/mysql_root_password) \
      mysql -h 127.0.0.1 -uroot -e 'select 1'";
+
+const SEAWEEDFS_CHECK: &str = "wget -q --spider http://127.0.0.1:9333/cluster/status \
+     && wget -q --spider http://127.0.0.1:8888/";
+
+/// With `set -e` a bucket that cannot be made ends the run with an error.
+const MAKE_BUCKETS: &str = r#"set -e
+for bucket in bp-media bp-photos bp-exports bp-invoices; do
+  echo s3.bucket.list | weed shell -master=seaweedfs:9333 | grep -qw "$$bucket" || echo "s3.bucket.create -name $$bucket" | weed shell -master=seaweedfs:9333
+done
+"#;
+
+/// What makes the services work: the service, the key and its exact value.
+/// Only Caddy may be opened to the Wi-Fi of the bar. Every other port stays on this machine.
+#[rustfmt::skip]
+const EXACT_VALUES: [(&str, &str, &[&str]); 19] = [
+    ("mysql", "command", &[
+        "--binlog-expire-logs-seconds=604800",
+        "--max-connections=400",
+        "--innodb-buffer-pool-size=1G",
+    ]),
+    ("seaweedfs", "command", &["server", "-s3", "-dir=/data"]),
+    ("seaweedfs-init", "entrypoint", &["/bin/sh", "-c"]),
+    ("seaweedfs-init", "command", &[MAKE_BUCKETS]),
+
+    ("caddy", "healthcheck.test", &["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2019/config/"]),
+    ("mysql", "healthcheck.test", &["CMD-SHELL", MYSQL_CHECK]),
+    ("seaweedfs", "healthcheck.test", &["CMD-SHELL", SEAWEEDFS_CHECK]),
+    ("mailpit", "healthcheck.test", &["CMD", "/mailpit", "readyz"]),
+    ("lgtm", "healthcheck.test", &["CMD-SHELL", "curl -sf http://127.0.0.1:3000/api/health"]),
+    ("server", "healthcheck.test", &["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3000"]),
+
+    ("caddy", "ports", &["${LAN_BIND:-127.0.0.1}:80:80", "${LAN_BIND:-127.0.0.1}:443:443"]),
+    ("mysql", "ports", &["127.0.0.1:3306:3306"]),
+    ("seaweedfs", "ports", &["127.0.0.1:8333:8333"]),
+    ("mailpit", "ports", &["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]),
+    ("lgtm", "ports", &["127.0.0.1:3001:3000", "127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]),
+    ("seaweedfs-init", "ports", &[]),
+    ("workspace", "ports", &[]),
+    ("migrate", "ports", &[]),
+    ("server", "ports", &[]),
+];
 
 // compose.yaml infra
 
@@ -181,44 +228,26 @@ fn compose_yaml_infra_uses_the_images_the_platform_asks_for() {
 #[test]
 fn compose_yaml_infra_binds_every_published_port_to_127_0_0_1_except_caddy_which_the_owner_may_open_to_the_bar()
  {
-    let compose = read_compose();
-    for name in WITH_PORTS {
-        let ports = list_at(service(&compose, name), "ports");
-        assert!(!ports.is_empty(), "{name} publishes no port");
-    }
-    for (name, service) in services(&compose) {
-        let address = if name == "caddy" {
-            "${LAN_BIND:-127.0.0.1}:"
-        } else {
-            "127.0.0.1:"
-        };
-        for port in list_at(service, "ports") {
-            assert!(
-                port.as_str().is_some_and(|port| port.starts_with(address)),
-                "{name}: the port {port:?} does not start with {address}"
-            );
-        }
-        assert!(
-            is_empty(at(service, &["network_mode"])),
-            "{name} leaves the network of compose"
-        );
-    }
+    assert_no_faults(&wrong_values(&read_compose(), "ports"));
 }
 
 #[test]
 fn compose_yaml_infra_gives_every_infra_container_a_healthcheck() {
     let compose = read_compose();
-    let mut faults = Vec::new();
-    for name in RUNNING {
-        let service = service(&compose, name);
-        if !is_empty(at(service, &["healthcheck", "disable"])) {
+    let mut faults = wrong_values(&compose, "healthcheck.test");
+    for (name, service) in services(&compose) {
+        if at(service, &["healthcheck", "disable"]).is_some() {
             faults.push(format!("{name}: the health check has the key disable"));
         }
-        let check = texts(at(service, &["healthcheck", "test"])).join(" ");
-        if is_always_green(&check) {
-            faults.push(format!("{name}: the health check {check:?} proves nothing"));
-        }
     }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn every_service_runs_its_exact_command() {
+    let compose = read_compose();
+    let mut faults = wrong_values(&compose, "entrypoint");
+    faults.extend(wrong_values(&compose, "command"));
     assert_no_faults(&faults);
 }
 
@@ -303,7 +332,7 @@ fn every_service_has_only_its_own_mounts_and_secrets() {
         for difference in differences(sources_of(service), secrets.clone()) {
             faults.push(format!("{name}: the secret {difference}"));
         }
-        for key in SIDE_WAYS {
+        for key in FORBIDDEN_KEYS {
             if at(service, &[key]).is_some() {
                 faults.push(format!("{name} has the key {key}"));
             }
@@ -324,16 +353,22 @@ fn every_service_has_only_its_own_mounts_and_secrets() {
 #[test]
 fn settings_of_the_server_name_every_secret_file_it_gets() {
     let compose = read_compose();
-    let targets = secrets_of(service(&compose, "server")).into_iter();
-    let files = targets.map(|(_, target)| format!("/run/secrets/{target}"));
-    let settings = settings_of_example().into_iter();
-    let paths = settings
+    let expected = secrets_of(service(&compose, "server"))
+        .into_iter()
+        .map(|(_, target)| {
+            let name = match target.as_str() {
+                "print_token_kitchen" => "SEED_PRINT_TOKEN".to_string(),
+                _ => target.to_uppercase(),
+            };
+            format!("{name}_FILE=/run/secrets/{target}")
+        })
+        .collect();
+    let found = settings_of_example()
+        .into_iter()
         .filter(|(name, _)| name.ends_with("_FILE"))
-        .map(|(_, path)| path);
-
-    // Too much: server does not get the file. Missing: no setting names it.
-    let faults = differences(paths.collect(), files.collect());
-    assert_no_faults(&faults);
+        .map(|(name, path)| format!("{name}={path}"))
+        .collect();
+    assert_no_faults(&differences(found, expected));
 }
 
 // compose.yaml profiles
@@ -474,43 +509,6 @@ fn limits_of_the_local_stack_lets_one_client_address_place_enough_orders_for_a_w
         .find(|(key, _)| key == name)
         .and_then(|(_, value)| value.parse().ok());
     assert!(limit >= Some(500), "{name} is {limit:?}, not 500 or more");
-}
-
-// mysql
-
-#[test]
-fn mysql_has_room_for_the_reports() {
-    let compose = read_compose();
-    let command = words_of(service(&compose, "mysql")).join(" ");
-    // MySQL reads max_connections and max-connections as the same name.
-    let options = command.replace('_', "-");
-    for option in ["--innodb-buffer-pool-size=1G", "--max-connections=400"] {
-        assert!(
-            options.split(' ').any(|word| word == option),
-            "mysql runs without {option}: {command}"
-        );
-    }
-}
-
-#[test]
-fn mysql_health_check_signs_in_with_the_root_password() {
-    let compose = read_compose();
-    let check = texts(at(service(&compose, "mysql"), &["healthcheck", "test"]));
-    assert_eq!(check, ["CMD-SHELL", MYSQL_CHECK], "the check of mysql");
-}
-
-// seaweedfs
-
-#[test]
-fn seaweedfs_init_makes_the_four_buckets() {
-    let compose = read_compose();
-    let buckets: BTreeSet<&str> = words_of(service(&compose, "seaweedfs-init"))
-        .into_iter()
-        .map(|word| word.trim_matches(|sign: char| !sign.is_alphanumeric()))
-        .filter(|word| word.starts_with("bp-"))
-        .collect();
-    let expected = ["bp-media", "bp-photos", "bp-exports", "bp-invoices"];
-    assert_eq!(buckets, BTreeSet::from(expected), "the buckets");
 }
 
 // No secret in an image or in the wrong container
@@ -707,16 +705,17 @@ fn mount_of(volume: &YamlOwned) -> String {
     format!("{source}:{target}")
 }
 
-/// True for no check, for NONE, and for a check whose last command always works.
-fn is_always_green(check: &str) -> bool {
-    let words: Vec<&str> = check
-        .split(|sign: char| sign.is_whitespace() || ";|&'\"".contains(sign))
-        .filter(|word| !word.is_empty())
-        .collect();
-    matches!(
-        words.as_slice(),
-        [] | ["NONE", ..] | [.., "true" | "/bin/true" | ":"] | [.., "exit", "0"]
-    )
+/// One line for each row of EXACT_VALUES with this key that compose.yaml does not fit.
+fn wrong_values(compose: &YamlOwned, key: &str) -> Vec<String> {
+    let path: Vec<&str> = key.split('.').collect();
+    EXACT_VALUES
+        .iter()
+        .filter(|(_, row_key, _)| *row_key == key)
+        .filter_map(|(name, _, expected)| {
+            let found = texts(at(service(compose, name), &path));
+            (found != *expected).then(|| format!("{name}: {key} is {found:?}, not {expected:?}"))
+        })
+        .collect()
 }
 
 // Settings
@@ -753,10 +752,13 @@ fn settings_of_example() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Compose takes one text or a list of texts.
+/// Compose takes one text or a list of texts. Any other entry of a list is named, not left out.
 fn texts(value: Option<&YamlOwned>) -> Vec<&str> {
     match value {
-        Some(YamlOwned::Sequence(list)) => list.iter().filter_map(YamlOwned::as_str).collect(),
+        Some(YamlOwned::Sequence(list)) => list
+            .iter()
+            .map(|entry| entry.as_str().unwrap_or("<not a text>"))
+            .collect(),
         Some(value) => value.as_str().into_iter().collect(),
         None => Vec::new(),
     }
