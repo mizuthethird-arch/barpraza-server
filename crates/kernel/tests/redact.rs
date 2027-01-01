@@ -71,13 +71,14 @@ fn whole_secret_names_are_hidden() {
         "X-Api-Key",
         "X-Forwarded-For",
         "X-Real-IP",
+        "x_real_ip",
     ];
     for key in keys {
         assert_hidden(key);
     }
 
     // Only the whole name is secret, not its parts.
-    let data = json!({ "x-forwarded-proto": "https", "key": "k1", "real-ip-count": 2 });
+    let data = json!({ "x-forwarded-proto": "https", "key": "k1", "real-ip-count": 2, "x-real-ip-count": 2 });
     assert_eq!(redact(&data), data);
 }
 
@@ -133,6 +134,18 @@ fn names_of_keys_cards_and_codes_are_hidden() {
     assert_eq!(redact(&data), data);
 }
 
+// here the word `code` is enough, and its value can be a number
+#[test]
+fn every_name_with_the_word_code_is_hidden() {
+    for key in ["resetCode", "verification_code", "code_hash"] {
+        assert_hidden(key);
+    }
+    assert_eq!(
+        redact(&json!({ "code": 123_456 })),
+        json!({ "code": "[REDACTED]" })
+    );
+}
+
 // digits at the end belong to the word, and capitals can be a word
 #[test]
 fn digits_and_capitals_do_not_hide_a_secret_word() {
@@ -159,6 +172,7 @@ fn a_key_is_split_at_every_separator() {
         "step2Pin",
         "MY_PIN",
         "user.password",
+        "user[password]",
         "payment.card.token",
     ];
     for key in keys {
@@ -201,10 +215,15 @@ fn redact_walks_objects_and_lists() {
     );
 }
 
-// a secret is not always a text
+// a secret is not always a text, and a null is hidden here, unlike in a log line
 #[test]
 fn a_secret_of_any_type_is_replaced_whole() {
-    let secrets = [json!(1234), json!(["a", "b"]), json!({ "value": "a" })];
+    let secrets = [
+        json!(1234),
+        json!(["a", "b"]),
+        json!({ "value": "a" }),
+        json!(null),
+    ];
     for secret in secrets {
         assert_eq!(
             redact(&json!({ "pin": secret })),
