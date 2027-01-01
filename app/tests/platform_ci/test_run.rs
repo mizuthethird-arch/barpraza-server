@@ -675,7 +675,14 @@ fn mod_line_in_another_place_does_not_count() -> Checked {
         let what = format!("{file} is named in {wrong_place}");
         assert_lost(&planted, kind, &[file], &what)?;
     }
-    Ok(())
+
+    // `mod vat;` in src/other.rs means src/other/vat.rs, not the folder beside it.
+    let planted = workspace("tests-mod-beside")?;
+    planted.write("app/src/vat/mod.rs", "")?;
+    planted.write("app/src/other.rs", "mod vat;\n")?;
+    planted.write("app/src/lib.rs", "3\nmod other;\n")?;
+    let what = "a folder that the file beside it names";
+    assert_lost(&planted, "unit", &["app/src/vat/mod.rs"], what)
 }
 
 #[test]
