@@ -37,15 +37,17 @@ refuse_early() {
     if [ -n "$changes" ]; then
         stop 2 "not committed: commit first"
     fi
-    if [ -n "$other_image" ] && [ ! -f "$other_image" ]; then
-        stop 2 "CI_DOCKERFILE is not a file: $other_image"
+    if [ -n "$other_image" ] && { [ ! -f "$other_image" ] || [ ! -r "$other_image" ]; }; then
+        stop 2 "CI_DOCKERFILE is not a file that can be read: $other_image"
     fi
     docker version > /dev/null 2>&1 || stop 2 "docker does not answer"
 }
 
 # The remote of the copy is not named origin: an origin without an address must not lead to it.
+# GitHub has no hooks of the caller: one could repair the merge or stop it.
 make_copy() {
-    git clone --quiet --no-local --origin caller . "$copy" || stop 2 "cannot copy the repository"
+    git clone --quiet --no-local --origin caller --config core.hooksPath=/dev/null . "$copy" ||
+        stop 2 "cannot copy the repository"
 }
 
 fetch_dev() {
@@ -168,6 +170,8 @@ branch=$(git rev-parse --verify HEAD) || stop 2 "there is no commit"
 refuse_early
 
 folder=$(mktemp -d) || stop 2 "cannot make a folder"
+# With a relative TMPDIR the path is relative too, and wrong after the cd into the copy.
+folder=$(realpath -- "$folder")
 trap clean_up EXIT
 # A step can end with 0 after Ctrl-C. The run must still stop, and not be green.
 trap 'exit 130' INT
