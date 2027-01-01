@@ -1,0 +1,740 @@
+paths:
+  /customers:
+    get:
+      summary: Customer list with masked phone and email, filter account or guest
+      operationId: getCustomers
+      tags:
+        - customers
+      x-access: admin:customers.view
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/CustomerKind"
+        - name: q
+          in: query
+          required: false
+          description: Part of the name, or the last three digits of the phone.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 80
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+      responses:
+        "200":
+          description: Newest order first, 50 per page.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerList"
+        "400":
+          description: Invalid query.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /customers/{id}:
+    get:
+      summary: Customer detail with order count and usual items
+      operationId: getCustomersById
+      tags:
+        - customers
+      x-access: admin:customers.view
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+      responses:
+        "200":
+          description: OK. Sent with Cache-Control no-store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No customer with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /me/preferences:
+    get:
+      summary: My preferences
+      operationId: getMePreferences
+      tags:
+        - customers
+      x-access: auth
+      responses:
+        "200":
+          description: The saved preferences, or the defaults for a customer who never saved any.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Preferences"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      summary: Notify when ready, payment, language, allergen filter
+      operationId: patchMePreferences
+      tags:
+        - customers
+      x-access: auth
+      description: Changes only the fields sent. Needs the CSRF header.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreferencesInput"
+      responses:
+        "200":
+          description: The preferences after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Preferences"
+        "400":
+          description: validation_error (unknown field, language other than es or gl, unknown allergen code).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /me/consents:
+    get:
+      summary: My latest consent of each kind
+      operationId: getMeConsents
+      tags:
+        - customers
+      x-access: auth
+      responses:
+        "200":
+          description: The latest record of each kind the customer ever answered, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsentList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      summary: Record consent (privacy, marketing, push)
+      operationId: postMeConsents
+      tags:
+        - customers
+      x-access: auth
+      description: Appends a dated record and publishes consent.changed. Records are never edited. Needs the CSRF header.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConsentInput"
+      responses:
+        "201":
+          description: The record that was written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Consent"
+        "400":
+          description: validation_error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: use_account_delete. The privacy consent cannot be withdrawn on its own; the customer deletes the account with DELETE /me.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /me/data-export:
+    post:
+      summary: Request my data (GDPR access)
+      operationId: postMeDataExport
+      tags:
+        - customers
+      x-access: auth
+      description: "Opens an access request that is due in 30 days, builds a zip with what every service keeps about the customer, and mails a link that works once during 7 days. Needs the CSRF header."
+      responses:
+        "202":
+          description: The request that was opened.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: request_open. An access request of this customer is still open.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /data-exports/{token}:
+    get:
+      summary: Download an export with the link from the mail
+      operationId: getDataExportsByToken
+      tags:
+        - customers
+      x-access: pub
+      description: "The zip comes once. The link expires after 7 days."
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        "200":
+          description: The zip file.
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: not_found. Unknown, used or expired link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /data-requests:
+    get:
+      summary: GDPR requests, newest first
+      operationId: getDataRequests
+      tags:
+        - customers
+      x-access: admin:customers.privacy
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/DataRequestStatus"
+      responses:
+        "200":
+          description: The requests of the venue. The customer is shown by name only.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataRequestList"
+        "400":
+          description: validation_error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /data-requests/{id}:
+    patch:
+      summary: Close a request as done or rejected
+      operationId: patchDataRequestsById
+      tags:
+        - customers
+      x-access: admin:customers.privacy
+      description: "An access request can be closed as done or rejected. An erasure request that is pending or waiting can only be rejected; it is closed as done when every service has answered. Every resolution is audited. Needs the CSRF header."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataRequestPatch"
+      responses:
+        "200":
+          description: The request after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataRequest"
+        "400":
+          description: validation_error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: invalid_state. The request is already closed, or an erasure cannot be closed by hand.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/erasure-requests:
+    post:
+      summary: Open the erasure of a customer account
+      operationId: postInternalErasureRequests
+      tags:
+        - customers
+      x-access: sys
+      description: "For a service token with the customers.erase scope only (identity). Opens the request, or answers the one that is already open. The request waits while the customer has an open order."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ErasureOpen"
+      responses:
+        "200":
+          description: The request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataRequest"
+        "400":
+          description: validation_error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid service token.
+        "403":
+          description: A staff cookie, or a token without customers.erase.
+components:
+  schemas:
+    Health:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable
+    CustomerKind:
+      type: string
+      enum:
+        - account
+        - guest
+    CustomerSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - kind
+        - phone_masked
+        - email_masked
+        - orders_count
+        - last_order_at
+      properties:
+        id:
+          type: string
+        name:
+          type:
+            - string
+            - "null"
+        kind:
+          $ref: "#/components/schemas/CustomerKind"
+        phone_masked:
+          type:
+            - string
+            - "null"
+          description: Only the last three digits, as "··· ··· 123".
+        email_masked:
+          type:
+            - string
+            - "null"
+          description: First letter and domain, as "a···@example.com".
+        orders_count:
+          type: integer
+          minimum: 0
+        last_order_at:
+          type: string
+          format: date-time
+    CustomerList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CustomerSummary"
+        next_cursor:
+          type:
+            - string
+            - "null"
+    UsualItem:
+      type: object
+      additionalProperties: false
+      required:
+        - variant_id
+        - name
+        - qty
+      properties:
+        variant_id:
+          type: string
+        name:
+          type: string
+        qty:
+          type: integer
+          minimum: 1
+          description: Units ordered in all the customer's orders.
+    CustomerDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - kind
+        - phone_masked
+        - email_masked
+        - orders_count
+        - first_order_at
+        - last_order_at
+        - usual_items
+      properties:
+        id:
+          type: string
+        name:
+          type:
+            - string
+            - "null"
+        kind:
+          $ref: "#/components/schemas/CustomerKind"
+        phone_masked:
+          type:
+            - string
+            - "null"
+        email_masked:
+          type:
+            - string
+            - "null"
+        orders_count:
+          type: integer
+          minimum: 0
+        first_order_at:
+          type: string
+          format: date-time
+        last_order_at:
+          type: string
+          format: date-time
+        usual_items:
+          type: array
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/UsualItem"
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              pattern: ^[a-z][a-z0-9_]*$
+              description: Lowercase snake_case error code.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+    ConsentKind:
+      type: string
+      enum:
+        - privacy
+        - marketing
+        - push
+    AllergenCode:
+      type: string
+      enum:
+        - gluten
+        - crustaceans
+        - eggs
+        - fish
+        - peanuts
+        - soy
+        - milk
+        - nuts
+        - celery
+        - mustard
+        - sesame
+        - sulphites
+        - lupin
+        - molluscs
+    Preferences:
+      type: object
+      additionalProperties: false
+      required:
+        - notify_ready
+        - preferred_payment
+        - language
+        - allergen_filter
+      properties:
+        notify_ready:
+          type: boolean
+        preferred_payment:
+          type: string
+          enum:
+            - at_pickup
+            - card
+        language:
+          type: string
+          enum:
+            - es
+            - gl
+        allergen_filter:
+          type: array
+          maxItems: 14
+          items:
+            $ref: "#/components/schemas/AllergenCode"
+    PreferencesInput:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        notify_ready:
+          type: boolean
+        preferred_payment:
+          type: string
+          enum:
+            - at_pickup
+            - card
+        language:
+          type: string
+          enum:
+            - es
+            - gl
+        allergen_filter:
+          type: array
+          maxItems: 14
+          items:
+            $ref: "#/components/schemas/AllergenCode"
+    ConsentInput:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - granted
+        - policy_version
+        - source
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConsentKind"
+        granted:
+          type: boolean
+        policy_version:
+          type: string
+          minLength: 1
+          maxLength: 20
+        source:
+          type: string
+          enum:
+            - web
+            - pwa
+            - account
+    Consent:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - granted
+        - policy_version
+        - source
+        - created_at
+      properties:
+        kind:
+          $ref: "#/components/schemas/ConsentKind"
+        granted:
+          type: boolean
+        policy_version:
+          type: string
+        source:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    ConsentList:
+      type: object
+      additionalProperties: false
+      required:
+        - consents
+      properties:
+        consents:
+          type: array
+          items:
+            $ref: "#/components/schemas/Consent"
+    DataRequestKind:
+      type: string
+      enum:
+        - access
+        - erasure
+    DataRequestStatus:
+      type: string
+      enum:
+        - pending
+        - waiting
+        - processing
+        - done
+        - rejected
+    DataRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - status
+        - customer_name
+        - requested_at
+        - due_at
+        - resolved_at
+        - note
+      properties:
+        id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/DataRequestKind"
+        status:
+          $ref: "#/components/schemas/DataRequestStatus"
+        customer_name:
+          type:
+            - string
+            - "null"
+        requested_at:
+          type: string
+          format: date-time
+        due_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        note:
+          type:
+            - string
+            - "null"
+    DataRequestList:
+      type: object
+      additionalProperties: false
+      required:
+        - requests
+      properties:
+        requests:
+          type: array
+          items:
+            $ref: "#/components/schemas/DataRequest"
+    DataRequestPatch:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - done
+            - rejected
+        note:
+          type: string
+          maxLength: 300
+    ErasureOpen:
+      type: object
+      additionalProperties: false
+      required:
+        - user_id
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          maxLength: 36
+    Money:
+      type: integer
+      minimum: 0
+      description: Amount in euro cents (integer, never decimals).
+    CursorPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items: {}
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replays the stored response for 24 h. Same key with another body answers 422 idempotency_key_reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+  responses:
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Signed in but not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+openapi: 3.1.0
+info:
+  title: Bar Praza Customers API
+  version: 2.1.0
+  description: "HTTP contract of the customers service. Errors use { error: { code, message } } with lowercase codes. Money is integer euro cents. x-access is one of pub, auth, admin:<permission>, hook, sys."
+servers:
+  - url: /api/v1
+tags:
+  - name: customers

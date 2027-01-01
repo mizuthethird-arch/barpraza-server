@@ -1,0 +1,2249 @@
+openapi: 3.1.0
+info:
+  title: Bar Praza Ordering API
+  version: 0.17.0
+  description: "HTTP contract of the ordering service. Errors use { error: { code, message } } with lowercase codes. Money is integer euro cents. x-access is one of pub, auth, admin:<permission>, hook, sys."
+servers:
+  - url: /api/v1
+paths:
+  /orders:
+    get:
+      summary: Search the orders of the venue
+      description: |
+        Newest first. Requires orders.view. The period is a business-date range: today
+        (default), yesterday, or last_7_days (the last seven business days, today included).
+        q matches the order number or the customer name, case-insensitively; % and _ are
+        matched literally. A business day ends at 02:00 Europe/Madrid.
+      operationId: ordersList
+      tags:
+        - orders
+      security:
+        - staffAccessCookie: []
+      parameters:
+        - name: period
+          in: query
+          schema:
+            type: string
+            enum:
+              - today
+              - yesterday
+              - last_7_days
+            default: today
+        - name: channel
+          in: query
+          schema:
+            type: string
+            enum:
+              - app
+              - bar
+              - table
+              - phone
+              - qr
+              - whatsapp
+              - aggregator
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - new
+              - preparing
+              - ready
+              - collected
+              - open
+              - paid
+              - cancelled
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 60
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          description: next_cursor of the previous page.
+          schema:
+            type: string
+            maxLength: 200
+      responses:
+        "200":
+          description: The matching orders.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderList"
+        "400":
+          description: An unknown period, channel or status, a limit out of range, a search over 60 characters, or an unknown cursor.
+        "401":
+          description: No valid staff session.
+        "403":
+          description: No orders.view.
+      x-access: admin:orders.view
+    post:
+      summary: Place a pickup order (guest) and get its number and tracking token
+      description: |
+        Public. Prices come from ordering's copy of the catalog, never from the client. The pickup
+        slot is reserved in the same transaction, so two orders for the last place get one 201 and
+        one 409 slot_full. The same Idempotency-Key and body answer the first order again.
+        The tracking token is shown once; ordering keeps only its SHA-256.
+      operationId: postOrders
+      tags:
+        - ordering
+      x-access: pub
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaceOrder"
+      responses:
+        "201":
+          description: The order was placed.
+          headers:
+            Set-Cookie:
+              description: |
+                bp_track holds the tracking token for GET /orders/{id}/events. HttpOnly, Secure,
+                SameSite=Strict, Path=/api/v1/orders/{id}, Max-Age=86400.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacedOrder"
+        "400":
+          description: A body that does not match PlaceOrder, or no Idempotency-Key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "product_unavailable, not_accepting_orders or slot_full. modifier_unavailable, modifier_choices or bundle_not_served: a chosen modifier is not offered, a group has too few or too many choices, or the combo is not served at that time."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "idempotency_key_reused: the key was used with another body."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Too many orders from this address.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /pickup-slots:
+    get:
+      summary: Free pickup times for a date (respects capacity, hours, pauses)
+      description: |
+        Public. date is a business date, today by default; a night past midnight belongs to the day it
+        started. Past dates, closed days and paused ordering answer an empty list. asap is the first
+        free slot of today.
+      operationId: getPickupSlots
+      tags:
+        - ordering
+      x-access: pub
+      parameters:
+        - name: date
+          in: query
+          description: YYYY-MM-DD, at most 30 days after today.
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: The free slots, earliest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PickupSlots"
+        "400":
+          description: A date that is not YYYY-MM-DD or is more than 30 days ahead.
+  /orders/quote:
+    post:
+      summary: "Validate cart: prices, availability, slot"
+      description: |
+        Public. Re-prices the cart from ordering's copy of the catalog and checks the venue accepts
+        orders and the pickup time is a free slot. pickup is "asap", one starts_at of GET /pickup-slots, or
+        "table" to price a cart ordered from a table QR, which needs no slot.
+      operationId: postOrdersQuote
+      tags:
+        - ordering
+      x-access: pub
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuoteRequest"
+      responses:
+        "200":
+          description: The priced cart and the pickup time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderQuote"
+        "400":
+          description: A body that does not match QuoteRequest.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "product_unavailable (unknown or sold-out variant), not_accepting_orders (paused or closed), slot_full, or a refused promo code (promo_invalid, promo_expired, promo_used_up, promo_min_basket). modifier_unavailable, modifier_choices or bundle_not_served: a chosen modifier is not offered, a group has too few or too many choices, or the combo is not served at that time."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}:
+    get:
+      summary: Order status and lines (confirmation tracker)
+      description: |
+        The guest sends the tracking token in X-Tracking-Token. Without it the caller needs a staff
+        session with orders.view. A wrong token or an unknown id answers 404, never 403.
+      operationId: getOrdersById
+      tags:
+        - ordering
+      x-access: pub
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Tracking-Token
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown order or wrong tracking token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/events:
+    get:
+      summary: SSE stream of status changes
+      description: |
+        Authenticated by the bp_track cookie set by POST /orders, never a token in the URL. Without
+        that cookie, the customer session of the customer who placed the order is accepted.
+        The first message is the current status, then one message per change. Each message is
+        "event: status", "id: <event id>" and data as StatusMessage. A comment line ": ping" is
+        sent every 25 s. With Last-Event-ID only the changes after that id are sent. The stream
+        ends after collected, paid or cancelled. A missing or wrong cookie, or another customer's
+        session, answers 404.
+      operationId: getOrdersByIdEvents
+      tags:
+        - ordering
+      x-access: pub
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 20
+      responses:
+        "200":
+          description: The event stream.
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/StatusMessage"
+        "404":
+          description: Unknown order or missing or wrong tracking cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Too many open streams from this address.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /me/orders:
+    get:
+      summary: My recent orders
+      description: The last 20 orders of the signed-in customer, newest first.
+      operationId: getMeOrders
+      tags:
+        - ordering
+      x-access: auth
+      responses:
+        "200":
+          description: The orders.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MyOrders"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /me/orders/{id}:
+    get:
+      summary: One of my orders (tracking page)
+      description: The order with its lines for the customer who placed it. Another customer's order or a guest order answers 404.
+      operationId: getMeOrder
+      tags:
+        - ordering
+      x-access: auth
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Unknown order or not yours.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /me/orders/{id}/repeat:
+    post:
+      summary: Rebuild cart from a past order
+      description: |
+        A cart at current prices. Lines whose dish was archived or is sold out are left out
+        and listed in dropped with the reason. Another customer's order answers 404.
+      operationId: postMeOrdersByIdRepeat
+      tags:
+        - ordering
+      x-access: auth
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The rebuilt cart.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepeatCart"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Unknown order or not yours.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /console/orders:
+    get:
+      summary: "Live board: new, in progress, ready (late flags)"
+      operationId: getConsoleOrders
+      tags:
+        - ordering
+      description: Pickup orders of today's business date by column, oldest first. Send the last ETag as If-None-Match to get 304 when nothing changed.
+      x-access: admin:orders.view
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The board.
+          headers:
+            ETag:
+              description: Changes whenever the board body changes.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleBoard"
+        "304":
+          description: The board is the one of the If-None-Match ETag.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /orders/{id}/status:
+    post:
+      summary: Empezar a preparar · Marcar listo · Entregado
+      description: new → preparing → ready → collected for pickup orders, open → paid for tickets. See docs/order-states.md in bp-ordering.
+      operationId: postOrdersByIdStatus
+      tags:
+        - ordering
+      x-access: admin:console.status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StatusMove"
+      responses:
+        "200":
+          description: The order after the move.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetail"
+        "400":
+          description: A body that does not match.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "invalid_transition: the move is not allowed from the current status. lines_pending: a ticket with sent lines neither served nor voided cannot be paid."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/cancel:
+    post:
+      summary: Cancel with reason (releases the pickup slot)
+      description: Allowed from new, preparing or ready. Releases the reserved pickup slot.
+      operationId: postOrdersByIdCancel
+      tags:
+        - ordering
+      x-access: admin:orders.cancel
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelOrder"
+      responses:
+        "200":
+          description: The order after the move.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderDetail"
+        "400":
+          description: A body that does not match.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "invalid_transition: the move is not allowed from the current status."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /staff/orders:
+    get:
+      summary: Open tickets of the business date
+      description: Newest first. Every ticket that is still open today, with its lines, so the phone screen can add to a tab, send it to the kitchen and mark lines served.
+      operationId: getStaffOrders
+      tags:
+        - ordering
+      x-access: admin:orders.take
+      responses:
+        "200":
+          description: The open tickets.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Open bar / table / phone ticket
+      description: Opens an empty ticket with status open and the next order number of the business date. The same Idempotency-Key and body answer the first ticket again.
+      operationId: postStaffOrders
+      tags:
+        - ordering
+      x-access: admin:orders.take
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenTicket"
+      responses:
+        "201":
+          description: The new ticket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          description: A body that does not match OpenTicket, or no Idempotency-Key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /orders/{id}/items:
+    post:
+      summary: Add lines to an open ticket
+      description: Prices each line from ordering's copy of the catalog. The same Idempotency-Key and body answer the first result again.
+      operationId: postOrdersByIdItems
+      tags:
+        - ordering
+      x-access: admin:orders.take
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddTicketLines"
+      responses:
+        "201":
+          description: The ticket with the new lines.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          description: A body that does not match AddTicketLines, or no Idempotency-Key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown ticket or another venue's ticket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "ticket_closed: the ticket is not open. product_unavailable: a variant is unknown or sold out. modifier_unavailable, modifier_choices or bundle_not_served: a chosen modifier is not offered, a group has too few or too many choices, or the combo is not served at that time."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/items/{itemId}:
+    patch:
+      summary: Change qty or note (unsent lines)
+      operationId: patchOrdersByIdItemsByItemId
+      tags:
+        - ordering
+      x-access: admin:orders.take
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EditTicketLine"
+      responses:
+        "200":
+          description: The ticket after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          description: A body that does not match EditTicketLine.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown ticket or line, or a voided line.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "ticket_closed: the ticket is not open. line_sent: the line is already in the kitchen. stale_version: someone changed the line first."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      summary: Void a line (sent lines need orders.cancel)
+      description: An unsent line is removed. A sent line is kept with voided_at and needs orders.cancel and a reason.
+      operationId: deleteOrdersByIdItemsByItemId
+      tags:
+        - ordering
+      x-access: admin:orders.take
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VoidTicketLine"
+      responses:
+        "200":
+          description: The ticket after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          description: A body that does not match VoidTicketLine.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown ticket or line, or a voided line.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "ticket_closed: the ticket is not open. stale_version: someone changed the line first."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "reason_required: a sent line needs a reason."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/send-to-kitchen:
+    post:
+      summary: Send new lines to kitchen
+      description: Stamps sent_at on every unsent line and publishes one order.items_sent with station kitchen.
+      operationId: postOrdersByIdSendToKitchen
+      tags:
+        - ordering
+      x-access: admin:orders.take
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The ticket after sending.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown ticket or another venue's ticket.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "ticket_closed: the ticket is not open. nothing_to_send: no unsent line."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/items/{itemId}/served:
+    post:
+      summary: Mark line served
+      operationId: postOrdersByIdItemsByItemIdServed
+      tags:
+        - ordering
+      x-access: admin:console.status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The ticket after the change. A line already served stays as it is.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown ticket or line, or a voided line.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "line_not_sent: the line has not gone to the kitchen."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/timeline:
+    get:
+      summary: Status history with person and device
+      description: Oldest first. Names are snapshots taken when the change happened.
+      operationId: getOrdersByIdTimeline
+      tags:
+        - ordering
+      x-access: admin:orders.view
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The timeline.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderTimeline"
+        "404":
+          description: Unknown order or another venue's order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /display/ready:
+    get:
+      summary: Ready-for-pickup numbers for the TV board
+      description: |
+        The order numbers of today, never a name. preparing is oldest first and ready is latest first.
+        Requires display.view, which only a paired TV holds. The venue comes from its token.
+      operationId: getDisplayReady
+      tags:
+        - ordering
+      security:
+        - staffAccessCookie: []
+      x-access: auth
+      responses:
+        "200":
+          description: The numbers on the board.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DisplayReady"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /qr/{token}/orders:
+    post:
+      summary: Order from a table QR
+      description: |
+        Public. The table comes from the QR, never from the body. It is prepared as soon as possible and takes no
+        pickup slot. Limited per QR and per client address. The same Idempotency-Key and body answer the first
+        order of that QR again.
+      operationId: postQrByTokenOrders
+      tags:
+        - ordering
+      x-access: pub
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QrOrder"
+      responses:
+        "201":
+          description: "The order was placed, with channel table."
+          headers:
+            Set-Cookie:
+              description: bp_track, as in POST /orders.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacedOrder"
+        "400":
+          description: "A body that does not match QrOrder, or no Idempotency-Key."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "not_found: no table has this QR."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "product_unavailable, not_accepting_orders (paused or closed) or a refused promo code. modifier_unavailable, modifier_choices or bundle_not_served: a chosen modifier is not offered, a group has too few or too many choices, or the combo is not served at that time."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: "qr_rotated: the QR was replaced by a new one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "idempotency_key_reused: the key was used with another body."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: "Too many orders from this QR or this address."
+          headers:
+            Retry-After:
+              description: Seconds to wait before trying again.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "booking_unavailable: the QR cannot be checked now."
+          headers:
+            Retry-After:
+              description: Seconds to wait before trying again.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /qr/{token}/bill:
+    get:
+      summary: What the table of a QR has ordered today and has not paid yet
+      description: Public, without personal data. Limited per QR and per client address.
+      operationId: getQrByTokenBill
+      tags:
+        - ordering
+      x-access: pub
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The open bill of the table. It has no lines when nothing is open.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableBill"
+        "404":
+          description: "not_found: no table has this QR."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: "qr_rotated: the QR was replaced by a new one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: "Too many requests from this QR or this address."
+          headers:
+            Retry-After:
+              description: Seconds to wait before trying again.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "booking_unavailable: the QR cannot be checked now."
+          headers:
+            Retry-After:
+              description: Seconds to wait before trying again.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /qr/{token}/calls:
+    post:
+      summary: Call the waiter or ask for the bill from a table QR
+      description: Public. The consoles of the bar show it through table.called. Limited per QR and per client address.
+      operationId: postQrByTokenCalls
+      tags:
+        - ordering
+      x-access: pub
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TableCall"
+      responses:
+        "204":
+          description: The bar was told.
+        "400":
+          description: A body that does not match TableCall.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "not_found: no table has this QR."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: "qr_rotated: the QR was replaced by a new one."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: "Too many requests from this QR or this address."
+          headers:
+            Retry-After:
+              description: Seconds to wait before trying again.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "booking_unavailable: the QR cannot be checked now."
+          headers:
+            Retry-After:
+              description: Seconds to wait before trying again.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/orders:
+    get:
+      summary: The orders of the venue, newest first, without personal data
+      description: For a service token with the orders.read scope only. Demo orders are left out.
+      operationId: getInternalOrders
+      tags:
+        - ordering
+      x-access: sys
+      parameters:
+        - { name: cursor, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200":
+          description: One page of orders.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalOrderPage"
+        "400":
+          description: "validation_error, an unknown cursor or a limit out of range."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid service token.
+        "403":
+          description: A staff cookie, or a token without orders.read.
+  /internal/channel-orders:
+    post:
+      summary: Place an order that a delivery channel already charged
+      description: "For a service token with the orders.create scope only. The order takes no pickup slot, keeps the prices of the channel and is already paid. The same Idempotency-Key answers the same order."
+      operationId: postInternalChannelOrders
+      tags:
+        - ordering
+      x-access: sys
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChannelOrder"
+      responses:
+        "201":
+          description: The order placed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChannelOrderPlaced"
+        "400":
+          description: "validation_error."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid service token.
+        "403":
+          description: A staff cookie, or a token without orders.create.
+        "409":
+          description: "product_unavailable, modifiers_required or not_accepting_orders."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/orders/history:
+    get:
+      summary: Every order with its lines, for the reports rebuild
+      description: |
+        For a service token with the orders.history scope only; a staff cookie gets 403. Pages through
+        every order that is not a demo order, ordered by id. Pass next_cursor as after for the next page;
+        it is null on the last page. Voided lines are left out.
+      operationId: getInternalOrdersHistory
+      tags:
+        - ordering
+      x-access: sys
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 500
+      responses:
+        "200":
+          description: One page of orders.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderHistoryPage"
+        "401":
+          description: No valid service token.
+        "403":
+          description: A staff cookie, or a token without orders.history.
+  /internal/customers/{id}/orders:
+    get:
+      summary: Every order of one customer account, for the data export
+      description: "For a service token with the customers.orders scope only. The id is the identity user id. Newest first. Voided lines are left out."
+      operationId: getInternalCustomersByIdOrders
+      tags:
+        - ordering
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+      responses:
+        "200":
+          description: The orders of the customer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerOrders"
+        "401":
+          description: No valid service token.
+        "403":
+          description: A staff cookie, or a token without customers.orders.
+  /internal/orders/{id}/total:
+    get:
+      summary: Venue and total of one order, for the payments overpay check
+      description: |
+        For a service token with the orders.total scope only; a staff cookie gets 403. Demo orders count
+        as found. An id that is not a UUID gives 404 like an unknown order. Never cached.
+      operationId: getInternalOrdersByIdTotal
+      tags:
+        - ordering
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The order total.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderTotal"
+        "401":
+          description: No valid service token.
+        "403":
+          description: A staff cookie, or a token without orders.total.
+        "404":
+          description: not_found (unknown order or id that is not a UUID).
+  /internal/orders/{id}/cancel:
+    post:
+      summary: Cancel an order after an approval
+      description: For a service token with the orders.cancel scope only. staff_id is the person who approved.
+      operationId: postInternalOrdersByIdCancel
+      tags:
+        - ordering
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 60
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - venue_id
+                - staff_id
+                - staff_name
+                - reason
+              properties:
+                venue_id:
+                  type: string
+                  format: uuid
+                staff_id:
+                  type: string
+                  maxLength: 36
+                staff_name:
+                  type: string
+                  maxLength: 120
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+      responses:
+        "204":
+          description: Cancelled. Repeating it changes nothing.
+        "400":
+          description: validation_error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid service token.
+        "403":
+          description: A token without the scope.
+        "404":
+          description: not_found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: invalid_transition.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/orders/{id}/status:
+    post:
+      summary: "Move an order for a console that was offline"
+      description: "For a service token with the orders.status scope only. staff_id is the person who tapped. Moving an order to the status it already has changes nothing."
+      operationId: postInternalOrdersByIdStatus
+      tags:
+        - ordering
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, maxLength: 60 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OfflineMove"
+      responses:
+        "200":
+          description: "The status after the move."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfflineMoveResult"
+        "401":
+          description: "No valid service token."
+        "403":
+          description: "A staff cookie, or a token without the scope."
+        "404":
+          description: "not_found."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "invalid_transition: details.status is the status the order keeps. lines_pending."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    TableBill:
+      type: object
+      additionalProperties: false
+      required: [table_label, lines, total_cents, paid_cents]
+      properties:
+        table_label: { type: string }
+        lines:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, qty, total_cents]
+            properties:
+              name: { type: string }
+              qty: { type: integer, minimum: 1 }
+              total_cents: { type: integer, minimum: 0 }
+        total_cents: { type: integer, minimum: 0, description: The open orders with their discounts. }
+        paid_cents: { type: integer, minimum: 0, description: The part of the total already paid or invited. }
+    TableCall:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [waiter, bill] }
+    OfflineMove:
+      type: object
+      additionalProperties: false
+      required: [venue_id, staff_id, staff_name, to]
+      properties:
+        venue_id: { type: string, format: uuid }
+        staff_id: { type: string, minLength: 1, maxLength: 36 }
+        staff_name: { type: string, minLength: 1, maxLength: 120 }
+        to: { type: string, enum: [preparing, ready, collected] }
+    OfflineMoveResult:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string }
+    InternalOrderPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, number, channel, status, total_cents, placed_at, pickup_at, items]
+            properties:
+              id: { type: string, format: uuid }
+              number: { type: string }
+              channel: { type: string }
+              status: { type: string }
+              total_cents: { type: integer, minimum: 0 }
+              placed_at: { type: string, format: date-time }
+              pickup_at: { type: [string, "null"], format: date-time }
+              items:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [name, qty, unit_price_cents]
+                  properties:
+                    name: { type: string }
+                    qty: { type: integer, minimum: 1 }
+                    unit_price_cents: { type: integer, minimum: 0 }
+        next_cursor: { type: [string, "null"] }
+    ChannelOrder:
+      type: object
+      additionalProperties: false
+      required: [channel, customer_name, items]
+      properties:
+        channel: { type: string, enum: [glovo, uber_eats, just_eat] }
+        customer_name: { type: string, minLength: 1, maxLength: 80 }
+        notes: { type: string, minLength: 1, maxLength: 280 }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [variant_id, qty, unit_price_cents]
+            properties:
+              variant_id: { type: string, minLength: 1, maxLength: 36 }
+              qty: { type: integer, minimum: 1, maximum: 50 }
+              unit_price_cents: { type: integer, minimum: 0, maximum: 100000 }
+              note: { type: string, minLength: 1, maxLength: 140 }
+    ChannelOrderPlaced:
+      type: object
+      additionalProperties: false
+      required: [id, number]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string }
+    DisplayReady:
+      type: object
+      additionalProperties: false
+      required:
+        - preparing
+        - ready
+      properties:
+        preparing:
+          type: array
+          items:
+            type: string
+        ready:
+          type: array
+          items:
+            type: string
+    OrderTotal:
+      type: object
+      additionalProperties: false
+      required:
+        - order_id
+        - venue_id
+        - total_cents
+        - items
+        - number
+        - status
+      properties:
+        number:
+          type: string
+        status:
+          type: string
+        order_id:
+          type: string
+          format: uuid
+        venue_id:
+          type: string
+          format: uuid
+        total_cents:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          description: The lines of the order that were not voided. Payments splits and comps by these lines.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - name
+              - qty
+              - price_cents
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              qty:
+                type: integer
+                minimum: 1
+              price_cents:
+                type: integer
+                minimum: 0
+    CustomerOrders:
+      type: object
+      additionalProperties: false
+      required:
+        - orders
+      properties:
+        orders:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - id
+              - number
+              - status
+              - channel
+              - customer_name
+              - total_cents
+              - placed_at
+              - pickup_at
+              - items
+            properties:
+              id:
+                type: string
+              number:
+                type: string
+              status:
+                type: string
+              channel:
+                type: string
+              customer_name:
+                type:
+                  - string
+                  - "null"
+              total_cents:
+                type: integer
+              placed_at:
+                type: string
+                format: date-time
+              pickup_at:
+                type:
+                  - string
+                  - "null"
+                format: date-time
+              items:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required:
+                    - name
+                    - qty
+                    - price_cents
+                  properties:
+                    name:
+                      type: string
+                    qty:
+                      type: integer
+                    price_cents:
+                      type: integer
+    OrderHistoryPage:
+      type: object
+      additionalProperties: false
+      required:
+        - orders
+        - next_cursor
+      properties:
+        orders:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderHistoryEntry"
+        next_cursor:
+          type:
+            - string
+            - "null"
+    OrderHistoryEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - order_id
+        - venue_id
+        - number
+        - business_date
+        - channel
+        - status
+        - total_cents
+        - placed_at
+        - pickup_at
+        - ready_at
+        - items
+      properties:
+        order_id:
+          type: string
+        venue_id:
+          type: string
+        number:
+          type: string
+        business_date:
+          type: string
+          format: date
+        channel:
+          type: string
+        status:
+          type: string
+        total_cents:
+          type: integer
+        placed_at:
+          type: string
+          format: date-time
+        pickup_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        ready_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - variant_id
+              - name
+              - qty
+            properties:
+              variant_id:
+                type: string
+              name:
+                type: string
+              qty:
+                type: integer
+                minimum: 1
+    CartLine:
+      type: object
+      additionalProperties: false
+      required: [variant_id, qty]
+      properties:
+        variant_id:
+          type: string
+          maxLength: 36
+        qty:
+          type: integer
+          minimum: 1
+          maximum: 20
+        note:
+          type: string
+          maxLength: 140
+        modifiers:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          description: Ids of the chosen modifiers. For a combo variant_id is the bundle id and this names one option of each course.
+          items: { type: string, minLength: 1, maxLength: 36 }
+    QuoteRequest:
+      type: object
+      additionalProperties: false
+      required: [items, pickup]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 30
+          items:
+            $ref: "#/components/schemas/CartLine"
+        pickup:
+          type: string
+          description: '"asap" or a starts_at from GET /pickup-slots. POST /orders/quote also takes "table".'
+        promo_code:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: A promo code of growth. It lowers the total; a refused code answers 409, and while growth is down the code is ignored with the warning PROMO_UNAVAILABLE.
+    QrOrder:
+      type: object
+      additionalProperties: false
+      required: [items, customer_name]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 30
+          items:
+            $ref: "#/components/schemas/CartLine"
+        promo_code: { type: string, minLength: 1, maxLength: 40 }
+        customer_name: { type: string, minLength: 1, maxLength: 80 }
+        customer_email: { type: string, format: email, maxLength: 254 }
+        customer_phone: { type: string, pattern: "^\\+?[0-9 ]{9,20}$" }
+        notes: { type: string, minLength: 1, maxLength: 280 }
+        locale: { type: string, enum: [es, gl] }
+    PlaceOrder:
+      allOf:
+        - $ref: "#/components/schemas/QuoteRequest"
+        - type: object
+          required: [customer_name]
+          properties:
+            customer_name:
+              type: string
+              minLength: 1
+              maxLength: 80
+            customer_email:
+              type: string
+              format: email
+              maxLength: 254
+            customer_phone:
+              type: string
+              pattern: '^\+?[0-9 ]{9,20}$'
+              description: Optional phone, used only to recognise the customer again.
+            notes:
+              type: string
+              maxLength: 280
+            locale:
+              type: string
+              enum: [es, gl]
+            payment_mode:
+              type: string
+              enum: [at_pickup, online]
+              default: at_pickup
+              description: at_pickup pays at the counter. online waits for the payment on the provider page (POST /orders/{id}/payment-intent of payments) and cancels the order with payment_failed or payment_timeout when it does not arrive.
+    LineModifier:
+      type: object
+      additionalProperties: false
+      description: A modifier as it was chosen. In an order it is a snapshot, so later changes of the menu do not touch it.
+      required: [id, group_name, name, price_delta_cents]
+      properties:
+        id: { type: string }
+        group_name: { type: string }
+        name: { type: string }
+        price_delta_cents: { type: integer }
+    QuoteLine:
+      type: object
+      additionalProperties: false
+      required: [variant_id, name, qty, unit_price_cents, line_cents, note, modifiers]
+      properties:
+        variant_id: { type: string }
+        name: { type: string, examples: ["Pulpo á feira · Ración"] }
+        qty: { type: integer }
+        unit_price_cents: { type: integer }
+        line_cents: { type: integer }
+        note: { type: [string, "null"] }
+        modifiers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LineModifier"
+    OpenTicket:
+      type: object
+      additionalProperties: false
+      required: [channel]
+      properties:
+        channel: { type: string, enum: [bar, table, phone] }
+        table_id: { type: string, maxLength: 36, description: Needed when channel is table. }
+        customer_name: { type: string, minLength: 1, maxLength: 80 }
+    TicketLineInput:
+      type: object
+      additionalProperties: false
+      required: [variant_id, qty]
+      properties:
+        variant_id: { type: string, maxLength: 36 }
+        qty: { type: integer, minimum: 1, maximum: 20 }
+        note: { type: string, minLength: 1, maxLength: 140 }
+        modifiers:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          description: Ids of the chosen modifiers. For a combo variant_id is the bundle id and this names one option of each course.
+          items: { type: string, minLength: 1, maxLength: 36 }
+    AddTicketLines:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 30
+          items:
+            $ref: "#/components/schemas/TicketLineInput"
+    EditTicketLine:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 1 }
+        qty: { type: integer, minimum: 1, maximum: 20 }
+        note: { type: [string, "null"], maxLength: 140 }
+    VoidTicketLine:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 1 }
+        reason: { type: string, minLength: 1, maxLength: 200 }
+    TicketLine:
+      type: object
+      additionalProperties: false
+      required: [id, variant_id, name, qty, unit_price_cents, line_cents, note, station, version, sent_at, served_at, voided_at, modifiers]
+      properties:
+        id: { type: string }
+        variant_id: { type: string }
+        name: { type: string, examples: ["Pulpo á feira · Ración"] }
+        qty: { type: integer }
+        unit_price_cents: { type: integer }
+        line_cents: { type: integer }
+        note: { type: [string, "null"] }
+        station: { type: [string, "null"] }
+        version: { type: integer }
+        sent_at: { type: [string, "null"], format: date-time }
+        served_at: { type: [string, "null"], format: date-time }
+        voided_at: { type: [string, "null"], format: date-time }
+        modifiers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LineModifier"
+    ConsoleBoard:
+      type: object
+      additionalProperties: false
+      required: [business_date, new, preparing, ready]
+      properties:
+        business_date: { type: string, format: date }
+        new:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleCard"
+        preparing:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleCard"
+        ready:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleCard"
+    ConsoleCard:
+      type: object
+      additionalProperties: false
+      required: [id, number, channel, status, customer_name, is_asap, pickup_at, placed_at, total_cents, minutes_waiting, late, lines, table_label]
+      properties:
+        id: { type: string }
+        number: { type: string }
+        channel: { type: string }
+        status: { type: string, enum: [new, preparing, ready] }
+        table_label: { type: [string, "null"], description: The table of an order from a table QR. }
+        customer_name: { type: [string, "null"] }
+        is_asap: { type: boolean }
+        pickup_at: { type: [string, "null"], format: date-time }
+        placed_at: { type: string, format: date-time }
+        total_cents: { type: integer }
+        minutes_waiting: { type: integer, description: Whole minutes since the order was placed. }
+        late: { type: boolean, description: "Past its pickup time, or waiting 15 minutes or more when it has none." }
+        lines:
+          type: array
+          description: The lines that are not voided, oldest first.
+          items:
+            $ref: "#/components/schemas/ConsoleLine"
+    ConsoleLine:
+      type: object
+      additionalProperties: false
+      required: [name, qty, note, modifiers]
+      properties:
+        name: { type: string }
+        qty: { type: integer }
+        note: { type: [string, "null"] }
+        modifiers:
+          type: array
+          items:
+            $ref: "#/components/schemas/LineModifier"
+    Ticket:
+      type: object
+      additionalProperties: false
+      required: [id, number, status, channel, table_id, customer_name, placed_at, total_cents, lines]
+      properties:
+        id: { type: string }
+        number: { type: string }
+        status:
+          type: string
+          enum: [open, paid, cancelled]
+        channel: { type: string, enum: [bar, table, phone] }
+        table_id: { type: [string, "null"] }
+        customer_name: { type: [string, "null"] }
+        placed_at: { type: string, format: date-time }
+        total_cents: { type: integer, description: Sum of the lines that are not voided. }
+        lines:
+          type: array
+          description: Every line, voided ones included, oldest first.
+          items:
+            $ref: "#/components/schemas/TicketLine"
+    TicketList:
+      type: object
+      additionalProperties: false
+      required: [tickets]
+      properties:
+        tickets:
+          type: array
+          items:
+            $ref: "#/components/schemas/Ticket"
+    OrderQuote:
+      type: object
+      additionalProperties: false
+      required: [items, subtotal_cents, discount_cents, total_cents, pickup_at, warnings]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuoteLine"
+        subtotal_cents: { type: integer }
+        discount_cents: { type: integer, minimum: 0, description: Taken off by the promo code; 0 without one. }
+        total_cents: { type: integer, description: subtotal_cents minus discount_cents. }
+        pickup_at: { type: string, format: date-time }
+        warnings:
+          type: array
+          items: { type: string, enum: [PROMO_UNAVAILABLE] }
+    OrderDetail:
+      type: object
+      additionalProperties: false
+      required: [id, number, status, channel, customer_name, pickup_at, placed_at, total_cents, items]
+      properties:
+        id: { type: string }
+        number: { type: string }
+        status:
+          type: string
+          enum: [new, preparing, ready, collected, open, paid, cancelled]
+        channel: { type: string }
+        customer_name: { type: [string, "null"] }
+        pickup_at: { type: [string, "null"], format: date-time }
+        placed_at: { type: string, format: date-time }
+        total_cents: { type: integer }
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuoteLine"
+    PlacedOrder:
+      type: object
+      additionalProperties: false
+      required: [id, number, status, channel, customer_name, pickup_at, placed_at, total_cents, items, tracking_token]
+      properties:
+        id: { type: string }
+        number: { type: string }
+        status:
+          type: string
+          enum: [new, preparing, ready, collected, open, paid, cancelled]
+        channel: { type: string }
+        customer_name: { type: [string, "null"] }
+        pickup_at: { type: [string, "null"], format: date-time }
+        placed_at: { type: string, format: date-time }
+        total_cents: { type: integer }
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuoteLine"
+        tracking_token:
+          type: string
+          description: 32 hex characters (128 bits), shown only here.
+    StatusMessage:
+      type: object
+      additionalProperties: false
+      required: [status, at]
+      properties:
+        status:
+          type: string
+          enum: [new, preparing, ready, collected, open, paid, cancelled]
+        at: { type: string, format: date-time }
+    TimelineEntry:
+      type: object
+      additionalProperties: false
+      required: [type, from_status, to_status, actor_kind, staff_name, device_name, at]
+      properties:
+        type: { type: string, examples: [created, status_changed] }
+        from_status: { type: [string, "null"] }
+        to_status: { type: [string, "null"] }
+        actor_kind: { type: string, enum: [customer, staff, system] }
+        staff_name: { type: [string, "null"] }
+        device_name: { type: [string, "null"] }
+        at: { type: string, format: date-time }
+    OrderTimeline:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimelineEntry"
+    MyOrder:
+      type: object
+      additionalProperties: false
+      required: [id, number, status, placed_at, total_cents, items_summary]
+      properties:
+        id: { type: string }
+        number: { type: string }
+        status:
+          type: string
+          enum: [new, preparing, ready, collected, open, paid, cancelled]
+        placed_at: { type: string, format: date-time }
+        total_cents: { type: integer }
+        items_summary: { type: string, examples: ["2× Pulpo á feira · Ración"] }
+    MyOrders:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/MyOrder"
+    DroppedLine:
+      type: object
+      additionalProperties: false
+      required: [variant_id, name, reason]
+      properties:
+        variant_id: { type: string }
+        name: { type: string }
+        reason: { type: string, enum: [archived, sold_out, modifiers_changed] }
+    RepeatCart:
+      type: object
+      additionalProperties: false
+      required: [items, dropped]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuoteLine"
+        dropped:
+          type: array
+          items:
+            $ref: "#/components/schemas/DroppedLine"
+    StatusMove:
+      type: object
+      additionalProperties: false
+      required: [to]
+      properties:
+        to:
+          type: string
+          enum: [preparing, ready, collected, paid]
+    CancelOrder:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    PickupSlot:
+      type: object
+      additionalProperties: false
+      required: [starts_at, remaining]
+      properties:
+        starts_at:
+          type: string
+          format: date-time
+        remaining:
+          type: integer
+          minimum: 1
+    PickupSlots:
+      type: object
+      additionalProperties: false
+      required: [date, asap, slots]
+      properties:
+        date:
+          type: string
+          format: date
+        asap:
+          oneOf:
+            - $ref: "#/components/schemas/PickupSlot"
+            - type: "null"
+        slots:
+          type: array
+          items:
+            $ref: "#/components/schemas/PickupSlot"
+    Health:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              pattern: ^[a-z][a-z0-9_]*$
+              description: Lowercase snake_case error code.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+    Money:
+      type: integer
+      minimum: 0
+      description: Amount in euro cents (integer, never decimals).
+    CursorPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items: {}
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+    OrderList:
+      type: object
+      required:
+        - data
+        - next_cursor
+      properties:
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderListItem"
+    OrderListItem:
+      type: object
+      required:
+        - id
+        - number
+        - business_date
+        - channel
+        - status
+        - customer_name
+        - total_cents
+        - payment_mode
+        - is_asap
+        - is_demo
+        - pickup_at
+        - placed_at
+        - cancelled_at
+        - items_count
+        - items_summary
+      properties:
+        items_count:
+          type: integer
+          description: Units on the order, voided lines left out.
+        items_summary:
+          type: string
+          examples:
+            - "2× Pulpo, 1× Tortilla"
+        id:
+          type: string
+          format: uuid
+        number:
+          type: string
+          examples:
+            - "#44"
+            - B-12
+        business_date:
+          type: string
+          format: date
+        channel:
+          type: string
+        status:
+          type: string
+        customer_name:
+          type:
+            - string
+            - "null"
+        total_cents:
+          type: integer
+        payment_mode:
+          type: string
+          examples:
+            - at_pickup
+            - online
+        is_asap:
+          type: boolean
+        is_demo:
+          type: boolean
+        pickup_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        placed_at:
+          type: string
+          format: date-time
+        cancelled_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    TodayReport:
+      type: object
+      required:
+        - business_date
+        - orders
+        - revenue_cents
+        - app_sales_cents
+        - average_ticket_cents
+      properties:
+        business_date:
+          type: string
+          format: date
+        orders:
+          type: object
+          required:
+            - total
+            - new
+            - in_progress
+            - ready
+            - collected
+            - cancelled
+          properties:
+            total:
+              type: integer
+            new:
+              type: integer
+            in_progress:
+              type: integer
+              description: Orders in status preparing.
+            ready:
+              type: integer
+            collected:
+              type: integer
+            cancelled:
+              type: integer
+        revenue_cents:
+          type: integer
+        app_sales_cents:
+          type: integer
+          description: Revenue from the app channel.
+        average_ticket_cents:
+          type:
+            - integer
+            - "null"
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replays the stored response for 24 h. Same key with another body answers 422 idempotency_key_reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+  responses:
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Signed in but not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+tags:
+  - name: ordering

@@ -1,0 +1,541 @@
+paths:
+  /ai/drafts:
+    get:
+      summary: The last 50 drafts, newest first
+      operationId: getAiDrafts
+      tags:
+        - intel
+      x-access: admin:catalog.manage
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiDraftList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Draft a description, a translation, a caption or a prep note. Nothing changes until it is accepted
+      operationId: postAiDrafts
+      tags:
+        - intel
+      x-access: admin:catalog.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiDraftRequest"
+      responses:
+        "201":
+          description: The draft.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiDraft"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, no such dish on the menu."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "feature_disabled, the feature flag is off."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error, or nothing_to_translate when the dish has no description."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: "ai_daily_limit, the token limit of the day is reached."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "ai_unavailable, the provider did not answer. Write the text by hand."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /ai/drafts/{id}/accept:
+    post:
+      summary: Accept a draft. A description or a translation is written to the menu
+      operationId: postAiDraftsByIdAccept
+      tags:
+        - intel
+      x-access: admin:catalog.manage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiDraftAccept"
+      responses:
+        "200":
+          description: The accepted draft.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiDraft"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "already_accepted, already_rejected, or feature_disabled when the flag is off."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: "catalog_unavailable, the menu was not changed and the draft can be accepted again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /ai/drafts/{id}/reject:
+    post:
+      summary: Reject a draft. The menu does not change
+      operationId: postAiDraftsByIdReject
+      tags:
+        - intel
+      x-access: admin:catalog.manage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AiDraftReject"
+      responses:
+        "200":
+          description: The rejected draft.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiDraft"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "already_accepted, already_rejected, or feature_disabled when the flag is off."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /forecast:
+    get:
+      summary: The forecast of the week and the prep list of tomorrow with the stock of now
+      operationId: getForecast
+      tags:
+        - intel
+      x-access: admin:reports.view
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DemandForecast"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /forecast/recalculate:
+    post:
+      summary: Read the weather again and make the forecast again
+      operationId: postForecastRecalculate
+      tags:
+        - intel
+      x-access: admin:reports.view
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DemandForecast"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "feature_disabled, the feature flag is off."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: "sales_unavailable, reports did not answer."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /fixture-feeds:
+    get:
+      summary: The followed teams
+      operationId: getFixtureFeeds
+      tags:
+        - intel
+      x-access: admin:content.manage
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FixtureFeeds"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      summary: Replace the followed teams. Their matches become draft events of the agenda
+      operationId: putFixtureFeeds
+      tags:
+        - intel
+      x-access: admin:content.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FixtureFeedsInput"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FixtureFeeds"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/jobs/weather-sync:
+    post:
+      summary: Pull the weather forecast of the venue
+      description: "Needs a service token with the jobs.run scope. Served at the root of the service and not routed by the gateway. When the provider fails the answer says unavailable and the stored weather stays."
+      operationId: postInternalJobsWeatherSync
+      tags:
+        - intel
+      x-access: sys
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WeatherSyncRun"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /internal/jobs/forecast:
+    post:
+      summary: Store the demand forecast of tomorrow and draft the matches of the followed teams
+      description: "Needs a service token with the jobs.run scope. Served at the root of the service and not routed by the gateway. Running it again replaces the forecast of the day."
+      operationId: postInternalJobsForecast
+      tags:
+        - intel
+      x-access: sys
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForecastRun"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "feature_disabled, the feature flag is off."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: "sales_unavailable, reports did not answer."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    AiDraftKind:
+      type: string
+      enum: [description, translation, caption, prep_note]
+    AiDraftRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, product_id]
+      properties:
+        kind: { $ref: "#/components/schemas/AiDraftKind" }
+        product_id: { type: string, minLength: 1, maxLength: 36 }
+        locale: { type: string, enum: [gl, en, pt], description: Required for a translation and refused for the other kinds. }
+        tone: { $ref: "#/components/schemas/AiDraftTone" }
+    AiDraftTone:
+      type: string
+      enum: [friendly, formal]
+      default: friendly
+    AiDraftReject:
+      type: object
+      additionalProperties: false
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 200 }
+    AiDraftList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AiDraft" } }
+    AiDraftAccept:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 500, description: The draft as it is or as the owner edited it. }
+    AiDraft:
+      type: object
+      additionalProperties: false
+      required: [id, kind, product_id, product_name, locale, tone, source_text, text, status, reject_reason, decided_by_name, decided_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/AiDraftKind" }
+        product_id: { type: string }
+        product_name: { type: string }
+        locale: { type: string, enum: [es, gl, en, pt] }
+        source_text: { type: [string, "null"] }
+        text: { type: string }
+        tone: { $ref: "#/components/schemas/AiDraftTone" }
+        status: { type: string, enum: [draft, accepted, rejected] }
+        reject_reason: { type: [string, "null"] }
+        decided_by_name: { type: [string, "null"], description: Who accepted or rejected it. }
+        decided_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    Competition:
+      type: [string, "null"]
+      enum: [LaLiga EA Sports, LaLiga Hypermotion, Primera Federación, null]
+      description: Null follows the teams in every competition.
+    FixtureFeedsInput:
+      type: object
+      additionalProperties: false
+      required: [teams]
+      properties:
+        teams:
+          type: array
+          maxItems: 20
+          items: { type: string, minLength: 2, maxLength: 60 }
+        competition: { $ref: "#/components/schemas/Competition" }
+        draft_events: { type: boolean, default: true }
+    DemandForecast:
+      type: object
+      additionalProperties: false
+      required: [generated_at, week, day, items]
+      properties:
+        generated_at: { type: [string, "null"], format: date-time, description: Null when no forecast was made for tomorrow. }
+        week: { type: array, maxItems: 7, description: "Monday to Sunday of the week of tomorrow. Empty without a forecast.", items: { $ref: "#/components/schemas/ForecastDay" } }
+        day: { type: string, format: date, description: Tomorrow in Madrid. }
+        items: { type: array, items: { $ref: "#/components/schemas/PrepItem" } }
+    ForecastDay:
+      type: object
+      additionalProperties: false
+      required: [day, qty, weather, matches]
+      properties:
+        day: { type: string, format: date }
+        qty: { type: integer, minimum: 0, description: Portions of every dish. }
+        weather:
+          type: [object, "null"]
+          additionalProperties: false
+          required: [rain_probability, temp_min_c, temp_max_c]
+          properties:
+            rain_probability: { type: integer }
+            temp_min_c: { type: integer }
+            temp_max_c: { type: integer }
+        matches: { type: array, items: { type: string } }
+    PrepItem:
+      type: object
+      additionalProperties: false
+      required: [variant_id, name, qty, high_qty, stock_qty, missing]
+      properties:
+        variant_id: { type: string }
+        name: { type: string }
+        qty: { type: integer, description: Expected portions. }
+        high_qty: { type: integer, description: Portions of a busy day (90th percentile). }
+        stock_qty: { type: [integer, "null"], description: "Portions the stock is enough for. Null without a recipe, or when the stock cannot be read." }
+        missing:
+          type: [object, "null"]
+          description: The ingredient that runs out first and how much more of it reaches high_qty. Null when there is enough.
+          additionalProperties: false
+          required: [name, unit, quantity_milli]
+          properties:
+            name: { type: string }
+            unit: { type: string, enum: [g, ml, unit] }
+            quantity_milli: { type: integer }
+    FixtureFeeds:
+      type: object
+      additionalProperties: false
+      required: [teams, competition, draft_events]
+      properties:
+        competition: { $ref: "#/components/schemas/Competition" }
+        draft_events: { type: boolean, description: True drafts each match in the agenda. }
+        teams:
+          type: array
+          maxItems: 20
+          items: { type: string, minLength: 2, maxLength: 60 }
+    WeatherSyncRun:
+      type: object
+      additionalProperties: false
+      required: [job, status, days]
+      properties:
+        job: { type: string, enum: [weather-sync] }
+        status: { type: string, enum: [ok, unavailable] }
+        days: { type: integer, description: Days stored. }
+    ForecastRun:
+      type: object
+      additionalProperties: false
+      required: [job, day, items, weather_used, matches, fixtures]
+      properties:
+        job: { type: string, enum: [forecast] }
+        day: { type: string, format: date }
+        items: { type: integer, description: Dishes on the prep list. }
+        weather_used: { type: boolean }
+        matches: { type: integer, description: Matches drafted in the agenda by this run. }
+        fixtures: { type: string, enum: [ok, unavailable] }
+    Health:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              pattern: ^[a-z][a-z0-9_]*$
+              description: Lowercase snake_case error code.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+    Money:
+      type: integer
+      minimum: 0
+      description: Amount in euro cents (integer, never decimals).
+    CursorPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items: {}
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replays the stored response for 24 h. Same key with another body answers 422 idempotency_key_reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+  responses:
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Signed in but not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+openapi: 3.1.0
+info:
+  title: Bar Praza Intel API
+  version: 0.3.0
+  description: "HTTP contract of the intel service. Errors use { error: { code, message } } with lowercase codes. Money is integer euro cents. x-access is one of pub, auth, admin:<permission>, hook, sys."
+servers:
+  - url: /api/v1
+tags:
+  - name: intel

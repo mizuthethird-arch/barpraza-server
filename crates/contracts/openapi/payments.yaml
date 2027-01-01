@@ -1,0 +1,1899 @@
+paths:
+  /internal/customers/{id}/data:
+    get:
+      summary: What payments keeps about one customer account, for the data export
+      description: "For a service token with the customers.data scope only. The id is the identity user id. Answers the payments and refunds of the orders of the customer and the saved cards, by brand and last four digits. Lists are empty for a customer payments does not know."
+      operationId: getInternalCustomersByIdData
+      tags:
+        - payments
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+        - name: order_ids
+          in: query
+          required: false
+          description: The orders of the customer, separated by commas.
+          schema:
+            type: string
+            maxLength: 20000
+      responses:
+        "200":
+          description: The data of the customer.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: array
+                  items:
+                    type: object
+        "401":
+          description: No valid service token.
+        "403":
+          description: A staff cookie, or a token without customers.data.
+  /orders/{id}/payment-intent:
+    post:
+      summary: The online payment session of an order (card, Bizum or wallet)
+      description: Answers the hosted payment page of the provider for an online order. Ordering asks payments for the session (payment.requested) once stock and a pickup slot are held, so a fresh order may answer 404 for a moment. Card data never reaches Bar Praza; only the verified provider webhook marks the payment succeeded.
+      operationId: postOrdersByIdPaymentIntent
+      tags:
+        - payments
+      x-access: pub
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      responses:
+        "200":
+          description: The session of the order and the page to pay it on.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentSession"
+        "404":
+          description: not_found (no online payment session for this order yet, or an id that is not a UUID).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /webhooks/payments/{provider}:
+    post:
+      summary: Provider webhook (payment succeeded or failed, card saved)
+      description: "Signed with HMAC-SHA256 over '<t>.<raw body>' in X-Sim-Signature: t=<unix seconds>,v1=<hex>. A missing signature answers 401; a bad signature or a timestamp more than 5 minutes away answers 400; neither changes anything. The provider event id is stored once, so a repeated webhook answers 200 and changes nothing."
+      operationId: postWebhooksPaymentsByProvider
+      tags:
+        - payments
+      x-access: hook
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - sim
+        - name: X-Sim-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: ^t=[0-9]+,v1=[0-9a-f]{64}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/PaymentWebhook"
+                - $ref: "#/components/schemas/SetupWebhook"
+      responses:
+        "200":
+          description: Received (also for a webhook already received).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookReceived"
+        "400":
+          description: bad_signature (wrong or stale signature) or validation_error (a body that is not a provider event).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: unauthorized (no X-Sim-Signature header).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: not_found (a provider that is not configured, or a session or setup payments never opened).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/payments:
+    get:
+      summary: Payments of one order, oldest first, with the paid total
+      operationId: getOrdersByIdPayments
+      tags:
+        - payments
+      x-access: admin:payments.collect
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      responses:
+        "200":
+          description: The payments of the order. An order without payments gives an empty list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderPayments"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      summary: "Record payment: cash or card terminal"
+      description: The bar charges at pickup. The card terminal is not integrated, so its amount is typed by hand. Writes payment.succeeded and an audit entry in the same transaction.
+      operationId: postOrdersByIdPayments
+      tags:
+        - payments
+      x-access: admin:payments.collect
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentInput"
+      responses:
+        "201":
+          description: Recorded. The same Idempotency-Key and body answer the same payment again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "400":
+          description: validation_error (bad amount, method or tendered cash) or bad_request (no Idempotency-Key).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found (unknown order, an order of another venue, or an id that is not a UUID).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: split_open (a split has unpaid parts, so pay one of them with split_part_id) or part_paid (that part is already paid).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: idempotency_key_reused, or validation_error because the payment would take the paid amount above what is left to pay (the order total minus comps), or a split part paid with another amount.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: order_total_unavailable (the order total could not be verified, nothing was recorded).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/bill:
+    get:
+      summary: What an order costs, what is paid and comped, what is left, with its lines and the open split
+      operationId: getOrdersByIdBill
+      tags:
+        - payments
+      x-access: admin:payments.collect
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      responses:
+        "200":
+          description: The bill of the order. due_cents is total_cents minus paid_cents minus comped_cents.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bill"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: order_total_unavailable (the order could not be read from ordering).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/split:
+    post:
+      summary: Split what is left to pay of a bill into parts (equal, by item or by amount)
+      description: The parts always add up to due_cents, in whole cents. An open split replaces the previous one while none of its parts is paid. Each part is paid with POST /orders/{id}/payments and its split_part_id.
+      operationId: postOrdersByIdSplit
+      tags:
+        - payments
+      x-access: admin:payments.collect
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SplitInput"
+      responses:
+        "201":
+          description: The open split. For equal, the first part carries the cents left over by the division.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Split"
+        "400":
+          description: validation_error (bad body) or bad_request (no Idempotency-Key).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found (unknown order, or an order of another venue).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: split_in_progress (a part of the open split is already paid).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: validation_error (nothing left to pay, parts that do not add up to what is left, lines that are not all assigned once, items on an order that already has payments or comps) or idempotency_key_reused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: order_total_unavailable (the order could not be read from ordering, nothing was recorded).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      summary: Cancel the open split
+      operationId: deleteOrdersByIdSplit
+      tags:
+        - payments
+      x-access: admin:payments.collect
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      responses:
+        "204":
+          description: Cancelled.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found (unknown order or no open split).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: split_in_progress (a part is already paid, so the split cannot be cancelled).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /orders/{id}/comps:
+    post:
+      summary: Invitación or discount
+      description: The owner takes lines, a percent or an amount off what is left to pay. Writes payment.comped and an audit entry in the same transaction.
+      operationId: postOrdersByIdComps
+      tags:
+        - payments
+      x-access: admin:payments.comp
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompInput"
+      responses:
+        "201":
+          description: Recorded. The same Idempotency-Key and body answer the same comp again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Comp"
+        "400":
+          description: validation_error (bad body) or bad_request (no Idempotency-Key).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found (unknown order, or an order of another venue).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: split_open (cancel the open split first).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: validation_error (above what is left to pay, a line that is not in the order or is already comped, nothing to take off) or idempotency_key_reused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: order_total_unavailable (the order could not be read from ordering, nothing was recorded).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /payments/{id}/refunds:
+    post:
+      summary: Refund a payment, in full or in part
+      description: Only the owner (payments.refund). The refunds of a payment never add up to more than it was paid, even when two requests arrive at once. A staff member who signed in with a PIN must have done so in the last 5 minutes. Writes payment.refunded and an audit entry in the same transaction. A refund never reopens the order for another payment. An online payment (card_online, bizum, wallet) is refunded through the payment provider first; a provider that refuses answers 502 provider_error and nothing is recorded.
+      operationId: postPaymentsByIdRefunds
+      tags:
+        - payments
+      x-access: admin:payments.refund
+      parameters:
+        - $ref: "#/components/parameters/PaymentId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefundInput"
+      responses:
+        "201":
+          description: Recorded. The same Idempotency-Key and body answer the same refund again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Refund"
+        "400":
+          description: validation_error (bad amount or reason) or bad_request (no Idempotency-Key).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: forbidden (no payments.refund) or reauth_required (a PIN session older than 5 minutes).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: not_found (unknown payment, a payment of another venue, or an id that is not a UUID).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: provider_refund_unavailable (an online payment while PROVIDER_PAYMENTS is off).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: idempotency_key_reused, or validation_error because the refund is above what is left to refund of the payment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: provider_error (the payment provider did not refund an online payment).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/payments/history:
+    get:
+      summary: Every payment with its refunds, for the reports rebuild
+      description: |
+        For a service token with the payments.history scope only; a staff cookie gets 403. Pages through
+        every payment ordered by id, each with its refunds. Pass next_cursor as after for the next page;
+        it is null on the last page. business_date is the Madrid business day of the payment or of the
+        refund. Never cached.
+      operationId: getInternalPaymentsHistory
+      tags:
+        - payments
+      x-access: sys
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 500
+      responses:
+        "200":
+          description: One page of payments.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentHistoryPage"
+        "401":
+          description: No valid service token.
+        "403":
+          description: A staff cookie, or a token without payments.history.
+        "422":
+          description: validation_error (limit not 1 to 500, or after too long).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /shifts/current:
+    get:
+      summary: Current shift totals by method
+      description: The shift that is open, else the shift of today's business day (Europe/Madrid, the day ends at 02:00), else shift null. Totals come from the payments, comps and refunds recorded while the shift was open. Answers are never cached.
+      operationId: getShiftsCurrent
+      tags:
+        - payments
+      x-access: admin:shifts.manage
+      responses:
+        "200":
+          description: The current shift, or shift null when none was opened today.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CurrentShift"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /shifts:
+    post:
+      summary: Open shift with float
+      description: One shift per business day. The float is the cash in the till, in whole cents. Writes an audit entry in the same transaction.
+      operationId: postShifts
+      tags:
+        - payments
+      x-access: admin:shifts.manage
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShiftOpenInput"
+      responses:
+        "201":
+          description: Opened. The same Idempotency-Key and body answer the same shift again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shift"
+        "400":
+          description: validation_error (bad float) or bad_request (no Idempotency-Key).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: shift_already_open (a shift is still open, or this business day already had its shift).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: idempotency_key_reused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /shifts/{id}/close:
+    post:
+      summary: Close shift with counted cash
+      description: expected_cash_cents is the float plus the cash payments minus the cash refunds of the shift, and difference_cents is counted minus expected. A difference that is not 0 needs a note. Writes shift.closed and an audit entry in the same transaction.
+      operationId: postShiftsByIdClose
+      tags:
+        - payments
+      x-access: admin:shifts.manage
+      parameters:
+        - $ref: "#/components/parameters/ShiftId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShiftCloseInput"
+      responses:
+        "200":
+          description: Closed. The same Idempotency-Key and body answer the same shift again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shift"
+        "400":
+          description: validation_error (bad count or note) or bad_request (no Idempotency-Key).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found (unknown shift, a shift of another venue, or an id that is not a UUID).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: shift_closed (the shift was already closed).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: note_required (the count differs from the expected cash and there is no note), or idempotency_key_reused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /me/payment-methods:
+    get:
+      summary: My saved cards (brand and last 4)
+      description: Newest first. Removed cards are never listed. Answers are never cached.
+      operationId: getMePaymentMethods
+      tags:
+        - payments
+      x-access: auth
+      responses:
+        "200":
+          description: The saved cards of the signed-in customer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedPaymentMethods"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /me/payment-methods/{id}:
+    delete:
+      summary: Remove a saved card
+      description: Hides the card at once, publishes payment_method.removed and detaches it at the provider; a detach that fails is retried by a job. A card of another customer answers 404. Needs the CSRF header.
+      operationId: deleteMePaymentMethodsById
+      tags:
+        - payments
+      x-access: auth
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Removed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: not_found (no such card for this customer).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /me/payment-methods/setup:
+    post:
+      summary: Start saving a card on the provider page (setup intent)
+      description: Opens a setup session at the provider for the signed-in customer and answers its hosted page. Card data never reaches Bar Praza. When the provider confirms with the setup.succeeded webhook, payments publishes payment_method.saved with brand, last 4 and the provider reference only. Needs the CSRF header.
+      operationId: postMePaymentMethodsSetup
+      tags:
+        - payments
+      x-access: auth
+      responses:
+        "201":
+          description: The setup session; send the customer to redirect_url.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CardSetup"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          description: online_payments_off (no payment provider is configured).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/orders/{id}/comps:
+    post:
+      summary: Comp an order after an approval
+      description: For a service token with the payments.comp scope only. staff_id is the person who approved.
+      operationId: postInternalOrdersByIdComps
+      tags:
+        - payments
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 60
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - venue_id
+                - staff_id
+                - staff_name
+                - comp
+              properties:
+                venue_id:
+                  type: string
+                  format: uuid
+                staff_id:
+                  type: string
+                  maxLength: 36
+                staff_name:
+                  type: string
+                  maxLength: 120
+                comp:
+                  $ref: "#/components/schemas/CompInput"
+      responses:
+        "201":
+          description: Recorded. The same Idempotency-Key and body answer the same comp again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Comp"
+        "400":
+          description: validation_error or bad_request (no Idempotency-Key).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid service token.
+        "403":
+          description: A token without the scope.
+        "404":
+          description: not_found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: split_open.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: validation_error or idempotency_key_reused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: order_total_unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/gift-cards/{id}/session:
+    post:
+      summary: "Open the payment page of a gift card"
+      description: "For a service token with the payments.gift scope only. One session per card: repeating it answers the same page. The verified webhook of the provider publishes gift_card.paid."
+      operationId: postInternalGiftCardsByIdSession
+      tags:
+        - payments
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GiftCardCharge"
+      responses:
+        "201":
+          description: "The page of the provider."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GiftCardSession"
+        "401":
+          description: "No valid service token."
+        "403":
+          description: "A staff cookie, or a token without the scope."
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: "provider_error."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "online_payments_off."
+          headers:
+            Retry-After:
+              description: Seconds to wait before trying again.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/gift-cards/{id}/sale:
+    post:
+      summary: "Record a gift card sold at the bar"
+      description: "For a service token with the payments.gift scope only. Counts in the open shift. Repeating it changes nothing."
+      operationId: postInternalGiftCardsByIdSale
+      tags:
+        - payments
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GiftCardSale"
+      responses:
+        "204":
+          description: "Recorded."
+        "401":
+          description: "No valid service token."
+        "403":
+          description: "A staff cookie, or a token without the scope."
+        "409":
+          description: "no_open_shift."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/orders/{id}/gift-payments:
+    post:
+      summary: "Pay an order with a gift card"
+      description: "For a service token with the payments.gift scope only. Records the smaller of max_cents and what is left to pay as a gift_card payment and publishes payment.succeeded. payment_id is chosen by the caller: repeating it answers the same payment."
+      operationId: postInternalOrdersByIdGiftPayments
+      tags:
+        - payments
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GiftPaymentInput"
+      responses:
+        "201":
+          description: "The payment."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GiftPayment"
+        "401":
+          description: "No valid service token."
+        "403":
+          description: "A staff cookie, or a token without the scope."
+        "404":
+          description: "not_found."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "nothing_to_pay, order_cancelled or split_open."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "order_total_unavailable."
+          headers:
+            Retry-After:
+              description: Seconds to wait before trying again.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    GiftCardCharge:
+      type: object
+      additionalProperties: false
+      required: [venue_id, amount_cents]
+      properties:
+        venue_id: { type: string, format: uuid }
+        amount_cents: { type: integer, minimum: 1 }
+    GiftCardSession:
+      type: object
+      additionalProperties: false
+      required: [redirect_url]
+      properties:
+        redirect_url: { type: string, format: uri }
+    GiftCardSale:
+      type: object
+      additionalProperties: false
+      required: [venue_id, amount_cents, method, staff_id, staff_name]
+      properties:
+        venue_id: { type: string, format: uuid }
+        amount_cents: { type: integer, minimum: 1 }
+        method: { type: string, enum: [cash, card_terminal] }
+        staff_id: { type: string, minLength: 1, maxLength: 36 }
+        staff_name: { type: string, minLength: 1, maxLength: 120 }
+    GiftPaymentInput:
+      type: object
+      additionalProperties: false
+      required: [venue_id, payment_id, max_cents]
+      properties:
+        venue_id: { type: string, format: uuid }
+        payment_id: { type: string, format: uuid }
+        max_cents: { type: integer, minimum: 1 }
+    GiftPayment:
+      type: object
+      additionalProperties: false
+      required: [payment_id, amount_cents, left_to_pay_cents]
+      properties:
+        payment_id: { type: string, format: uuid }
+        amount_cents: { type: integer, minimum: 1 }
+        left_to_pay_cents: { type: integer, minimum: 0 }
+    Health:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              pattern: ^[a-z][a-z0-9_]*$
+              description: Lowercase snake_case error code.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+    Money:
+      type: integer
+      minimum: 0
+      description: Amount in euro cents (integer, never decimals).
+    OnlineMethod:
+      type: string
+      description: How the customer paid on the provider page.
+      enum:
+        - card
+        - bizum
+        - wallet
+    PaymentSession:
+      type: object
+      additionalProperties: false
+      required:
+        - session_id
+        - order_id
+        - status
+        - amount_cents
+        - currency
+        - redirect_url
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - open
+            - succeeded
+            - failed
+        amount_cents:
+          $ref: "#/components/schemas/Money"
+        currency:
+          type: string
+          enum:
+            - EUR
+        redirect_url:
+          type: string
+          format: uri
+          description: The hosted payment page of the provider.
+    PaymentWebhook:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - type
+        - created
+        - data
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Provider event id, stored once.
+        type:
+          type: string
+          enum:
+            - payment.succeeded
+            - payment.failed
+            - refund.succeeded
+          description: refund.succeeded is acknowledged only; payments records a refund when the provider answers its refund request.
+        created:
+          type: integer
+          description: Unix seconds.
+        data:
+          type: object
+          additionalProperties: false
+          required:
+            - session_id
+            - amount_cents
+            - currency
+          properties:
+            session_id:
+              type: string
+              minLength: 1
+              maxLength: 100
+              description: The provider session id payments got when it opened the session.
+            refund_id:
+              type: string
+            amount_cents:
+              $ref: "#/components/schemas/Money"
+            currency:
+              type: string
+              enum:
+                - EUR
+            method:
+              $ref: "#/components/schemas/OnlineMethod"
+            reason:
+              type: string
+              maxLength: 200
+    SavedPaymentMethod:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - brand
+        - last4
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        brand:
+          type: string
+        last4:
+          type: string
+          pattern: ^[0-9]{4}$
+        created_at:
+          type: string
+          format: date-time
+    SavedPaymentMethods:
+      type: object
+      additionalProperties: false
+      required:
+        - payment_methods
+      properties:
+        payment_methods:
+          type: array
+          items:
+            $ref: "#/components/schemas/SavedPaymentMethod"
+    CardSetup:
+      type: object
+      additionalProperties: false
+      required:
+        - setup_id
+        - redirect_url
+      properties:
+        setup_id:
+          type: string
+          format: uuid
+        redirect_url:
+          type: string
+          format: uri
+          description: The hosted page of the provider where the customer enters the card.
+    SetupWebhook:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - type
+        - created
+        - data
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Provider event id, stored once.
+        type:
+          type: string
+          enum:
+            - setup.succeeded
+        created:
+          type: integer
+          description: Unix seconds.
+        data:
+          type: object
+          additionalProperties: false
+          required:
+            - setup_id
+            - payment_method
+          properties:
+            setup_id:
+              type: string
+              minLength: 1
+              maxLength: 100
+              description: The provider setup session id payments got when it opened the setup.
+            payment_method:
+              type: object
+              additionalProperties: false
+              required:
+                - id
+                - brand
+                - last4
+              properties:
+                id:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  description: The provider reference of the saved card.
+                brand:
+                  type: string
+                  minLength: 1
+                  maxLength: 20
+                last4:
+                  type: string
+                  pattern: ^[0-9]{4}$
+    WebhookReceived:
+      type: object
+      additionalProperties: false
+      required:
+        - received
+      properties:
+        received:
+          type: boolean
+          const: true
+    StoredPaymentMethod:
+      type: string
+      description: cash and card_terminal are taken at the counter; card_online, bizum and wallet are paid on the provider page; gift_card is paid with the balance of a card.
+      enum:
+        - cash
+        - card_terminal
+        - card_online
+        - bizum
+        - wallet
+        - gift_card
+    PaymentMethod:
+      type: string
+      enum:
+        - cash
+        - card_terminal
+    PaymentInput:
+      type: object
+      additionalProperties: false
+      required:
+        - method
+        - amount_cents
+      properties:
+        method:
+          $ref: "#/components/schemas/PaymentMethod"
+        amount_cents:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          description: Euro cents charged, at most 10,000 euros.
+        tendered_cents:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          description: Cash only. What the customer handed over; never less than amount_cents. Defaults to amount_cents.
+        split_part_id:
+          type: string
+          format: uuid
+          description: Pays one part of the open split. amount_cents must equal the part. Needed while a split has unpaid parts.
+    Payment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - order_id
+        - method
+        - amount_cents
+        - tendered_cents
+        - change_cents
+        - status
+        - refunded_cents
+        - split_part_id
+        - taken_by
+        - taken_by_name
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        method:
+          $ref: "#/components/schemas/StoredPaymentMethod"
+        amount_cents:
+          $ref: "#/components/schemas/Money"
+        tendered_cents:
+          type:
+            - integer
+            - "null"
+          description: Cash handed over; null for the card terminal.
+        change_cents:
+          $ref: "#/components/schemas/Money"
+        status:
+          type: string
+          enum:
+            - succeeded
+        refunded_cents:
+          $ref: "#/components/schemas/Money"
+          description: What has been given back of this payment so far.
+        split_part_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: The split part this payment settled. null for a payment outside a split.
+        taken_by:
+          type: string
+          description: Staff member who took the payment.
+        taken_by_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    PaymentHistoryPage:
+      type: object
+      additionalProperties: false
+      required:
+        - payments
+        - next_cursor
+      properties:
+        payments:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentHistoryEntry"
+        next_cursor:
+          type:
+            - string
+            - "null"
+    PaymentHistoryEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - payment_id
+        - venue_id
+        - order_id
+        - method
+        - amount_cents
+        - change_cents
+        - business_date
+        - created_at
+        - refunds
+      properties:
+        payment_id:
+          type: string
+          format: uuid
+        venue_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        method:
+          $ref: "#/components/schemas/StoredPaymentMethod"
+        amount_cents:
+          $ref: "#/components/schemas/Money"
+        change_cents:
+          $ref: "#/components/schemas/Money"
+        business_date:
+          type: string
+          format: date
+        created_at:
+          type: string
+          format: date-time
+        refunds:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentHistoryRefund"
+    PaymentHistoryRefund:
+      type: object
+      additionalProperties: false
+      required:
+        - refund_id
+        - amount_cents
+        - business_date
+        - created_at
+      properties:
+        refund_id:
+          type: string
+          format: uuid
+        amount_cents:
+          $ref: "#/components/schemas/Money"
+        business_date:
+          type: string
+          format: date
+        created_at:
+          type: string
+          format: date-time
+    RefundInput:
+      type: object
+      additionalProperties: false
+      required:
+        - amount_cents
+        - reason
+      properties:
+        amount_cents:
+          type: integer
+          minimum: 1
+          description: What to give back, in whole cents. At most what is left to refund of the payment.
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 200
+    Refund:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - payment_id
+        - order_id
+        - method
+        - amount_cents
+        - reason
+        - refunded_by
+        - refunded_by_name
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        payment_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        method:
+          $ref: "#/components/schemas/StoredPaymentMethod"
+        amount_cents:
+          $ref: "#/components/schemas/Money"
+        reason:
+          type: string
+        refunded_by:
+          type: string
+        refunded_by_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    ShiftOpenInput:
+      type: object
+      additionalProperties: false
+      required:
+        - float_cents
+      properties:
+        float_cents:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          description: The cash in the till when the shift opens, in whole cents.
+    ShiftCloseInput:
+      type: object
+      additionalProperties: false
+      required:
+        - counted_cash_cents
+      properties:
+        counted_cash_cents:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+          description: The cash counted in the till, in whole cents.
+        note:
+          type: string
+          minLength: 3
+          maxLength: 200
+          description: Why the count differs from the expected cash. Required when it differs.
+    ShiftTotals:
+      type: object
+      additionalProperties: false
+      required:
+        - cash_cents
+        - card_terminal_cents
+        - comped_cents
+        - cash_refunded_cents
+        - card_terminal_refunded_cents
+      properties:
+        cash_cents:
+          $ref: "#/components/schemas/Money"
+        card_terminal_cents:
+          $ref: "#/components/schemas/Money"
+        comped_cents:
+          $ref: "#/components/schemas/Money"
+        cash_refunded_cents:
+          $ref: "#/components/schemas/Money"
+        card_terminal_refunded_cents:
+          $ref: "#/components/schemas/Money"
+    Shift:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - business_date
+        - status
+        - opened_by
+        - opened_by_name
+        - opened_at
+        - float_cents
+        - totals
+        - expected_cash_cents
+        - closed_by
+        - closed_by_name
+        - closed_at
+        - counted_cash_cents
+        - difference_cents
+        - note
+      properties:
+        id:
+          type: string
+          format: uuid
+        business_date:
+          type: string
+          format: date
+          description: The Europe/Madrid business day the shift belongs to.
+        status:
+          type: string
+          enum:
+            - open
+            - closed
+        opened_by:
+          type: string
+        opened_by_name:
+          type: string
+        opened_at:
+          type: string
+          format: date-time
+        float_cents:
+          $ref: "#/components/schemas/Money"
+        totals:
+          $ref: "#/components/schemas/ShiftTotals"
+        expected_cash_cents:
+          type: integer
+          description: Float plus cash payments minus cash refunds. While the shift is open it is the cash that should be in the till now.
+        closed_by:
+          type:
+            - string
+            - "null"
+        closed_by_name:
+          type:
+            - string
+            - "null"
+        closed_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        counted_cash_cents:
+          type:
+            - integer
+            - "null"
+        difference_cents:
+          type:
+            - integer
+            - "null"
+          description: Counted minus expected. Negative is a shortage, positive an overage.
+        note:
+          type:
+            - string
+            - "null"
+    CurrentShift:
+      type: object
+      additionalProperties: false
+      required:
+        - shift
+      properties:
+        shift:
+          oneOf:
+            - $ref: "#/components/schemas/Shift"
+            - type: "null"
+    OrderPayments:
+      type: object
+      additionalProperties: false
+      required:
+        - order_id
+        - paid_cents
+        - refunded_cents
+        - items
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        paid_cents:
+          $ref: "#/components/schemas/Money"
+        refunded_cents:
+          $ref: "#/components/schemas/Money"
+          description: What has been given back across the payments of the order.
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Payment"
+    BillLine:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - qty
+        - price_cents
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        qty:
+          type: integer
+          minimum: 1
+        price_cents:
+          $ref: "#/components/schemas/Money"
+    LineQty:
+      type: object
+      additionalProperties: false
+      required:
+        - line_id
+        - qty
+      properties:
+        line_id:
+          type: string
+          format: uuid
+        qty:
+          type: integer
+          minimum: 1
+          maximum: 100
+    SplitPart:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - position
+        - label
+        - amount_cents
+        - lines
+        - payment_id
+      properties:
+        id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 1
+          description: 1-based, the order in which the parts are shown.
+        label:
+          type:
+            - string
+            - "null"
+          description: Name given to an item group, such as Cuenta A. null for equal and amount parts.
+        amount_cents:
+          $ref: "#/components/schemas/Money"
+        lines:
+          type:
+            - array
+            - "null"
+          items:
+            $ref: "#/components/schemas/LineQty"
+          description: The lines of an item part. null for equal and amount parts.
+        payment_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: The payment that settled the part. null while it is pending.
+    Split:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - order_id
+        - mode
+        - total_cents
+        - status
+        - parts
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum:
+            - equal
+            - items
+            - amount
+        total_cents:
+          $ref: "#/components/schemas/Money"
+          description: What was left to pay when the split was made. The parts add up to it.
+        status:
+          type: string
+          enum:
+            - open
+            - settled
+            - cancelled
+        parts:
+          type: array
+          items:
+            $ref: "#/components/schemas/SplitPart"
+        created_at:
+          type: string
+          format: date-time
+    SplitInput:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - mode
+            - people
+          properties:
+            mode:
+              const: equal
+            people:
+              type: integer
+              minimum: 2
+              maximum: 12
+        - type: object
+          additionalProperties: false
+          required:
+            - mode
+            - amounts_cents
+          properties:
+            mode:
+              const: amount
+            amounts_cents:
+              type: array
+              minItems: 2
+              maxItems: 12
+              items:
+                type: integer
+                minimum: 1
+                maximum: 1000000
+        - type: object
+          additionalProperties: false
+          required:
+            - mode
+            - groups
+          properties:
+            mode:
+              const: items
+            groups:
+              type: array
+              minItems: 2
+              maxItems: 12
+              items:
+                type: object
+                additionalProperties: false
+                required:
+                  - lines
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 40
+                  lines:
+                    type: array
+                    minItems: 1
+                    items:
+                      $ref: "#/components/schemas/LineQty"
+    CompReason:
+      type: string
+      enum:
+        - regular_customer
+        - long_wait
+        - bar_error
+        - staff
+    CompInput:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - lines
+            - reason
+          properties:
+            kind:
+              const: lines
+            lines:
+              type: array
+              minItems: 1
+              items:
+                $ref: "#/components/schemas/LineQty"
+            reason:
+              $ref: "#/components/schemas/CompReason"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - percent
+            - reason
+          properties:
+            kind:
+              const: percent
+            percent:
+              type: integer
+              minimum: 1
+              maximum: 100
+            reason:
+              $ref: "#/components/schemas/CompReason"
+        - type: object
+          additionalProperties: false
+          required:
+            - kind
+            - amount_cents
+            - reason
+          properties:
+            kind:
+              const: amount
+            amount_cents:
+              type: integer
+              minimum: 1
+              maximum: 1000000
+            reason:
+              $ref: "#/components/schemas/CompReason"
+    Comp:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - order_id
+        - kind
+        - amount_cents
+        - reason
+        - lines
+        - given_by
+        - given_by_name
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - lines
+            - percent
+            - amount
+        amount_cents:
+          $ref: "#/components/schemas/Money"
+          description: What was taken off. A percent is worked out on what was left to pay and rounded down.
+        reason:
+          $ref: "#/components/schemas/CompReason"
+        lines:
+          type:
+            - array
+            - "null"
+          items:
+            $ref: "#/components/schemas/LineQty"
+          description: The comped lines. null unless kind is lines.
+        given_by:
+          type: string
+        given_by_name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    Bill:
+      type: object
+      additionalProperties: false
+      required:
+        - order_id
+        - total_cents
+        - paid_cents
+        - comped_cents
+        - due_cents
+        - items
+        - comps
+        - split
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        total_cents:
+          $ref: "#/components/schemas/Money"
+        paid_cents:
+          $ref: "#/components/schemas/Money"
+        comped_cents:
+          $ref: "#/components/schemas/Money"
+        due_cents:
+          $ref: "#/components/schemas/Money"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BillLine"
+        comps:
+          type: array
+          items:
+            $ref: "#/components/schemas/Comp"
+        split:
+          oneOf:
+            - $ref: "#/components/schemas/Split"
+            - type: "null"
+    CursorPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items: {}
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+  parameters:
+    OrderId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PaymentId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ShiftId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replays the stored response for 24 h. Same key with another body answers 422 idempotency_key_reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+  responses:
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Signed in but not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: not_found (the order id is not a UUID).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+openapi: 3.1.0
+info:
+  title: Bar Praza Payments API
+  version: 0.11.0
+  description: "HTTP contract of the payments service. Errors use { error: { code, message } } with lowercase codes. Money is integer euro cents. x-access is one of pub, auth, admin:<permission>, hook, sys."
+servers:
+  - url: /api/v1
+tags:
+  - name: payments
