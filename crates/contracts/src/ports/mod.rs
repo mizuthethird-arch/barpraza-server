@@ -55,8 +55,7 @@ impl PortError {
     /// True when the result is unknown. The caller may then send the same call again, but only with
     /// the same key, or where the comment of the method says that twice does no harm.
     pub fn may_ask_again(&self) -> bool {
-        // Not built yet.
-        false
+        *self == Self::Unavailable
     }
 }
 

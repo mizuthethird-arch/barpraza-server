@@ -174,10 +174,17 @@ impl From<JsonRejection> for AppError {
 }
 
 /// The answer of a port. The log gets the cause of an unknown result, the caller does not.
+/// The code decides and not the status: 502 `provider_error` is a certain no.
 impl From<AppError> for PortError {
-    fn from(_error: AppError) -> Self {
-        // Not built yet.
-        Self::NotFound
+    fn from(error: AppError) -> Self {
+        match error.code {
+            ErrorCode::NotFound => Self::NotFound,
+            ErrorCode::Internal | ErrorCode::Unavailable => {
+                error.log();
+                Self::Unavailable
+            }
+            code => Self::Refused(code.as_str().to_string()),
+        }
     }
 }
 
