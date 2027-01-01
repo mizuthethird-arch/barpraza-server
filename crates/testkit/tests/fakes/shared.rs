@@ -86,6 +86,15 @@ async fn a_lost_answer_is_kept_for_the_same_call() {
     assert_eq!(ask(&calls, "b").await, text("for b"));
     assert_eq!(ask(&calls, "a").await, text("for a"));
     assert_eq!(ask(&calls, "a").await, text("for a"), "asked once more");
+    // The kept answer can get lost too, and it stays kept.
+    calls.lose_answer();
+    let lost_again = ask(&calls, "a").await;
+    assert_eq!(lost_again, Err(PortError::Unavailable), "lost once more");
+    assert_eq!(
+        ask(&calls, "a").await,
+        text("for a"),
+        "after the second loss"
+    );
     assert_eq!(ask(&calls, "c").await, text("for c"));
 }
 
