@@ -6,6 +6,7 @@ use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage, RgbaImage};
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
+use webp::WebPConfig;
 
 use crate::limits::picture_decode;
 
@@ -137,9 +138,10 @@ fn size_within((width, height): (u32, u32), max_width: u32) -> Option<(u32, u32)
     fits.then_some((new_width, new_height))
 }
 
-/// What WebP takes for a picture of this size: the pixels twice and its own planes.
+/// What WebP takes for a picture of this size, measured with noise and with the picture itself. The
+/// alpha is written without loss, which needs the most.
 fn encoder_memory(size: (u32, u32), has_alpha: bool) -> u64 {
-    pixels(size) * if has_alpha { 12 } else { 7 }
+    pixels(size) * if has_alpha { 36 } else { 10 }
 }
 
 /// Lanczos3 makes the sharper picture, but it needs 16 bytes for each pixel of the old width and
@@ -197,7 +199,11 @@ fn encode(picture: &DynamicImage, quality: f32) -> Option<Copy> {
     } else {
         webp::Encoder::from_rgb(picture.as_bytes(), width, height)
     };
-    let bytes = encoder.encode_simple(false, quality).ok()?.to_vec();
+    let mut config = WebPConfig::new().ok()?;
+    config.quality = quality;
+    // Without it a tall photo with much detail takes three times the memory.
+    config.low_memory = 1;
+    let bytes = encoder.encode_advanced(&config).ok()?.to_vec();
     Some(Copy {
         bytes,
         width,
