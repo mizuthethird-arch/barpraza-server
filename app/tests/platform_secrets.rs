@@ -6,7 +6,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, crypto};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -66,6 +66,17 @@ const NEW_KEYS: [&str; 6] = [
     "google_business_token",
 ];
 
+/// The secrets with a form of their own. The two passwords of each schema come on top.
+const OTHER_SECRETS: [&str; 7] = [
+    "db_password_monitor",
+    "jwt_active_kid",
+    "jwt_public_keys",
+    "jwt_signing_keys",
+    "mysql_root_password",
+    "vapid_private_key",
+    "vapid_public_key",
+];
+
 /// What stands before the private part and the public point of a P-256 key in PKCS #8.
 const KEY_START: &str = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420";
 const POINT_START: &str = "a14403420004";
@@ -86,13 +97,19 @@ const INFRA_CALLS: [&str; 2] = [
     "docker compose run --rm seaweedfs-init",
 ];
 
+const DOWN_CALLS: [&str; 1] = ["docker compose --profile tools down"];
+
 /// For `Machine::make`: every call of docker works.
 const NO_CALL: usize = 0;
 
-/// Writes down how it was called. The call with the number FAILING_CALL ends with 7.
+/// Writes down how it was called, with each variable COMPOSE_ before the call: a script sets none.
+/// The call with the number FAILING_CALL says so and ends with 7.
 const STAND_IN: &str = r#"#!/bin/sh
-echo "$(basename "$0") $*" >> "$CALLS_FILE"
-if [ "$(wc -l < "$CALLS_FILE")" -eq "$FAILING_CALL" ]; then exit 7; fi
+echo "$(env | grep '^COMPOSE_' | tr '\n' ' ')$(basename "$0") $*" >> "$CALLS_FILE"
+if [ "$(wc -l < "$CALLS_FILE")" -eq "$FAILING_CALL" ]; then
+    echo "the stand-in fails" >&2
+    exit 7
+fi
 "#;
 
 /// A user that is never the real one, so a fixed number in a script is noticed.
@@ -113,9 +130,8 @@ fn mysql_secrets_writes_the_root_password_and_one_different_migrator_password_pe
     let passwords = SCHEMAS.map(|schema| machine.migrator_password(schema));
     assert_eq!(number_of_different(&passwords), SCHEMAS.len());
     for schema in SCHEMAS {
-        assert_ne!(
-            machine.migrator_password(schema),
-            machine.password(schema),
+        assert!(
+            machine.migrator_password(schema) != machine.password(schema),
             "{schema}: both users have one password"
         );
     }
@@ -126,7 +142,7 @@ fn mysql_secrets_writes_the_root_password_and_one_different_migrator_password_pe
 #[test]
 fn mysql_init_01_databases_sql_creates_one_database_per_service_that_has_one_and_none_for_gateway_or_realtime()
  {
-    let sql = Machine::with_secrets("sql_databases").read(SQL_FILE);
+    let sql = Machine::with_secrets("sql_databases").sql();
     for schema in SCHEMAS {
         assert_contains(&sql, &format!("CREATE DATABASE IF NOT EXISTS `{schema}`;"));
     }
@@ -137,21 +153,21 @@ fn mysql_init_01_databases_sql_creates_one_database_per_service_that_has_one_and
 #[test]
 fn mysql_init_01_databases_sql_creates_the_service_user_with_rows_only_and_its_migrator_with_all_each_on_its_own()
  {
-    let machine = Machine::with_secrets("sql_users");
-    let sql = machine.read(SQL_FILE);
+    let sql = Machine::with_secrets("sql_users").sql();
     for schema in SCHEMAS {
         // fiscal may change and delete rows table by table only, and its migrator gives that right.
         let (rights, migrator_end) = match schema {
             "fiscal" => ("SELECT, INSERT, LOCK TABLES", " WITH GRANT OPTION"),
             _ => ("SELECT, INSERT, UPDATE, DELETE, LOCK TABLES", ""),
         };
-        let own = machine.password(schema);
-        let migrator = machine.migrator_password(schema);
         for statement in [
-            format!("CREATE USER IF NOT EXISTS '{schema}'@'%' IDENTIFIED BY '{own}';"),
+            format!(
+                "CREATE USER IF NOT EXISTS '{schema}'@'%' IDENTIFIED BY '<db_password_{schema}>';"
+            ),
             format!("GRANT {rights} ON `{schema}`.* TO '{schema}'@'%';"),
             format!(
-                "CREATE USER IF NOT EXISTS '{schema}_migrator'@'%' IDENTIFIED BY '{migrator}';"
+                "CREATE USER IF NOT EXISTS '{schema}_migrator'@'%' \
+                 IDENTIFIED BY '<db_migrator_password_{schema}>';"
             ),
             format!("GRANT ALL ON `{schema}`.* TO '{schema}_migrator'@'%'{migrator_end};"),
         ] {
@@ -165,7 +181,7 @@ fn mysql_init_01_databases_sql_creates_the_service_user_with_rows_only_and_its_m
 
 #[test]
 fn mysql_init_01_databases_sql_never_grants_all_on_every_database() {
-    let sql = Machine::with_secrets("sql_all").read(SQL_FILE);
+    let sql = Machine::with_secrets("sql_all").sql();
     for statement in sql.split(';') {
         assert!(
             !(statement.contains("GRANT ALL") && statement.contains("ON *.*")),
@@ -179,7 +195,24 @@ fn mysql_init_01_databases_sql_is_rewritten_from_the_current_secrets_every_time(
     let machine = Machine::with_secrets("sql_rewritten");
     machine.write("secrets/db_password_ops.txt", "rotated");
     machine.generate();
-    assert_contains(&machine.read(SQL_FILE), "'ops'@'%' IDENTIFIED BY 'rotated'");
+    let sql = machine.sql();
+    assert_contains(&sql, "'ops'@'%' IDENTIFIED BY '<db_password_ops>'");
+}
+
+#[test]
+fn otel_monitor_reads_the_state_of_mysql_and_nothing_else() {
+    let sql = Machine::with_secrets("sql_monitor").sql();
+    let statements: Vec<&str> = sql
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| statement.contains("otel_monitor"))
+        .collect();
+    let expected = [
+        "CREATE USER IF NOT EXISTS 'otel_monitor'@'%' IDENTIFIED BY '<db_password_monitor>'",
+        "GRANT PROCESS, REPLICATION CLIENT ON *.* TO 'otel_monitor'@'%'",
+        "GRANT SELECT ON performance_schema.* TO 'otel_monitor'@'%'",
+    ];
+    assert_eq!(statements, expected);
 }
 
 // generateSecrets
@@ -198,7 +231,7 @@ fn generatesecrets_lists_the_21_services() {
 fn generatesecrets_writes_an_ec_p_256_jwk_set_for_jwt_signing_keys_and_the_active_kid() {
     let machine = Machine::with_secrets("signing_keys");
     let kid = machine.secret("jwt_active_kid");
-    assert!(kid.len() > 8, "the kid {kid} is short");
+    assert!(kid.len() > 8, "the kid is short");
 
     let jwk = machine.only_key("jwt_signing_keys");
     let expected = [
@@ -230,7 +263,10 @@ fn generatesecrets_writes_the_public_half_of_the_signing_keys_for_the_gateway() 
         private_part.is_some(),
         "the signing key has no private part"
     );
-    assert_eq!(machine.only_key("jwt_public_keys"), expected);
+    assert!(
+        machine.only_key("jwt_public_keys") == expected,
+        "the public key is not the signing key without its private part"
+    );
 }
 
 #[test]
@@ -276,7 +312,7 @@ fn generatesecrets_writes_secret_files_without_a_trailing_newline() {
     assert!(names.contains("magic_link_code_pepper"));
     for name in names {
         let value = machine.secret(&name);
-        assert_eq!(value, value.trim_end(), "{name} ends with white space");
+        assert!(value == value.trim_end(), "{name} ends with white space");
     }
 }
 
@@ -293,12 +329,12 @@ fn generatesecrets_never_overwrites_an_existing_secret_or_env_file() {
     machine.write("secrets/jwt_active_kid.txt", "kid-mine");
     machine.write(SETTINGS_FILE, "SERVICE_NAME=edited\n");
     machine.generate();
-    let before = machine.secret("magic_link_code_pepper");
+    let before = machine.files();
     machine.generate();
-    assert_eq!(machine.password("catalog"), "mine");
-    assert_eq!(machine.secret("jwt_active_kid"), "kid-mine");
+    assert!(machine.password("catalog") == "mine");
+    assert!(machine.secret("jwt_active_kid") == "kid-mine");
     assert_eq!(machine.read(SETTINGS_FILE), "SERVICE_NAME=edited\n");
-    assert_eq!(machine.secret("magic_link_code_pepper"), before);
+    assert_no_faults(&changes(&before, &machine.files()));
 }
 
 #[test]
@@ -344,17 +380,28 @@ fn scripts_secrets_sh_on_a_fresh_machine_works_because_the_generator_uses_node_b
     let machine = Machine::new("only_the_binary");
     let output = machine.run_program();
     assert!(output.status.success(), "it ends with {}", output.status);
-    for path in ["secrets/jwt_signing_keys.txt", SQL_FILE, SETTINGS_FILE] {
-        assert!(machine.path(path).is_file(), "{path} is not written");
-    }
+    assert!(
+        !machine.shows_a_secret(&printed(&output)),
+        "the program prints a secret"
+    );
 
-    let printed = printed(&output);
-    for name in machine.secret_names() {
-        assert!(
-            !printed.contains(&machine.secret(&name)),
-            "{name} is printed"
-        );
-    }
+    let passwords = SCHEMAS.iter().flat_map(|schema| {
+        ["db_password", "db_migrator_password"].map(|kind| format!("{kind}_{schema}"))
+    });
+    let keys = ORIGINAL_KEYS.iter().chain(&NEW_KEYS).chain(&OTHER_SECRETS);
+    let expected: BTreeSet<String> = keys
+        .map(|name| name.to_string())
+        .chain(passwords)
+        .map(|name| format!("secrets/{name}.txt"))
+        .chain([SQL_FILE, SETTINGS_FILE, SETTINGS_EXAMPLE].map(String::from))
+        .collect();
+    let mut found: BTreeSet<String> = machine.files().into_keys().collect();
+    found.retain(|path| machine.path(path).is_file());
+    let differences: Vec<&String> = found.symmetric_difference(&expected).collect();
+    assert!(
+        differences.is_empty(),
+        "written by mistake or missing: {differences:?}"
+    );
 }
 
 // New
@@ -457,16 +504,48 @@ fn signing_keys_without_a_key_or_with_half_a_json_are_an_error() {
 }
 
 #[test]
+fn a_private_part_that_does_not_fit_its_signing_key_is_an_error() {
+    let machine = Machine::with_secrets("wrong_private_part");
+    let other = Machine::with_secrets("other_private_part");
+    let machines = [&machine, &other];
+    let public_keys = machines.map(|machine| machine.only_key("jwt_public_keys"));
+    machine.write_secret("jwt_public_keys", &key_set(&public_keys.each_ref()));
+    let keys = machines.map(|machine| machine.only_key("jwt_signing_keys"));
+
+    let mut faults = Vec::new();
+    for broken in [0, 1] {
+        let foreign = keys[1 - broken]["d"].clone();
+        for (what, private_part) in [
+            ("missing", None),
+            ("empty", Some(json!(""))),
+            ("of another pair", Some(foreign)),
+        ] {
+            let mut keys = keys.clone();
+            let members = keys[broken].as_object_mut().expect("a key is an object");
+            members.remove("d");
+            members.extend(private_part.map(|value| ("d".to_string(), value)));
+            machine.write_secret("jwt_signing_keys", &key_set(&keys.each_ref()));
+            let what = format!("key {broken} with a private part that is {what}");
+            faults.extend(machine.fault(&what, &["jwt_signing_keys"]));
+        }
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
 fn public_keys_that_do_not_fit_the_signing_keys_are_an_error() {
     let machine = Machine::with_secrets("wrong_public_keys");
     let own = machine.only_key("jwt_public_keys");
     let mut foreign = Machine::with_secrets("foreign_keys").only_key("jwt_public_keys");
     foreign["kid"] = own["kid"].clone();
+    let mut with_foreign_y = own.clone();
+    with_foreign_y["y"] = foreign["y"].clone();
     let with_private_part = machine.only_key("jwt_signing_keys");
 
     let mut faults = Vec::new();
     for (what, keys) in [
         ("another key with the same kid", key_set(&[&foreign])),
+        ("a foreign y", key_set(&[&with_foreign_y])),
         ("one key too many", key_set(&[&own, &foreign])),
         ("no key", key_set(&[])),
         ("the private part", key_set(&[&with_private_part])),
@@ -582,6 +661,16 @@ fn the_folders_with_secrets_are_open_to_their_owner_only() {
 }
 
 #[test]
+fn the_user_of_mysql_can_read_the_sql() {
+    // It is another user than the owner. The folder keeps everybody else of the machine out.
+    let machine = Machine::with_secrets("sql_mode");
+    assert_eq!(machine.mode(SQL_FILE), 0o644, "on a new machine");
+    machine.set_mode(SQL_FILE, 0o600);
+    machine.generate();
+    assert_eq!(machine.mode(SQL_FILE), 0o644, "of a file that was closed");
+}
+
+#[test]
 fn an_old_secret_file_keeps_its_mode_and_its_content() {
     let machine = Machine::with_secrets("old_files");
     let names = machine.secret_names();
@@ -605,18 +694,20 @@ fn make_up_only_infra_makes_the_secrets_then_starts_five_services_then_makes_the
 }
 
 #[test]
-fn make_secrets_and_make_up_stop_at_the_first_call_that_fails() {
+fn make_secrets_make_up_and_make_down_stop_at_the_first_call_that_fails() {
     let machine = Machine::with_make("make_stops");
-    let words: [(&[&str], Vec<&str>); 2] = [
+    let cases: [(&[&str], Vec<&str>); 3] = [
         (&["secrets"], SECRETS_CALLS.to_vec()),
         (&["up", "only=infra"], up_calls()),
+        (&["down"], DOWN_CALLS.to_vec()),
     ];
-    for (words, calls) in words {
+    for (words, calls) in cases {
         for failing in 1..=calls.len() {
             let output = machine.make(words, failing);
             let code = output.status.code();
             assert_eq!(code, Some(2), "make {words:?}, call {failing} fails");
             assert_eq!(machine.calls(), calls[..failing], "make {words:?}");
+            assert_contains(&printed(&output), "the stand-in fails");
         }
     }
 }
@@ -641,8 +732,12 @@ fn make_up_without_infra_says_what_to_type_and_does_nothing() {
         assert_contains(&printed, "make up only=infra");
         assert_contains(&printed, named);
         assert!(machine.calls().is_empty(), "make {words:?} calls a program");
-        assert_eq!(machine.files(), before, "the files after make {words:?}");
+        assert_no_faults(&changes(&before, &machine.files()));
     }
+
+    // make turns every error into 2. The script itself ends with 1.
+    let output = machine.run("scripts/make/stack/up.sh", &[], NO_CALL);
+    assert_eq!(output.status.code(), Some(1), "the end of up.sh");
 }
 
 #[test]
@@ -650,10 +745,29 @@ fn make_down_stops_the_stack_and_keeps_the_volumes() {
     let machine = Machine::with_make("make_down");
     let output = machine.make(&["down"], NO_CALL);
     assert!(output.status.success(), "it ends with {}", output.status);
-    assert_eq!(machine.calls(), ["docker compose --profile tools down"]);
+    assert_eq!(machine.calls(), DOWN_CALLS);
+}
+
+#[test]
+fn make_changes_no_file_and_prints_no_secret() {
+    // The stand-in writes nothing, so each change comes from a script.
+    let machine = Machine::with_make("make_keeps_files");
+    machine.generate();
+    let before = machine.files();
+    let cases: [&[&str]; 3] = [&["secrets"], &["up", "only=infra"], &["down"]];
+    for words in cases {
+        let output = machine.make(words, NO_CALL);
+        let faults = changes(&before, &machine.files());
+        assert!(faults.is_empty(), "make {words:?}: {}", faults.join("\n"));
+        let is_shown = machine.shows_a_secret(&printed(&output));
+        assert!(!is_shown, "make {words:?} prints a secret");
+    }
 }
 
 // A new machine
+
+/// Mode and content of files and folders, by their paths.
+type Files = BTreeMap<String, (u32, Vec<u8>)>;
 
 /// A folder with the settings example and nothing else.
 struct Machine {
@@ -697,6 +811,16 @@ impl Machine {
         let folder = path.parent().expect("a file is in a folder");
         fs::create_dir_all(folder).expect("the folder can be created");
         fs::write(path, text).expect("the file can be written");
+    }
+
+    /// The SQL with the name of each password in place of it, as <db_password_ops>.
+    /// So no message of a test shows a password.
+    fn sql(&self) -> String {
+        let mut sql = self.read(SQL_FILE);
+        for name in self.secret_names() {
+            sql = sql.replace(&self.secret(&name), &format!("<{name}>"));
+        }
+        sql
     }
 
     fn secret(&self, name: &str) -> String {
@@ -807,25 +931,34 @@ impl Machine {
         self.set_mode(&path, 0o755);
     }
 
-    /// Runs make with the stand-ins. `failing_call` is the number of the call that fails.
     fn make(&self, words: &[&str], failing_call: usize) -> Output {
+        self.run("make", words, failing_call)
+    }
+
+    /// Runs make or a script with the stand-ins. `failing_call` is the number of the call that fails.
+    fn run(&self, program: &str, words: &[&str], failing_call: usize) -> Output {
         self.write("calls.txt", "");
         let old_path = std::env::var("PATH").expect("PATH is set");
         let stand_ins = self.path("stand-ins");
 
-        Command::new("make")
+        let mut command = Command::new(program);
+        // The test itself can be started by make, and that make hands down its options.
+        for name in ["MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKELEVEL", "only"] {
+            command.env_remove(name);
+        }
+        // The stand-in writes them down, and here they are not from a script.
+        for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("COMPOSE_")) {
+            command.env_remove(name);
+        }
+        command
             .args(words)
             .current_dir(&self.root)
             .env("PATH", format!("{}:{old_path}", stand_ins.display()))
             .env("CALLS_FILE", self.path("calls.txt"))
             .env("FAILING_CALL", failing_call.to_string())
-            // The test itself can be started by make, and that make hands down its options.
-            .env_remove("MAKEFLAGS")
-            .env_remove("MAKELEVEL")
-            .env_remove("only")
             .stdin(Stdio::null())
             .output()
-            .unwrap_or_else(|error| panic!("make does not start: {error}"))
+            .unwrap_or_else(|error| panic!("{program} does not start: {error}"))
     }
 
     /// The calls of the last make, in their order.
@@ -833,19 +966,25 @@ impl Machine {
         self.read("calls.txt").lines().map(String::from).collect()
     }
 
-    /// The paths of all files and folders of the machine.
-    fn files(&self) -> BTreeSet<PathBuf> {
-        let mut found = BTreeSet::new();
+    /// All files and folders of the machine. The list of the calls is left out.
+    fn files(&self) -> Files {
+        let mut found = BTreeMap::new();
         let mut folders = vec![self.root.clone()];
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(folder).expect("the folder can be read") {
                 let path = entry.expect("the entry can be read").path();
-                if path.is_dir() {
-                    folders.push(path.clone());
-                }
-                found.insert(path);
+                let name = path.strip_prefix(&self.root).expect("it is in the folder");
+                let name = name.to_string_lossy().into_owned();
+                let content = if path.is_dir() {
+                    folders.push(path);
+                    Vec::new()
+                } else {
+                    fs::read(path).expect("the file can be read")
+                };
+                found.insert(name.clone(), (self.mode(&name), content));
             }
         }
+        found.remove("calls.txt");
         found
     }
 
@@ -903,6 +1042,16 @@ fn up_calls() -> Vec<&'static str> {
 fn printed(output: &Output) -> String {
     let bytes = [output.stdout.as_slice(), &output.stderr].concat();
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Names each file that is new, gone or changed. Never shows a content: it could be a secret.
+fn changes(before: &Files, after: &Files) -> Vec<String> {
+    let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    paths
+        .into_iter()
+        .filter(|path| before.get(*path) != after.get(*path))
+        .map(|path| format!("{path} is new, gone or changed"))
+        .collect()
 }
 
 fn number_of_different<T: Ord>(values: &[T]) -> usize {
