@@ -439,7 +439,7 @@ paths:
         "409":
           content: { application/json: { schema: { $ref: "#/components/schemas/Refusal" } } }
         "410":
-          content: { application/json: { schema: { $ref: "#/components/schemas/Gone" } } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/Expired" } } }
 components:
   parameters:
     OrderId: { name: order_id, in: path, required: true, schema: { type: string } }
@@ -447,7 +447,7 @@ components:
     Order: { type: object }
     Refusal:
       properties: { error: { properties: { code: { enum: [split_open, line_sent] } } } }
-    Gone:
+    Expired:
       properties: { error: { properties: { code: { const: link_expired } } } }
 "##;
 
