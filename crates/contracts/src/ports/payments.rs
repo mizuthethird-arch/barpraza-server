@@ -7,8 +7,8 @@ use super::{PortFuture, StaffActor};
 /// `Unavailable` means here too: nobody knows if the money moved.
 pub trait PaymentsPort: Send + Sync {
     /// The same key gives the same comp again, for 24 hours. With another comp it is
-    /// `Refused(idempotency_key_reused)`. `NotFound` for an unknown order, else `Refused` with
-    /// `validation_error`, `split_open` or `order_total_unavailable`.
+    /// `Refused(idempotency_key_reused)`. `NotFound` for an order that this venue does not have,
+    /// else `Refused` with `validation_error`, `split_open` or `order_total_unavailable`.
     fn comp_approved<'a>(
         &'a self,
         key: &'a str,
@@ -18,7 +18,8 @@ pub trait PaymentsPort: Send + Sync {
         comp: CompInput,
     ) -> PortFuture<'a, Comp>;
 
-    /// Empty lists for an unknown customer. `Refused(validation_error)` when the ids, joined with commas, pass 20,000 characters.
+    /// Empty lists for an unknown customer. `Refused(validation_error)` when the ids, joined with
+    /// commas, pass 20,000 characters.
     fn customer_data<'a>(
         &'a self,
         customer_id: &'a str,
@@ -55,8 +56,8 @@ pub trait PaymentsPort: Send + Sync {
     ) -> PortFuture<'a, ()>;
 
     /// The `payment_id` is the key: the same one gives the same answer again and takes nothing more.
-    /// It pays what is left of the order, at most `max_cents`. `NotFound` for an unknown order, else
-    /// `Refused` with `validation_error`, `order_total_unavailable`, `order_cancelled`,
+    /// It pays what is left of the order, at most `max_cents`. `NotFound` for an order that this venue does
+    /// not have, else `Refused` with `validation_error`, `order_total_unavailable`, `order_cancelled`,
     /// `nothing_to_pay` or `split_open`.
     fn pay_with_gift<'a>(
         &'a self,
