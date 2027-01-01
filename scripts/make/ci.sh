@@ -3,6 +3,8 @@
 # Only the last line `green: ...` proves a run. CI_DOCKERFILE=<file> takes the place of
 # docker/workspace.Dockerfile while the image is built, for a machine behind a proxy.
 set -euo pipefail
+# With SHELLOPTS=allexport of the caller, every variable of this script would reach the steps.
+set +a
 
 # With GIT_DIR set, git in the copy would work on the repository of the caller.
 unset "${!GIT_@}"
@@ -81,10 +83,14 @@ merge_into_dev() {
     esac
 }
 
-# cp follows a link in the branch, and would write into a file outside of the copy.
-refuse_link() {
-    if [ -n "$other_image" ] && [ "$(realpath -m -- "$image_file")" != "$copy/$image_file" ]; then
-        stop 2 "$image_file is a link"
+# cp follows a link in the branch, also one inside a folder that stands at the place of the file,
+# and would write into a file outside of the copy.
+need_plain_image_file() {
+    if [ -z "$other_image" ]; then
+        return
+    fi
+    if [ ! -f "$image_file" ] || [ "$(realpath -m -- "$image_file")" != "$copy/$image_file" ]; then
+        stop 2 "$image_file is not a plain file"
     fi
 }
 
@@ -147,10 +153,11 @@ is_allowed() { # <name of a variable>
 # Other users of the machine can read the arguments of every program. So env gets only the names
 # of what must go, and the allowed variables, such as a proxy with its password, are inherited.
 # Bash does not list what it cannot use as a name, for example BASH_FUNC_make%%. `env -0` does.
+# It writes into a file, because the exit code of a `< <(env -0)` is not always there to read.
 read_environment() {
-    local variable variables name
-    mapfile -d '' -t variables < <(env -0)
-    wait "$!" || stop 2 "cannot read the variables"
+    local variable variables name list=$folder/variables
+    env -0 > "$list" || stop 2 "cannot read the variables"
+    mapfile -d '' -t variables < "$list" || stop 2 "cannot read the variables"
     for variable in "${variables[@]}"; do
         name=${variable%%=*}
         if ! is_allowed "$name"; then
@@ -209,7 +216,7 @@ make_copy
 fetch_dev
 cd "$copy"
 merge_into_dev
-refuse_link
+need_plain_image_file
 read_steps
 read_environment
 for i in "${!words[@]}"; do
