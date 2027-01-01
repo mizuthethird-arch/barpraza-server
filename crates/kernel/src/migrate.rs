@@ -17,8 +17,9 @@ const LONGEST_NAME: usize = 190;
 
 const MYSQL_NO_SUCH_TABLE: u16 = 1146;
 
-/// Codes that speak about the statement: a table, a column or a key that is there or is not, and a
-/// syntax error. The text of any other code can hold values of a row.
+/// Codes whose text quotes the file and not the rows of a table: a name that is there or is not, and
+/// a syntax error. 1064 shows the file from the fault on, so a migration file holds no password.
+/// The text of any other code can hold values of a row.
 const CODES_WITH_TEXT: [u16; 8] = [1050, 1051, 1054, 1060, 1061, 1064, 1091, 1146];
 
 /// A migration file and what the ledger says about it.
@@ -47,7 +48,7 @@ pub enum MigrateError {
     /// or its name has more than 190 characters.
     Read { path: PathBuf, source: io::Error },
     /// A statement of a file failed. The first one has the number 1.
-    /// `cause` has the code of MySQL, and its text only for codes that speak about the statement.
+    /// `cause` has the code of MySQL, and its text only when that quotes the file and not a row.
     Statement {
         file: String,
         number: usize,
