@@ -12,10 +12,10 @@ p256 = { version = "0.14", default-features = false, features = ["arithmetic", "
 saphyr = { version = "=0.5.0", default-features = false } # reads YAML; knows anchor names defined twice
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
-sha2 = "0.11.3" # hashes of the migration files and of the contract tests
+sha2 = "0.11.3" # hashes of the migration files and of the contract tests, names of the test databases
 sqlx = { version = "0.9.1", default-features = false, features = ["json", "mysql", "runtime-tokio", "time", "tls-rustls-aws-lc-rs"] } # MySQL; TLS with the crypto library of jsonwebtoken; json and time for the events in the outbox
 thiserror = "2.0.28"
-time = { version = "0.3.55", features = ["formatting", "macros", "parsing"] } # the time of a log line
+time = { version = "0.3.55", features = ["formatting", "macros", "parsing"] } # the time of a log line and of an event
 tokio = "1.55.1" # each crate names the features it uses
 toml = "1.2.3" # reads the Cargo.toml files in the workspace tests
 tower = "0.5.3" # sends a request to a router in the tests

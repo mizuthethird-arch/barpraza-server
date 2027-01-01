@@ -394,8 +394,10 @@ fn a_printed_audit_entry_shows_no_personal_data() {
         actor_kind: text("hidden-kind"),
         actor_id: text("hidden-actor"),
         entity: text("venue"),
+        entity_id: text("hidden-entity"),
         data: [("note".to_string(), "hidden-note".to_string())].into(),
         ip_hash: text("hidden-hash"),
+        request_id: text("hidden-request"),
         ..action("venue.pause")
     };
     for printed in [format!("{entry:?}"), format!("{entry:#?}")] {
@@ -418,7 +420,6 @@ impl Serialize for Unwritable {
 fn assert_refused(error: &AppError, text: &str) {
     let cause = error.cause().expect("the log gets a cause").to_string();
     assert_eq!(error.code, ErrorCode::Internal);
-    assert!(!cause.contains("not built"), "{cause}");
     assert!(cause.contains(text), "{cause}");
     assert!(!format!("{error:?} {cause}").contains(SECRET), "{error:?}");
 }

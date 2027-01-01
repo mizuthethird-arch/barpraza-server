@@ -679,11 +679,11 @@ async fn a_copied_event_wakes_its_queue_and_keeps_the_signal() {
         ("venue.hours_changed", &[other]),
     ];
     let relay = stage.start(subscriptions);
-    let second = Duration::from_secs(5);
+    let limit = Duration::from_secs(5);
 
     let woken = async {
         let signal = signal(waiting);
-        timeout(second, signal.notified())
+        timeout(limit, signal.notified())
             .await
             .expect("the worker that waits wakes up");
         // The message is there when its worker wakes up.
@@ -691,7 +691,7 @@ async fn a_copied_event_wakes_its_queue_and_keeps_the_signal() {
     };
     tokio::join!(woken, stage.add("event"));
 
-    timeout(second, signal(later).notified())
+    timeout(limit, signal(later).notified())
         .await
         .expect("the signal is kept for a worker that comes later");
     let nothing = timeout(Duration::ZERO, signal(other).notified()).await;
