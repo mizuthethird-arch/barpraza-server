@@ -139,6 +139,7 @@ fn check_struct(event_type: &str, data: &Value) -> Result<(), EventError> {
         "payment_method.removed" => fits::<payments::PaymentMethodRemoved>(data),
         "payment_method.saved" => fits::<payments::PaymentMethodSaved>(data),
         "permissions.changed" => fits::<identity::PermissionsChanged>(data),
+        "print.failed" => fits::<hardware::PrintFailed>(data),
         "product.updated" => fits::<catalog::ProductUpdated>(data),
         "recipe.updated" => fits::<inventory::RecipeUpdated>(data),
         "reservation.created" => fits::<booking::ReservationCreated>(data),
@@ -154,6 +155,7 @@ fn check_struct(event_type: &str, data: &Value) -> Result<(), EventError> {
         "timeclock.punched" => fits::<staffing::TimeclockPunched>(data),
         "venue.hours_changed" => fits::<venue::VenueHoursChanged>(data),
         "venue.status" => fits::<venue::VenueStatus>(data),
+        "whatsapp.message_received" => fits::<notify::WhatsappMessageReceived>(data),
         _ => return Err(EventError::NoStruct(event_type.to_string())),
     };
     // The text of serde can quote the body, so it is left out.
