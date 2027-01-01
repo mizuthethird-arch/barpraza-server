@@ -56,10 +56,14 @@ fn make_copies(file: Vec<u8>, widths: &[u32], quality: f32) -> Option<Vec<Copy>>
         .map(|width| {
             let size = size_for(&largest, *width)?;
             if size == (largest.width(), largest.height()) {
-                encode(&largest, quality)
-            } else {
-                encode(&shrink(&largest, size), quality)
+                return encode(&largest, quality);
             }
+            // The largest copy stays in the memory while a smaller one is written.
+            let held = largest.as_bytes().len() as u64;
+            if held + encoder_memory(size, largest.color().has_alpha()) > MAX_MEMORY {
+                return None;
+            }
+            encode(&shrink(&largest, size), quality)
         })
         .collect()
 }
