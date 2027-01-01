@@ -1,0 +1,1169 @@
+paths:
+  /events:
+    get:
+      summary: "Agenda: published events that have not ended, soonest first, optionally of one category"
+      operationId: getEvents
+      tags:
+        - content
+      x-access: pub
+      parameters:
+        - name: category
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/EventCategory"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventList"
+        "422":
+          description: validation_error, the category is not known.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      summary: Create event, as a draft, scheduled or published
+      operationId: postEvents
+      tags:
+        - content
+      x-access: admin:content.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EventInput"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: validation_error, the body is not accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /events/{id}:
+    get:
+      summary: Event detail, only when published
+      operationId: getEventsById
+      tags:
+        - content
+      x-access: pub
+      parameters:
+        - $ref: "#/components/parameters/EventId"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "404":
+          description: not_found, no published event with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    patch:
+      summary: Edit, schedule or publish an event. agenda.published goes out when it becomes published.
+      operationId: patchEventsById
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - $ref: "#/components/parameters/EventId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EventPatch"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found, no such event.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: validation_error, the body is not accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      summary: Delete event
+      operationId: deleteEventsById
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - $ref: "#/components/parameters/EventId"
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found, no such event.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /events/{id}.ics:
+    get:
+      summary: Add to calendar file (iCalendar) of a published event
+      operationId: getEventsByIdIcs
+      tags:
+        - content
+      x-access: pub
+      parameters:
+        - $ref: "#/components/parameters/EventId"
+      responses:
+        "200":
+          description: OK.
+          content:
+            text/calendar:
+              schema:
+                type: string
+        "404":
+          description: not_found, no published event with this id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /content/events:
+    get:
+      summary: Every event for the panel, newest start first, optionally of one category and status
+      operationId: getContentEvents
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - name: category
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/EventCategory"
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/EventStatus"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: validation_error, the category or status is not known.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /pages/{slug}:
+    get:
+      summary: Published text of a page (historia, aviso-legal, privacidad, cookies) in one locale
+      operationId: getPagesBySlug
+      tags:
+        - content
+      x-access: pub
+      parameters:
+        - $ref: "#/components/parameters/PageSlug"
+        - name: locale
+          in: query
+          required: false
+          description: es when left out.
+          schema:
+            $ref: "#/components/schemas/Locale"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Page"
+        "404":
+          description: not_found, the page has no published text in this locale.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: validation_error, the slug or locale is not known.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    put:
+      summary: Save the draft of one locale, and publish it when publish is true
+      operationId: putPagesBySlug
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - $ref: "#/components/parameters/PageSlug"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PageInput"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageEditor"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: validation_error, the slug or body is not accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /content/pages/{slug}:
+    get:
+      summary: Draft and published text of every locale of a page, for the editor
+      operationId: getContentPagesBySlug
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - $ref: "#/components/parameters/PageSlug"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageEditor"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: validation_error, the slug is not known.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /announcements:
+    get:
+      summary: Announcements switched on that have not ended, newest first, for the public site
+      operationId: getAnnouncements
+      tags:
+        - content
+      x-access: pub
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnnouncementList"
+    post:
+      summary: Create an announcement
+      operationId: postAnnouncements
+      tags:
+        - content
+      x-access: admin:content.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnnouncementInput"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Announcement"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: validation_error, the body is not accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /announcements/{id}:
+    patch:
+      summary: Change an announcement, or switch it on or off
+      operationId: patchAnnouncementsById
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - $ref: "#/components/parameters/AnnouncementId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnnouncementPatch"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Announcement"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: not_found, no such announcement.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: validation_error, the body is not accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      summary: "Archive an announcement: it leaves the public site and the list, and its record stays"
+      operationId: deleteAnnouncementsById
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - $ref: "#/components/parameters/AnnouncementId"
+      responses:
+        "204":
+          description: Archived.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, no such announcement or it is already archived."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /content/announcements:
+    get:
+      summary: Every announcement for the panel, newest first
+      operationId: getContentAnnouncements
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - { name: archived, in: query, required: false, schema: { type: boolean, default: false }, description: True lists only the archived ones. }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnnouncementList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: "validation_error, archived is not a boolean."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /media/uploads:
+    post:
+      summary: Ask for a signed upload URL for an event or page image. The URL is valid for 10 minutes.
+      operationId: postMediaUploads
+      tags:
+        - content
+      x-access: admin:content.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImageUploadRequest"
+      responses:
+        "200":
+          description: OK. PUT the image bytes to upload_url with the same content type, then confirm.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageUpload"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /media/uploads/{id}/confirm:
+    post:
+      summary: Check the uploaded image, resize it to 1600 px WebP without metadata and return its public path
+      operationId: postMediaUploadsByIdConfirm
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Image"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /social/posts:
+    get:
+      summary: Instagram posts, newest first
+      operationId: getSocialPosts
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - { name: archived, in: query, required: false, schema: { type: boolean, default: false }, description: True lists only the archived ones. }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPostList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: "validation_error, archived is not a boolean."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      summary: Schedule Instagram post of plato del día
+      description: Needs X-CSRF-Token.
+      operationId: postSocialPosts
+      tags:
+        - content
+      x-access: admin:content.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SocialPostInput"
+      responses:
+        "201":
+          description: The post, published at its time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPost"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, no such image."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "feature_disabled, the feature flag is off."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error, a time in the past or a body that does not match."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /social/posts/{id}:
+    delete:
+      summary: Cancel a post that is not published yet, or archive a published one
+      description: An archived post leaves the list and its record stays. The post on Instagram is not deleted.
+      operationId: deleteSocialPostsById
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204":
+          description: Cancelled or archived.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, unknown or already archived."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /social/posts/{id}/retry:
+    post:
+      summary: Try a failed post again now
+      operationId: postSocialPostsByIdRetry
+      tags:
+        - content
+      x-access: admin:content.manage
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The post, scheduled for now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SocialPost"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "not_found, unknown or not failed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/event-drafts:
+    post:
+      summary: Draft an event of the agenda once for each source
+      description: "Needs a service token with the events.draft scope. Served at the root of the service and not routed by the gateway. The same source_ref again changes nothing."
+      operationId: postInternalEventDrafts
+      tags:
+        - content
+      x-access: sys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EventDraftInput"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventDraft"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    SocialPostInput:
+      type: object
+      additionalProperties: false
+      required: [caption, image_id, scheduled_at]
+      properties:
+        caption: { type: string, minLength: 1, maxLength: 2200 }
+        image_id: { type: string, format: uuid }
+        scheduled_at: { type: string, format: date-time }
+    SocialPost:
+      type: object
+      additionalProperties: false
+      required: [id, provider, kind, caption, image_id, scheduled_at, published_at, status, last_error]
+      properties:
+        id: { type: string, format: uuid }
+        provider: { type: string, const: instagram }
+        kind: { type: string, const: daily_dish }
+        caption: { type: string }
+        image_id: { type: string, format: uuid }
+        scheduled_at: { type: string, format: date-time }
+        published_at: { type: [string, "null"], format: date-time }
+        status: { type: string, enum: [scheduled, published, failed] }
+        last_error: { type: [string, "null"] }
+        archived_at: { type: [string, "null"], format: date-time }
+    SocialPostList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/SocialPost" } }
+    EventDraftInput:
+      type: object
+      additionalProperties: false
+      required: [source_ref, title, category, starts_at]
+      properties:
+        source_ref: { type: string, minLength: 1, maxLength: 100, description: "Names the origin, for example fixture:123." }
+        title: { type: string, minLength: 1, maxLength: 120 }
+        category: { $ref: "#/components/schemas/EventCategory" }
+        description: { type: string, maxLength: 2000 }
+        starts_at: { type: string, format: date-time }
+    EventDraft:
+      type: object
+      additionalProperties: false
+      required: [created]
+      properties:
+        created: { type: boolean, description: False when the source already had an event. }
+    EventCategory:
+      type: string
+      enum:
+        - football
+        - music
+        - special_menu
+        - party
+    EventStatus:
+      type: string
+      enum:
+        - draft
+        - scheduled
+        - published
+      description: scheduled turns into published at publish_at.
+    Locale:
+      type: string
+      enum:
+        - es
+        - gl
+    EventInput:
+      type: object
+      additionalProperties: false
+      required:
+        - title
+        - category
+        - starts_at
+        - status
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        category:
+          $ref: "#/components/schemas/EventCategory"
+        description:
+          type: string
+          maxLength: 2000
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: After starts_at.
+        location:
+          type:
+            - string
+            - "null"
+          maxLength: 80
+        capacity:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+          maximum: 10000
+        image_url:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+          description: An https link, or the /media path of an image uploaded through POST /media/uploads.
+        featured:
+          type: boolean
+        rsvp_enabled:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/EventStatus"
+        publish_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Required, and in the future, when status is scheduled.
+    EventPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Any field of EventInput; the result is checked as a whole.
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        category:
+          $ref: "#/components/schemas/EventCategory"
+        description:
+          type: string
+          maxLength: 2000
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        location:
+          type:
+            - string
+            - "null"
+          maxLength: 80
+        capacity:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+          maximum: 10000
+        image_url:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+        featured:
+          type: boolean
+        rsvp_enabled:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/EventStatus"
+        publish_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    Event:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - title
+        - category
+        - description
+        - starts_at
+        - ends_at
+        - location
+        - capacity
+        - image_url
+        - featured
+        - rsvp_enabled
+        - status
+        - publish_at
+        - published_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        category:
+          $ref: "#/components/schemas/EventCategory"
+        description:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        location:
+          type:
+            - string
+            - "null"
+        capacity:
+          type:
+            - integer
+            - "null"
+        image_url:
+          type:
+            - string
+            - "null"
+        featured:
+          type: boolean
+        rsvp_enabled:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/EventStatus"
+        publish_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        published_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    EventList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Event"
+    Page:
+      type: object
+      additionalProperties: false
+      required:
+        - slug
+        - locale
+        - body_md
+        - published_at
+      properties:
+        slug:
+          type: string
+        locale:
+          $ref: "#/components/schemas/Locale"
+        body_md:
+          type: string
+          description: Markdown. Clients render it without raw HTML.
+        published_at:
+          type: string
+          format: date-time
+    PageInput:
+      type: object
+      additionalProperties: false
+      required:
+        - locale
+        - body_md
+        - publish
+      properties:
+        locale:
+          $ref: "#/components/schemas/Locale"
+        body_md:
+          type: string
+          maxLength: 20000
+        publish:
+          type: boolean
+    PageVersion:
+      type: object
+      additionalProperties: false
+      required:
+        - locale
+        - draft_md
+        - published_md
+        - published_at
+        - updated_by
+        - updated_at
+      properties:
+        locale:
+          $ref: "#/components/schemas/Locale"
+        draft_md:
+          type: string
+        published_md:
+          type:
+            - string
+            - "null"
+        published_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updated_by:
+          type: string
+          description: Display name of the last staff member who saved it.
+        updated_at:
+          type: string
+          format: date-time
+    PageEditor:
+      type: object
+      additionalProperties: false
+      required:
+        - slug
+        - versions
+      properties:
+        slug:
+          type: string
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PageVersion"
+    AnnouncementInput:
+      type: object
+      additionalProperties: false
+      required:
+        - text_es
+        - text_gl
+      properties:
+        text_es:
+          type: string
+          minLength: 1
+          maxLength: 160
+        text_gl:
+          type: string
+          minLength: 1
+          maxLength: 160
+        active:
+          type: boolean
+          description: false when left out.
+        ends_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: The announcement stops showing at this time. null keeps it until it is switched off.
+    AnnouncementPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        text_es:
+          type: string
+          minLength: 1
+          maxLength: 160
+        text_gl:
+          type: string
+          minLength: 1
+          maxLength: 160
+        active:
+          type: boolean
+        ends_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    ImageUploadRequest:
+      type: object
+      required: [content_type, bytes]
+      additionalProperties: false
+      properties:
+        content_type: { type: string, enum: [image/jpeg, image/png, image/webp] }
+        bytes: { type: integer, minimum: 1, maximum: 8388608, description: Size of the file, at most 8 MB. }
+    ImageUpload:
+      type: object
+      required: [media_id, upload_url, expires_at]
+      properties:
+        media_id: { type: string }
+        upload_url: { type: string, description: Signed URL. PUT the file to it before expires_at. }
+        expires_at: { type: string, format: date-time, description: Ten minutes after the request. }
+    Image:
+      type: object
+      required: [id, url, content_type]
+      properties:
+        id: { type: string }
+        url: { type: string, maxLength: 200, description: Public path of the image, for example /media/content/<id>.webp. Use it as image_url of an event. }
+        content_type: { type: string, enum: [image/webp] }
+    Announcement:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - text_es
+        - text_gl
+        - active
+        - ends_at
+        - updated_by
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        text_es:
+          type: string
+        text_gl:
+          type: string
+        active:
+          type: boolean
+        ends_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+        archived_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+    AnnouncementList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Announcement"
+    Health:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              pattern: ^[a-z][a-z0-9_]*$
+              description: Lowercase snake_case error code.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+    Money:
+      type: integer
+      minimum: 0
+      description: Amount in euro cents (integer, never decimals).
+    CursorPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items: {}
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+  parameters:
+    EventId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AnnouncementId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PageSlug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        enum:
+          - historia
+          - aviso-legal
+          - privacidad
+          - cookies
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replays the stored response for 24 h. Same key with another body answers 422 idempotency_key_reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+  responses:
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Signed in but not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: The upload does not exist.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ValidationError:
+      description: The request or the uploaded image is not valid.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+openapi: 3.1.0
+info:
+  title: Bar Praza Content API
+  version: 0.8.0
+  description: "HTTP contract of the content service. Errors use { error: { code, message } } with lowercase codes. Money is integer euro cents. x-access is one of pub, auth, admin:<permission>, hook, sys."
+servers:
+  - url: /api/v1
+tags:
+  - name: content

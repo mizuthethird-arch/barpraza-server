@@ -1,0 +1,689 @@
+paths:
+  /internal/customers/{id}/data:
+    get:
+      summary: What notify keeps about one customer account, for the data export
+      description: "For a service token with the customers.data scope only. The id is the identity user id. Answers the messages sent, the addresses kept for the orders, the consents and the devices with notifications. Lists are empty for a customer notify does not know."
+      operationId: getInternalCustomersByIdData
+      tags:
+        - notify
+      x-access: sys
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 36
+      responses:
+        "200":
+          description: The data of the customer.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: array
+                  items:
+                    type: object
+        "401":
+          description: No valid service token.
+        "403":
+          description: A staff cookie, or a token without customers.data.
+  /push/vapid-key:
+    get:
+      summary: Public VAPID key
+      description: The application server key the browser passes to pushManager.subscribe.
+      operationId: getPushVapidKey
+      tags:
+        - notify
+      x-access: pub
+      responses:
+        "200":
+          description: The public VAPID key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VapidKey"
+  /push/subscriptions:
+    post:
+      summary: "Subscribe (guest: one order; customer/staff: device)"
+      description: A guest proves the order with order_id and tracking_token and stops receiving pushes 24 h after pickup. A customer needs the customer session and receives the pushes of every order of that customer. A staff device needs a staff session with orders.view. The endpoint must belong to a known push service.
+      operationId: postPushSubscriptions
+      tags:
+        - notify
+      x-access: pub
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushSubscriptionRequest"
+      responses:
+        "201":
+          description: Subscribed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushSubscription"
+        "400":
+          description: Invalid body or an endpoint that is not a known push service (validation_error).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown order or wrong tracking token (not_found).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /push/subscriptions/{id}:
+    delete:
+      summary: Unsubscribe
+      description: The id comes only from the subscribe answer, so holding it is the proof.
+      operationId: deletePushSubscriptionsById
+      tags:
+        - notify
+      x-access: pub
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Unsubscribed.
+        "404":
+          description: Unknown subscription (not_found).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /alert-rules:
+    get:
+      summary: Staff alert rules (sound, push), which every console reads to know when to sound
+      operationId: getAlertRules
+      tags:
+        - notify
+      x-access: admin:orders.view
+      responses:
+        "200":
+          description: The alert rules of the venue.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertRules"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      summary: Edit staff alert rules
+      description: Changes the rules it names; the others stay. The roles of a rule cannot change. Needs X-CSRF-Token.
+      operationId: putAlertRules
+      tags:
+        - notify
+      x-access: admin:settings.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AlertRulesInput"
+      responses:
+        "200":
+          description: The rules after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertRules"
+        "400":
+          description: "validation_error: an unknown event or channel, the same rule twice, order.late under 1 minute or a threshold on another event."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /webhooks/whatsapp:
+    get:
+      summary: Answer the challenge WhatsApp sends when the webhook is set up
+      operationId: getWebhooksWhatsapp
+      tags:
+        - notify
+      x-access: hook
+      parameters:
+        - { name: hub.mode, in: query, required: true, schema: { type: string } }
+        - { name: hub.verify_token, in: query, required: true, schema: { type: string } }
+        - { name: hub.challenge, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The challenge as plain text.
+          content:
+            text/plain:
+              schema: { type: string }
+        "401":
+          description: "invalid_signature, another verify token."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      summary: WhatsApp Cloud API inbound messages & statuses
+      description: "X-Hub-Signature-256 signs the exact body. Messages and statuses older than a day are ignored, and a message id counts once."
+      operationId: postWebhooksWhatsapp
+      tags:
+        - notify
+      x-access: hook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WhatsappWebhook"
+      responses:
+        "200":
+          description: Received.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Received"
+        "400":
+          description: "validation_error."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "invalid_signature."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /webhooks/sms/{provider}:
+    post:
+      summary: SMS delivery receipts
+      description: "X-Twilio-Signature signs the address with its query and the fields of the form. The address names the notification; a receipt more than a day after it is refused, and a receipt never moves a notification back."
+      operationId: postWebhooksSmsByProvider
+      tags:
+        - notify
+      x-access: hook
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [twilio] } }
+        - { name: n, in: query, required: true, schema: { type: string, format: uuid }, description: The notification the receipt is for. }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/SmsReceipt"
+      responses:
+        "200":
+          description: Received.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Received"
+        "400":
+          description: "validation_error."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: "invalid_signature, also for another provider and for an unknown or old notification."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/messages:
+    post:
+      summary: Send one message to a supplier by email or WhatsApp and wait for the provider
+      description: "Needs a service token with the messages.send scope. Served at the root of the service and not routed by the gateway. The body of the message is not kept."
+      operationId: postInternalMessages
+      tags:
+        - notify
+      x-access: sys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupplierMessage"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageSent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: "send_failed, the provider refused the message or did not answer."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/review-messages:
+    post:
+      summary: Ask the customer of an order for a Google review by email
+      description: "Needs a service token with the messages.review scope. Sent only to a registered customer who gave the marketing consent. Served at the root of the service and not routed by the gateway."
+      operationId: postInternalReviewMessages
+      tags:
+        - notify
+      x-access: sys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewMessage"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageSent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "no_consent, a guest, no address or no marketing consent."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error, the body does not match the contract."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: "send_failed, the mail server refused the message or did not answer."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/notifications:
+    post:
+      summary: "Render a template and send it to one person"
+      description: "Needs a service token with the notifications.send scope. Served at the root of the service and not routed by the gateway. The variables, such as the token or the code of a link, are used once and never stored or logged."
+      operationId: postInternalNotifications
+      tags:
+        - notify
+      x-access: sys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationRequest"
+      responses:
+        "200":
+          description: "The provider took it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageSent"
+        "401":
+          description: "No valid service token."
+        "403":
+          description: "A staff cookie, or a token without the scope."
+        "409":
+          description: "no_device: a push for a customer without devices."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "validation_error: the body does not match, or a variable of the template is missing."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: "send_failed, the provider refused the message or did not answer."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    NotificationRequest:
+      type: object
+      additionalProperties: false
+      required: [template, channel, to, locale, variables]
+      properties:
+        template: { type: string, enum: [staff_magic_link, staff_invitation, staff_password_reset, staff_password_changed, customer_password_reset, customer_email_change, customer_account_exists, order_receipt, invoice_copy, data_export, gift_card, reservation_confirmed, reservation_cancelled, waitlist_reopened] }
+        channel: { type: string, enum: [email, sms, push] }
+        to: { type: string, minLength: 5, maxLength: 254, description: "An email address, a phone number or, for a push, the id of the customer." }
+        locale: { type: string, enum: [es, gl] }
+        variables: { type: object, maxProperties: 12, additionalProperties: { type: string, maxLength: 1000 } }
+    QuietHours:
+      type:
+        - object
+        - "null"
+      additionalProperties: false
+      required:
+        - from
+        - to
+      properties:
+        from: &a1
+          type: string
+          pattern: ^([01]\d|2[0-3]):[0-5]\d$
+        to: *a1
+      description: Hours in Europe/Madrid without push. It may cross midnight. null for none.
+    AlertRules:
+      type: object
+      additionalProperties: false
+      required:
+        - rules
+        - quiet_hours
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/AlertRule"
+        quiet_hours:
+          $ref: "#/components/schemas/QuietHours"
+    AlertRulesInput:
+      type: object
+      additionalProperties: false
+      required:
+        - rules
+        - quiet_hours
+      properties:
+        rules:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - event
+              - channel
+              - threshold_min
+              - enabled
+            properties:
+              event:
+                type: string
+                enum:
+                  - order.created
+                  - order.late
+                  - stock.low
+                  - print.failed
+                  - customer.erasure_requested
+              channel:
+                type: string
+                enum:
+                  - sound
+                  - push
+              threshold_min:
+                type: integer
+                minimum: 0
+                maximum: 120
+              enabled:
+                type: boolean
+        quiet_hours:
+          $ref: "#/components/schemas/QuietHours"
+    Received:
+      type: object
+      additionalProperties: false
+      required: [received]
+      properties:
+        received: { type: boolean, const: true }
+    WhatsappWebhook:
+      type: object
+      description: The notification of the WhatsApp Cloud API. Fields that are not listed are ignored.
+      required: [entry]
+      properties:
+        entry:
+          type: array
+          items:
+            type: object
+            required: [changes]
+            properties:
+              changes:
+                type: array
+                items:
+                  type: object
+                  required: [value]
+                  properties:
+                    value:
+                      type: object
+                      properties:
+                        messages:
+                          type: array
+                          items:
+                            type: object
+                            required: [id, from, timestamp, type]
+                            properties:
+                              id: { type: string }
+                              from: { type: string }
+                              timestamp: { type: string }
+                              type: { type: string }
+                              text: { type: object, properties: { body: { type: string } } }
+                        statuses:
+                          type: array
+                          items:
+                            type: object
+                            required: [id, status, timestamp]
+                            properties:
+                              id: { type: string }
+                              status: { type: string }
+                              timestamp: { type: string }
+    SmsReceipt:
+      type: object
+      required: [MessageSid, MessageStatus]
+      properties:
+        MessageSid: { type: string }
+        MessageStatus: { type: string, enum: [accepted, queued, sending, sent, delivered, undelivered, failed] }
+        ErrorCode: { type: string }
+    ReviewMessage:
+      type: object
+      additionalProperties: false
+      required: [order_id, review_url]
+      properties:
+        order_id: { type: string, format: uuid }
+        review_url: { type: string, format: uri, maxLength: 500, pattern: "^https?://" }
+    SupplierMessage:
+      type: object
+      additionalProperties: false
+      required: [channel, to, subject, text]
+      properties:
+        channel: { type: string, enum: [email, whatsapp] }
+        to: { type: string, minLength: 5, maxLength: 254, description: An email address or a phone number. }
+        subject: { type: string, minLength: 1, maxLength: 200 }
+        text: { type: string, minLength: 1, maxLength: 20000 }
+    MessageSent:
+      type: object
+      additionalProperties: false
+      required: [notification_id]
+      properties:
+        notification_id: { type: string, format: uuid }
+    VapidKey:
+      type: object
+      additionalProperties: false
+      required: [public_key]
+      properties:
+        public_key:
+          type: string
+          description: URL-safe base64 of the uncompressed P-256 public key.
+    PushSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, subscription]
+      properties:
+        kind:
+          type: string
+          enum: [guest, customer, staff]
+        order_id:
+          type: string
+          description: Required for guest.
+        tracking_token:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+          description: The bp_track value of the order. Required for guest.
+        locale:
+          type: string
+          enum: [es, gl]
+          default: es
+        subscription:
+          type: object
+          additionalProperties: false
+          required: [endpoint, keys]
+          properties:
+            endpoint:
+              type: string
+              format: uri
+              maxLength: 2048
+            keys:
+              type: object
+              additionalProperties: false
+              required: [p256dh, auth]
+              properties:
+                p256dh:
+                  type: string
+                  maxLength: 128
+                auth:
+                  type: string
+                  maxLength: 64
+    PushSubscription:
+      type: object
+      additionalProperties: false
+      required: [id, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: Only a guest subscription expires.
+    AlertRule:
+      type: object
+      additionalProperties: false
+      required: [id, event, channel, threshold_min, roles, enabled]
+      properties:
+        id:
+          type: string
+          format: uuid
+        event:
+          type: string
+          enum: [order.created, order.late, stock.low, print.failed, customer.erasure_requested, reservation.created]
+        channel:
+          type: string
+          enum: [sound, push]
+        threshold_min:
+          type: integer
+          minimum: 0
+          description: Minutes an order may stay new before order.late fires. 0 for the other events.
+        roles:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+    Health:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - unavailable
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              pattern: ^[a-z][a-z0-9_]*$
+              description: Lowercase snake_case error code.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+    Money:
+      type: integer
+      minimum: 0
+      description: Amount in euro cents (integer, never decimals).
+    CursorPage:
+      type: object
+      required:
+        - items
+        - next_cursor
+      properties:
+        items:
+          type: array
+          items: {}
+        next_cursor:
+          type:
+            - string
+            - "null"
+          description: Pass as ?cursor= to get the next page. null on the last page.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replays the stored response for 24 h. Same key with another body answers 422 idempotency_key_reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+  responses:
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Signed in but not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+openapi: 3.1.0
+info:
+  title: Bar Praza Notify API
+  version: 0.8.0
+  description: "HTTP contract of the notify service. Errors use { error: { code, message } } with lowercase codes. Money is integer euro cents. x-access is one of pub, auth, admin:<permission>, hook, sys."
+servers:
+  - url: /api/v1
+tags:
+  - name: notify

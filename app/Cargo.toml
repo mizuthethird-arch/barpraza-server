@@ -38,7 +38,9 @@ serde_json.workspace = true
 
 [dev-dependencies]
 jsonwebtoken.workspace = true
+saphyr.workspace = true # reads the workflow and the compose files
 serde_yaml_ng.workspace = true
+toml.workspace = true # reads .gitleaks.toml and Cargo.toml
 
 [lints]
 workspace = true
