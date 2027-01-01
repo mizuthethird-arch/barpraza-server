@@ -42,6 +42,21 @@ const ADDED: [(&str, &str, &str, &str, &[&str]); 4] = [
     ),
 ];
 
+const REFUSALS: [(&str, &str, &str); 12] = [
+    ("staffAuthPeople", "401", "session_expired"),
+    ("staffInviteDetails", "400", "validation_error"),
+    ("staffInviteDetails", "400", "invalid_link"),
+    ("staffInviteDetails", "403", "csrf"),
+    ("staffInviteDetails", "429", "rate_limited"),
+    ("staffInviteAccept", "400", "validation_error"),
+    ("staffInviteAccept", "400", "invalid_link"),
+    ("staffInviteAccept", "403", "csrf"),
+    ("staffInviteAccept", "410", "link_expired"),
+    ("staffInviteAccept", "422", "weak_password"),
+    ("staffInviteAccept", "422", "weak_pin"),
+    ("staffInviteAccept", "429", "rate_limited"),
+];
+
 #[test]
 fn identity_has_the_four_added_operations() {
     let identity = load("identity");
@@ -151,26 +166,21 @@ fn the_schemas_of_the_added_operations_take_a_good_body_and_no_unknown_field() {
     let accepted = answer_schema(operation_named(&identity, "staffInviteAccept"), "200");
     assert_eq!(accepted, login, "the answer of staffInviteAccept");
 
-    // Each refusal has the common form of an error.
-    for (_, _, id, _, statuses) in ADDED {
-        for status in statuses.iter().filter(|status| **status != "200") {
-            let refusal = body_schema(&identity, id, Some(status));
-            let error = json!({ "error": { "code": "some_code", "message": "Some text" } });
-            check(
-                &mut faults,
-                &format!("{id} {status}"),
-                &refusal,
-                &error,
-                true,
-            );
-            check(
-                &mut faults,
-                &format!("{id} {status}"),
-                &refusal,
-                &json!({}),
-                false,
-            );
+    // The codes that the original answers. A schema with a closed list of codes must hold them.
+    for (id, status, code) in REFUSALS {
+        let what = format!("{id} {status}");
+        let schema = body_schema(&identity, id, Some(status));
+        let mut error = json!({ "error": { "code": code, "message": "Some text" } });
+        if status == "422" {
+            let reason = if code == "weak_pin" {
+                "repeated"
+            } else {
+                "too_common"
+            };
+            error["error"]["reasons"] = json!([reason]);
         }
+        check(&mut faults, &what, &schema, &error, true);
+        check(&mut faults, &what, &schema, &json!({}), false);
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
