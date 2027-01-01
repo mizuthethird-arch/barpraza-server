@@ -180,6 +180,30 @@ fn place_comes_back_after_a_panic() {
     });
 }
 
+// a time limit around `run` drops it, and the caller tries again on the same place
+#[test]
+fn one_place_never_runs_two_hashes_at_once() {
+    run(async {
+        let mut place = soon(password_place()).await.expect("a place is free");
+        let (open, gate) = Gate::new();
+        let in_first = gate.clone();
+        tokio::select! {
+            _ = place.run(move || in_first.pass()) => panic!("the first hash ended"),
+            () = gate.came.reaches(1) => {}
+        }
+
+        let second_runs = Counter::default();
+        let counter = second_runs.clone();
+        let second = tokio::spawn(async move { place.run(move || counter.add()).await });
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(second_runs.get(), 0, "two hashes ran on one place");
+
+        drop(open);
+        let second = soon(second).await.expect("the second does not panic");
+        assert_eq!(second.expect("the second runs"), 1);
+    });
+}
+
 #[test]
 fn a_pin_waits_10_seconds_at_most() {
     run_paused(async {

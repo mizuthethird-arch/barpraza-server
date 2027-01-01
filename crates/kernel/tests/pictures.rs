@@ -10,6 +10,7 @@ use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
 use kernel::pictures::{Copy, webp_copies};
+use moxcms::ColorProfile;
 
 /// 200 MB in kB: all that one picture may take, from the first byte to the last copy.
 const MEMORY: u64 = 195_312;
@@ -98,6 +99,57 @@ fn a_picture_near_the_limit_stays_in_its_memory_or_is_refused() {
             ["None", "1600x1600 400x400"].contains(&sizes.as_str()),
             "{name}: {sizes}"
         );
+    }
+}
+
+// The decoder keeps its numbers beside the picture, so 48 million pixels would take 290 MB.
+#[test]
+fn a_progressive_jpeg_has_a_lower_limit() {
+    let largest = progressive(6_000, 5_000, 2);
+    let (sizes, grown) = memory_of("progressive", &largest);
+    assert_eq!(sizes, "1600x1333 400x333");
+    assert!(grown < MEMORY, "{grown} kB");
+
+    let (sizes, grown) = memory_of("progressive_over", &progressive(6_000, 5_001, 2));
+    assert_eq!(sizes, "None");
+    assert!(grown < 20_000, "{grown} kB for a picture that is refused");
+
+    // With full colours for each pixel the numbers take twice the memory.
+    let (sizes, grown) = memory_of("progressive_full", &progressive(6_000, 5_000, 1));
+    assert!(grown < MEMORY, "{grown} kB for {sizes}");
+}
+
+// a photo of an iPhone: without this step its colours come out paler
+#[tokio::test]
+async fn colours_come_out_in_srgb() {
+    // The same colours as numbers of Display P3 and of sRGB.
+    let colours = [
+        ([234, 51, 35], [255, 0, 0]),
+        ([117, 251, 76], [0, 255, 0]),
+        ([187, 105, 62], [200, 100, 50]),
+        ([128, 128, 128], [128, 128, 128]),
+    ];
+    let p3 = ColorProfile::new_display_p3().encode();
+    let p3 = p3.expect("the profile is written");
+    for (in_p3, in_srgb) in colours {
+        for (profile, pixel, expected) in [(Some(&p3), in_p3, in_srgb), (None, in_p3, in_p3)] {
+            let pixels = pixel.repeat(64 * 64);
+            let mut photo = Vec::new();
+            let mut encoder = JpegEncoder::new_with_quality(&mut photo, 95);
+            if let Some(profile) = profile {
+                let set = encoder.set_icc_profile(profile.clone());
+                set.expect("a JPEG has a place for a profile");
+            }
+            write(encoder, &pixels, (64, 64), ExtendedColorType::Rgb8, 1);
+            for copy in copies_of(&photo, &[64, 16]).await {
+                let found = read(&copy).get_pixel(8, 8).0;
+                let is_near = expected
+                    .iter()
+                    .zip(found)
+                    .all(|(a, b)| b.abs_diff(*a) <= 10);
+                assert!(is_near, "{pixel:?} became {found:?}, not {expected:?}");
+            }
+        }
     }
 }
 
@@ -455,6 +507,41 @@ fn png_of(width: u32, height: u32, colour: ExtendedColorType, bytes_per_pixel: u
     let mut file = Vec::new();
     let written = PngEncoder::new(&mut file).write_image(&vec![0; bytes], width, height, colour);
     written.expect("the picture is written");
+    file
+}
+
+/// A grey picture as a progressive JPEG with three colours, written by hand because `image` has no
+/// encoder for it. `sampling` is 1 for full colours and 2 for one colour for 2 x 2 pixels, as
+/// cameras do. One scan with the mean of each block: each is the one-bit code for "as before".
+fn progressive(width: u16, height: u16, sampling: u8) -> Vec<u8> {
+    let mut file = vec![0xff, 0xd8];
+    let mut part = |marker: u8, bytes: &[u8]| {
+        let length = u16::try_from(bytes.len() + 2).expect("the part is small");
+        file.extend([0xff, marker]);
+        file.extend(length.to_be_bytes());
+        file.extend(bytes);
+    };
+    let divisors = [&[0][..], &[1; 64]].concat();
+    part(0xdb, &divisors);
+    let [h1, h2] = height.to_be_bytes();
+    let [w1, w2] = width.to_be_bytes();
+    let first = sampling << 4 | sampling;
+    part(
+        0xc2,
+        &[8, h1, h2, w1, w2, 3, 1, first, 0, 2, 0x11, 0, 3, 0x11, 0],
+    );
+    // One code of one bit, for a difference of 0.
+    part(
+        0xc4,
+        &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    );
+    part(0xda, &[3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
+
+    let side = usize::from(sampling) * 8;
+    let units = usize::from(width).div_ceil(side) * usize::from(height).div_ceil(side);
+    let blocks = units * (usize::from(sampling).pow(2) + 2);
+    file.resize(file.len() + blocks.div_ceil(8), 0);
+    file.extend([0xff, 0xd9]);
     file
 }
 

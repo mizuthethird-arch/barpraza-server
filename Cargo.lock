@@ -1417,6 +1417,7 @@ dependencies = [
  "axum",
  "contracts",
  "image",
+ "moxcms",
  "opentelemetry",
  "serde",
  "serde_json",
