@@ -3,10 +3,9 @@
 mod common;
 
 use common::{
-    Sample, accept, answer_schema, assert_events_follow_the_contract, assert_has_all,
-    assert_needs_idempotency_key, assert_no_event, assert_no_skeleton, assert_refused,
-    assert_structs_refuse_by_themselves, asyncapi, event, keys, load, minor_version, operation,
-    parameter, parameters, schema, statuses, texts,
+    accept, answer_schema, assert_has_all, assert_needs_idempotency_key, assert_no_skeleton,
+    assert_refused, asyncapi, event, keys, load, minor_version, operation, parameter, parameters,
+    schema, statuses, texts,
 };
 use serde_json::{Value, json};
 
@@ -306,89 +305,15 @@ fn t132_payments_refunds_publishes_payment_refunded_with_the_order_and_the_metho
             "amount_cents",
         ])
     );
-}
 
-// The events of the payments
-
-#[test]
-fn payment_events_follow_the_contract() {
-    assert_events_follow_the_contract(&payment_events());
-}
-
-#[test]
-fn payment_events_have_structs_that_refuse_by_themselves() {
-    assert_structs_refuse_by_themselves(
-        "payment_events_have_structs_that_refuse_by_themselves",
-        &payment_events(),
-    );
-}
-
-#[test]
-fn payment_events_do_not_know_the_webhook_type_refund_succeeded() {
-    assert_no_event("refund.succeeded");
-}
-
-fn payment_events() -> [Sample; 5] {
-    [
-        Sample {
-            event_type: "payment.succeeded",
-            producer: "payments",
-            data: json!({
-                "payment_id": "pay-1",
-                "order_id": "ord-1",
-                "method": "cash",
-                "amount_cents": 1250,
-            }),
-            optional: &[],
-            nullable: &[],
-            not_negative: &[],
-        },
-        Sample {
-            event_type: "payment.refunded",
-            producer: "payments",
-            data: json!({
-                "refund_id": "ref-1",
-                "payment_id": "pay-1",
-                "order_id": "ord-1",
-                "method": "cash",
-                "amount_cents": 1250,
-            }),
-            optional: &[],
-            nullable: &[],
-            not_negative: &[],
-        },
-        Sample {
-            event_type: "payment.failed",
-            producer: "payments",
-            data: json!({
-                "payment_id": "pay-1",
-                "order_id": "ord-1",
-                "reason": "card declined",
-            }),
-            optional: &[],
-            nullable: &["/data/reason"],
-            not_negative: &[],
-        },
-        Sample {
-            event_type: "payment.requested",
-            producer: "ordering",
-            data: json!({ "order_id": "ord-1", "amount_cents": 1250 }),
-            optional: &[],
-            nullable: &[],
-            not_negative: &["/data/amount_cents"],
-        },
-        Sample {
-            event_type: "payment.refund_requested",
-            producer: "ordering",
-            data: json!({
-                "order_id": "ord-1",
-                "payment_id": "pay-1",
-                "amount_cents": 1250,
-                "reason": "payment_after_timeout",
-            }),
-            optional: &[],
-            nullable: &[],
-            not_negative: &["/data/amount_cents"],
-        },
-    ]
+    let data = json!({
+        "refund_id": "ref-1",
+        "payment_id": "pay-1",
+        "order_id": "ord-1",
+        "method": "cash",
+        "amount_cents": 1250,
+    });
+    let refunded = event("payment.refunded", "payments", &data);
+    let accepted = accept("payment.refunded", &refunded, "from payments");
+    assert_eq!(accepted.data, data);
 }

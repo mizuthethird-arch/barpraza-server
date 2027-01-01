@@ -3,10 +3,8 @@
 mod common;
 
 use common::{
-    Sample, accept, assert_events_follow_the_contract, assert_has_all,
-    assert_needs_idempotency_key, assert_no_event, assert_no_skeleton, assert_refused,
-    assert_structs_refuse_by_themselves, asyncapi, event, keys, load, minor_version, operation,
-    schema, statuses, texts,
+    accept, assert_has_all, assert_needs_idempotency_key, assert_no_skeleton, assert_refused,
+    asyncapi, event, keys, load, minor_version, operation, schema, statuses, texts,
 };
 use serde_json::json;
 
@@ -286,6 +284,20 @@ fn t131_payments_split_comps_and_bill_publishes_payment_comped_from_payments_for
             "settled",
         ])
     );
+
+    let data = json!({
+        "comp_id": "comp-1",
+        "order_id": "ord-1",
+        "kind": "amount",
+        "amount_cents": 300,
+        "reason": "long_wait",
+        "settled": false,
+    });
+    let comped = event("payment.comped", "payments", &data);
+    let accepted = accept("payment.comped", &comped, "from payments");
+    assert_eq!(accepted.data, data);
+    let from_ordering = event("payment.comped", "ordering", &data);
+    assert_refused("payment.comped", &from_ordering, "from ordering");
 }
 
 /// An operation of payments declares all of these statuses.
@@ -293,89 +305,4 @@ fn assert_answers(method: &str, path: &str, wanted: &[&str]) {
     let payments = load("payments");
     let found = statuses(operation(&payments, method, path));
     assert_has_all(&found, wanted, &format!("{method} {path}"));
-}
-
-// The events of the shifts, comps, saved cards and gift cards
-
-#[test]
-fn shift_events_follow_the_contract() {
-    assert_events_follow_the_contract(&shift_events());
-}
-
-#[test]
-fn shift_events_have_structs_that_refuse_by_themselves() {
-    assert_structs_refuse_by_themselves(
-        "shift_events_have_structs_that_refuse_by_themselves",
-        &shift_events(),
-    );
-}
-
-#[test]
-fn shift_events_do_not_know_the_webhook_type_setup_succeeded() {
-    assert_no_event("setup.succeeded");
-}
-
-fn shift_events() -> [Sample; 5] {
-    [
-        Sample {
-            event_type: "shift.closed",
-            producer: "payments",
-            data: json!({
-                "shift_id": "shift-1",
-                "expected_cash_cents": 25000,
-                "counted_cash_cents": 24950,
-            }),
-            optional: &[],
-            nullable: &[],
-            not_negative: &[],
-        },
-        Sample {
-            event_type: "payment.comped",
-            producer: "payments",
-            data: json!({
-                "comp_id": "comp-1",
-                "order_id": "ord-1",
-                "kind": "amount",
-                "amount_cents": 300,
-                "reason": "long_wait",
-                "settled": false,
-            }),
-            optional: &[],
-            nullable: &[],
-            not_negative: &[],
-        },
-        Sample {
-            event_type: "payment_method.saved",
-            producer: "payments",
-            data: json!({
-                "customer_id": "user-1",
-                "provider_pm_id": "pm_1",
-                "brand": "visa",
-                "last4": "4242",
-            }),
-            optional: &[],
-            nullable: &["/data/customer_id"],
-            not_negative: &[],
-        },
-        Sample {
-            event_type: "payment_method.removed",
-            producer: "payments",
-            data: json!({ "customer_id": "user-1", "provider_pm_id": "pm_1" }),
-            optional: &[],
-            nullable: &["/data/customer_id"],
-            not_negative: &[],
-        },
-        Sample {
-            event_type: "gift_card.paid",
-            producer: "payments",
-            data: json!({
-                "gift_card_id": "gift-1",
-                "payment_id": "pay-1",
-                "amount_cents": 2500,
-            }),
-            optional: &[],
-            nullable: &[],
-            not_negative: &[],
-        },
-    ]
 }

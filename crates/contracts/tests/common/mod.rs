@@ -161,13 +161,13 @@ pub fn assert_no_event(name: &str) {
 }
 
 /// An event with every field that asyncapi.yaml declares.
-/// The lists name fields as JSON pointers, such as /data/items/0/qty.
+/// The lists name places inside of its data, such as items/0/qty.
 pub struct Sample {
     pub event_type: &'static str,
     pub producer: &'static str,
     pub data: Value,
-    /// The contract does not require these fields. It requires every other one.
-    pub optional: &'static [&'static str],
+    /// The contract requires these fields. Every other one may be missing.
+    pub required: &'static [&'static str],
     /// These fields may be null. No other one may.
     pub nullable: &'static [&'static str],
     /// These numbers may not be below zero. Every other one may.
@@ -179,53 +179,93 @@ impl Sample {
         event(self.event_type, self.producer, &self.data)
     }
 
-    fn check(&self, event: &Value, is_allowed: bool, what: &str) {
-        if is_allowed {
-            let accepted = accept(self.event_type, event, what);
-            assert_eq!(json!(accepted), *event, "{}, {what}", self.event_type);
-        } else {
-            assert_refused(self.event_type, event, what);
-        }
+    /// What is wrong when the contract does not accept or refuse the event as it should.
+    fn fault(&self, event: &Value, is_allowed: bool, what: &str) -> Option<String> {
+        let problem = match (events::parse(self.event_type, event), is_allowed) {
+            (Ok(accepted), true) if json!(accepted) == *event => return None,
+            (Err(EventError::Refused { .. }), false) => return None,
+            (Ok(_), true) => "it comes back changed".to_string(),
+            (Ok(_), false) => "it is accepted".to_string(),
+            (Err(error), _) => error.to_string(),
+        };
+        Some(format!("{}, {what}: {problem}", self.event_type))
+    }
+
+    /// The fields of the envelope are all required.
+    fn requires(&self, field: &str) -> bool {
+        in_data(field).is_none_or(|place| self.required.contains(&place))
+    }
+
+    fn with_required_fields_only(&self) -> Value {
+        let full = self.event();
+        let mut fields = fields_in(&full, "");
+        fields.retain(|field| !self.requires(field));
+        fields
+            .iter()
+            .fold(full, |event, field| without_field(&event, field))
     }
 }
 
-/// Changes a full event in one place at a time. The contract accepts or refuses each change.
+/// Changes each full event in one place at a time. The contract accepts or refuses each change.
 pub fn assert_events_follow_the_contract(samples: &[Sample]) {
-    for sample in samples {
-        let full = sample.event();
-        sample.check(&full, true, "every field");
+    assert_no_faults(samples.iter().flat_map(contract_faults).collect());
+}
 
-        let other_producer = with_value(&full, "/producer", json!("intel"));
-        sample.check(&other_producer, false, "produced by intel");
-        let other_type = with_value(&full, "/type", json!("order.lost"));
-        sample.check(&other_type, false, "with another type");
+fn assert_no_faults(faults: Vec<String>) {
+    assert!(
+        faults.is_empty(),
+        "{} faults:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
 
-        for object in objects_in(&full, "") {
-            let unknown = with_unknown_field(&full, &object);
-            sample.check(&unknown, false, &format!("unknown field in {object:?}"));
-        }
-        for field in fields_in(&full, "") {
-            let is_optional = sample.optional.contains(&field.as_str());
-            let missing = without_field(&full, &field);
-            sample.check(&missing, is_optional, &format!("without {field}"));
+fn contract_faults(sample: &Sample) -> Vec<String> {
+    let full = sample.event();
+    // Without a full event that is accepted, a refusal of a changed one says nothing.
+    if let Some(fault) = sample.fault(&full, true, "every field") {
+        return vec![fault];
+    }
 
-            let is_nullable = sample.nullable.contains(&field.as_str());
-            let null = with_value(&full, &field, Value::Null);
-            sample.check(&null, is_nullable, &format!("{field} is null"));
-        }
-        for field in numbers_in(&full) {
-            let may_be_negative = !sample.not_negative.contains(&field.as_str());
-            let rows = [
-                (json!(1250.5), false),
-                (json!(5_000_000_000_i64), true),
-                (json!(-1), may_be_negative),
-            ];
-            for (number, is_allowed) in rows {
-                let changed = with_value(&full, &field, number.clone());
-                sample.check(&changed, is_allowed, &format!("{field} is {number}"));
-            }
+    let mut faults = Vec::new();
+    let mut check = |event: &Value, is_allowed: bool, what: &str| {
+        faults.extend(sample.fault(event, is_allowed, what));
+    };
+    let required_only = sample.with_required_fields_only();
+    check(&required_only, true, "only the required fields");
+    let other_producer = with_value(&full, "/producer", json!("intel"));
+    check(&other_producer, false, "produced by intel");
+    let other_type = with_value(&full, "/type", json!("order.lost"));
+    check(&other_type, false, "with another type");
+
+    for object in objects_in(&full["data"], "/data") {
+        let unknown = with_unknown_field(&full, &object);
+        check(&unknown, false, &format!("unknown field in {object}"));
+    }
+    for field in fields_in(&full, "") {
+        let missing = without_field(&full, &field);
+        let is_optional = !sample.requires(&field);
+        check(&missing, is_optional, &format!("without {field}"));
+
+        let null = with_value(&full, &field, Value::Null);
+        let is_nullable = in_data(&field).is_some_and(|place| sample.nullable.contains(&place));
+        check(&null, is_nullable, &format!("{field} is null"));
+    }
+    for field in numbers_in(&full) {
+        let may_be_negative =
+            !in_data(&field).is_some_and(|place| sample.not_negative.contains(&place));
+        let rows = [
+            (json!(1250.5), false),
+            (json!(1250.0), false),
+            (json!(5_000_000_000_i64), true),
+            (json!(-1), may_be_negative),
+        ];
+        for (number, is_allowed) in rows {
+            let changed = with_value(&full, &field, number.clone());
+            check(&changed, is_allowed, &format!("{field} is {number}"));
         }
     }
+    faults
 }
 
 /// The schema of asyncapi.yaml refuses a bad body before the struct sees it.
@@ -235,7 +275,7 @@ pub fn assert_structs_refuse_by_themselves(name: &str, samples: &[Sample]) {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let is_child = env::var_os("CONTRACTS_DIR").is_some_and(|value| value == folder.as_os_str());
     if is_child {
-        samples.iter().for_each(assert_struct_refuses);
+        assert_no_faults(samples.iter().flat_map(struct_faults).collect());
         return;
     }
 
@@ -267,34 +307,44 @@ fn open_asyncapi() -> String {
     document.to_string()
 }
 
-fn assert_struct_refuses(sample: &Sample) {
+fn struct_faults(sample: &Sample) -> Vec<String> {
     let full = sample.event();
-    sample.check(&full, true, "every field");
+    if let Some(fault) = sample.fault(&full, true, "every field") {
+        return vec![fault];
+    }
 
+    let mut faults = Vec::new();
+    let mut check_refused = |event: &Value, what: &str| {
+        faults.extend(sample.fault(event, false, what));
+    };
     for object in objects_in(&full["data"], "/data") {
         let unknown = with_unknown_field(&full, &object);
-        sample.check(&unknown, false, &format!("unknown field in {object}"));
+        check_refused(&unknown, &format!("unknown field in {object}"));
     }
     for field in fields_in(&full["data"], "/data") {
         let wrong_type = with_value(&full, &field, json!({}));
-        sample.check(&wrong_type, false, &format!("{field} is an object"));
+        check_refused(&wrong_type, &format!("{field} is an object"));
 
         // An Option stands only where the contract allows null or no field.
-        let may_be_empty = [sample.optional, sample.nullable]
-            .concat()
-            .contains(&field.as_str());
-        if !may_be_empty {
+        let is_nullable = in_data(&field).is_some_and(|place| sample.nullable.contains(&place));
+        if sample.requires(&field) && !is_nullable {
             let missing = without_field(&full, &field);
-            sample.check(&missing, false, &format!("without {field}"));
+            check_refused(&missing, &format!("without {field}"));
         }
     }
     for field in numbers_in(&full) {
         let decimal = with_value(&full, &field, json!(1250.5));
-        sample.check(&decimal, false, &format!("{field} is 1250.5"));
+        check_refused(&decimal, &format!("{field} is 1250.5"));
     }
+    faults
 }
 
 // Places in an event, as JSON pointers
+
+/// The place of a field inside of data: items/0/qty for /data/items/0/qty. The envelope has none.
+fn in_data(field: &str) -> Option<&str> {
+    field.strip_prefix("/data/")
+}
 
 /// Every object in a value, also inside of lists. The value itself stands at `place`.
 fn objects_in(value: &Value, place: &str) -> Vec<String> {
