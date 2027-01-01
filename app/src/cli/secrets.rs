@@ -105,6 +105,7 @@ pub fn run() -> ExitCode {
 /// Writes secrets/, docker/mysql/01-databases.sql and env/dev.env below `root`.
 /// A secret that exists is never changed. A wrong one is an error, and then the SQL stays as it was.
 pub fn generate_secrets(root: &Path) -> Result<(), String> {
+    refuse_links(root)?;
     let folder = root.join("secrets");
     create_private_folder(&folder)?;
 
@@ -115,6 +116,23 @@ pub fn generate_secrets(root: &Path) -> Result<(), String> {
     }
     write_databases_sql(root, &folder)?;
     write_settings(root)
+}
+
+/// Refuses a link on the way to a file: the text would land in another place.
+fn refuse_links(root: &Path) -> Result<(), String> {
+    for path in [
+        "secrets",
+        "docker",
+        SQL_FOLDER,
+        SQL_FILE,
+        "env",
+        SETTINGS_FILE,
+    ] {
+        if root.join(path).is_symlink() {
+            return Err(format!("{path} is a link"));
+        }
+    }
+    Ok(())
 }
 
 /// The content of secrets/<name>.txt. A missing file is made first, readable by its owner only.
@@ -361,11 +379,7 @@ fn name_of(line: &str) -> Option<&str> {
 }
 
 /// A folder that only its owner can open, also when it was there before.
-/// A link is refused: it would put the secrets into another folder.
 fn create_private_folder(path: &Path) -> Result<(), String> {
-    if path.is_symlink() {
-        return Err(format!("{} is a link, not a folder", path.display()));
-    }
     fs::create_dir_all(path).map_err(|error| failed(path, error))?;
     set_mode(path, 0o700)
 }
