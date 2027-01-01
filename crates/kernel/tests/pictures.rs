@@ -114,20 +114,42 @@ fn a_tall_photo_stays_in_its_memory() {
 // Noise takes the most memory in WebP. The flat photos above say nothing about it.
 #[test]
 fn a_noisy_photo_stays_in_its_memory() {
-    let noise = noise(1_600 * 14_000 * 3);
-    let jpeg = |height: u32| jpeg_of(&noise[..(1_600 * height * 3) as usize], 1_600, height, 1);
-    let mut clear = Vec::new();
-    let pixels = &noise[..1_600 * 4_500 * 4];
-    let encoder = PngEncoder::new(&mut clear);
-    write(encoder, pixels, (1_600, 4_500), ExtendedColorType::Rgba8, 1);
-
+    let noise = noise(1_600 * 16_000 * 3);
     let mut faults = Vec::new();
-    for (name, file, expected) in [
-        ("noisy", jpeg(7_000), &["1600x7000"][..]),
-        ("noisy_tall", jpeg(14_000), &["None", "1600x14000"]),
-        ("noisy_clear", clear, &["None", "1600x4500"]),
+    for (name, height, colour, bytes_per_pixel, expected) in [
+        (
+            "photo",
+            6_500,
+            ExtendedColorType::Rgb8,
+            3,
+            &["1600x6500"][..],
+        ),
+        (
+            "tall",
+            16_000,
+            ExtendedColorType::Rgb8,
+            3,
+            &["None", "1600x16000"],
+        ),
+        (
+            "clear",
+            4_500,
+            ExtendedColorType::Rgba8,
+            4,
+            &["None", "1600x4500"],
+        ),
     ] {
-        let (sizes, grown) = memory_of(name, &file, &[1600]);
+        // PNG, because the JPEG encoder of a test needs seconds for it.
+        let pixels = &noise[..1_600 * height as usize * bytes_per_pixel];
+        let mut file = Vec::new();
+        write(
+            PngEncoder::new(&mut file),
+            pixels,
+            (1_600, height),
+            colour,
+            1,
+        );
+        let (sizes, grown) = memory_of(&format!("noisy_{name}"), &file, &[1600]);
         if !expected.contains(&sizes.as_str()) || grown >= MEMORY {
             faults.push(format!("{name}: {grown} kB for {sizes}"));
         }
