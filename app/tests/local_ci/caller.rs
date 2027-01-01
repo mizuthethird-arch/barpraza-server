@@ -2,9 +2,19 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::planted::{Checked, Planted, STEPS, assert_no_problems};
+use crate::planted::{Checked, Planted, SCRIPT, STEPS, assert_no_problems, repo_file};
+
+/// The last rule of the Makefile starts the file itself.
+#[test]
+fn the_script_may_be_executed() -> Checked {
+    let file = fs::metadata(repo_file(SCRIPT)).map_err(|error| format!("{SCRIPT}: {error}"))?;
+    let mode = file.permissions().mode();
+    assert_eq!(mode & 0o111, 0o111, "{SCRIPT} is not executable");
+    Ok(())
+}
 
 // Refused before anything is built
 
@@ -32,6 +42,8 @@ fn work_that_is_not_committed_is_refused() -> Checked {
         ("untracked", "new folder/new.txt", &[]),
     ] {
         let planted = Planted::new(&format!("not-committed-{what}"))?;
+        // A caller who hides untracked files must still see the refusal.
+        planted.write("home/.gitconfig", "[status]\n\tshowUntrackedFiles = no\n")?;
         planted.write(&format!("caller/{file}"), "not committed\n")?;
         for command in commands {
             planted.git("caller", command)?;
@@ -58,7 +70,10 @@ fn an_ignored_file_is_not_refused() -> Checked {
 #[test]
 fn a_docker_that_does_not_answer_ends_with_2() -> Checked {
     let planted = Planted::new("no-docker")?;
-    planted.program("stand-ins/docker", "#!/bin/sh\nexit 1\n")?;
+    // The program is there and knows its version, but the service does not run.
+    let client =
+        "#!/bin/sh\ncase \"$*\" in --version | -v | 'compose version') exit 0 ;; esac\nexit 1\n";
+    planted.program("stand-ins/docker", client)?;
     let run = planted.run()?;
     assert_no_problems(&planted.problems_of_stop(&run, 2, "docker does not answer")?);
     Ok(())
@@ -96,6 +111,7 @@ fn the_repository_of_the_caller_stays_as_it_is() -> Checked {
     let folder = folder.to_string_lossy();
     let git = format!("{folder}/.git");
     let index = format!("{git}/index");
+    let objects = format!("{git}/objects");
     // A hook of git sets such variables. Each of them leads git out of the copy.
     let of_git = [("GIT_DIR", &*git), ("GIT_INDEX_FILE", &*index)];
     let mut problems = Vec::new();
@@ -104,6 +120,7 @@ fn the_repository_of_the_caller_stays_as_it_is() -> Checked {
         ("red", "exit 1", 1, &[]),
         ("the variables of a hook", "", 0, &of_git),
         ("GIT_WORK_TREE", "", 0, &[("GIT_WORK_TREE", &*folder)]),
+        ("objects", "", 0, &[("GIT_OBJECT_DIRECTORY", &*objects)]),
     ] {
         planted.step("two", end)?;
         let before = state_of(&planted)?;

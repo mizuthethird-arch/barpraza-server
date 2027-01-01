@@ -40,6 +40,8 @@ fn a_fault_that_only_the_merge_has_is_red() -> Checked {
 #[test]
 fn the_newest_dev_comes_from_the_address_of_origin() -> Checked {
     let planted = Planted::new("moved-dev")?;
+    // A tag of the same name must not take the place of the branch.
+    planted.git("origin", &["tag", "dev"])?;
     planted.commit("origin", "dev.txt", "of dev\n")?;
     assert_no_problems(&problems_of_green(&planted, &[])?);
     Ok(())

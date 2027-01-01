@@ -68,6 +68,17 @@ fn each_red_step_makes_the_run_red() -> Checked {
     Ok(())
 }
 
+/// The summary file is gone, so the script may fail itself. That is never a green run.
+#[test]
+fn an_error_in_the_middle_is_not_green() -> Checked {
+    let planted = Planted::new("error-in-the-middle")?;
+    planted.step("two", "rm \"$GITHUB_STEP_SUMMARY\"; exit 1")?;
+    let run = planted.run()?;
+    assert_ne!(run.code, Some(0), "{}", run.text);
+    assert!(!run.text.contains("green:"), "{}", run.text);
+    Ok(())
+}
+
 #[test]
 fn a_step_that_reads_its_input_gets_nothing_and_takes_no_step_away() -> Checked {
     let planted = Planted::new("input")?;
@@ -148,6 +159,17 @@ fn a_step_of_another_form_stops_the_run() -> Checked {
     Ok(())
 }
 
+/// GitHub runs a step without a name too.
+#[test]
+fn a_step_of_another_form_without_a_name_stops_the_run() -> Checked {
+    let planted = Planted::new("no-name")?;
+    let steps = workflow(&STEPS) + "\n      - run: cargo test\n";
+    planted.commit("caller", WORKFLOW, &steps)?;
+    let run = planted.run()?;
+    assert_no_problems(&planted.problems_of_stop(&run, 2, "cannot run the step")?);
+    Ok(())
+}
+
 #[test]
 fn a_workflow_without_steps_ends_with_2() -> Checked {
     let planted = Planted::new("no-steps")?;
@@ -212,5 +234,17 @@ fn the_output_and_the_summary_of_each_step_are_printed() -> Checked {
         }
     }
     assert_no_problems(&problems);
+    Ok(())
+}
+
+#[test]
+fn odd_names_and_a_summary_without_a_line_end_keep_the_table() -> Checked {
+    let planted = Planted::new("odd-names")?;
+    let names = ["100 %s of * and $HOME", "a \\n in   it", "it's `last`"];
+    let steps = [(names[0], "one"), (names[1], "two"), (names[2], "three")];
+    planted.commit("caller", WORKFLOW, &workflow(&steps))?;
+    planted.step("three", "printf 'no line end' >> \"$GITHUB_STEP_SUMMARY\"")?;
+    let run = planted.run()?;
+    assert_eq!(names_of(&run.rows()?), names, "{}", run.text);
     Ok(())
 }

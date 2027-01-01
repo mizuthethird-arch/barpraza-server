@@ -247,8 +247,9 @@ impl Planted {
             sleep(Duration::from_millis(100));
         }
         let waits = self.path("log/waits").exists();
-        let group = format!("-{}", child.id());
-        Command::new("kill").args(["-INT", "--", &group]).status()?;
+        // The image of the workspace has no program `kill`, but every shell has the word.
+        let order = format!("kill -INT -- -{}", child.id());
+        Command::new("bash").args(["-c", &order]).status()?;
         let run = Run::new(child.wait_with_output()?);
         if waits {
             Ok(run)

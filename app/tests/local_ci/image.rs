@@ -50,18 +50,29 @@ fn only_the_step_of_the_image_sees_the_other_file() -> Checked {
 #[test]
 fn without_the_variable_every_step_sees_the_committed_file() -> Checked {
     let planted = planted_with_image("committed-image")?;
-    let run = planted.run()?;
-    for word in ["one", "ci-image", "two"] {
-        assert_eq!(planted.seen(word, "image")?, COMMITTED_IMAGE, "{word}");
+    // An empty value means that it is not set.
+    for variables in [&[][..], &[("CI_DOCKERFILE", "")]] {
+        let run = planted.run_with(variables)?;
+        assert_eq!(run.code, Some(0), "{variables:?}: {}", run.text);
+        for word in ["one", "ci-image", "two"] {
+            let image = planted.seen(word, "image")?;
+            assert_eq!(image, COMMITTED_IMAGE, "{variables:?}: {word}");
+        }
+        assert!(!run.last_line().contains("CI_DOCKERFILE"), "{}", run.text);
     }
-    assert!(!run.last_line().contains("CI_DOCKERFILE"), "{}", run.text);
     Ok(())
 }
 
 #[test]
 fn a_file_that_does_not_exist_ends_with_2() -> Checked {
     let planted = planted_with_image("no-image")?;
-    let run = planted.run_with(&[("CI_DOCKERFILE", "../nothing.Dockerfile")])?;
-    assert_no_problems(&planted.problems_of_stop(&run, 2, "")?);
+    let mut problems = Vec::new();
+    for (what, file) in [("no file", "../nothing.Dockerfile"), ("a folder", "..")] {
+        let run = planted.run_with(&[("CI_DOCKERFILE", file)])?;
+        for problem in planted.problems_of_stop(&run, 2, "")? {
+            problems.push(format!("{what}: {problem}"));
+        }
+    }
+    assert_no_problems(&problems);
     Ok(())
 }
