@@ -111,6 +111,64 @@ fn a_tall_photo_stays_in_its_memory() {
     assert!(faults.is_empty(), "{faults:#?}");
 }
 
+// Noise takes the most memory in WebP. The flat photos above say nothing about it.
+#[test]
+fn a_noisy_photo_stays_in_its_memory() {
+    let noise = noise(1_600 * 14_000 * 3);
+    let jpeg = |height: u32| jpeg_of(&noise[..(1_600 * height * 3) as usize], 1_600, height, 1);
+    let mut clear = Vec::new();
+    let pixels = &noise[..1_600 * 4_500 * 4];
+    let encoder = PngEncoder::new(&mut clear);
+    write(encoder, pixels, (1_600, 4_500), ExtendedColorType::Rgba8, 1);
+
+    let mut faults = Vec::new();
+    for (name, file, expected) in [
+        ("noisy", jpeg(7_000), &["1600x7000"][..]),
+        ("noisy_tall", jpeg(14_000), &["None", "1600x14000"]),
+        ("noisy_clear", clear, &["None", "1600x4500"]),
+    ] {
+        let (sizes, grown) = memory_of(name, &file, &[1600]);
+        if !expected.contains(&sizes.as_str()) || grown >= MEMORY {
+            faults.push(format!("{name}: {grown} kB for {sizes}"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+// The header says 100 x 100 pixels, and the frame inside has 144 million.
+#[test]
+fn a_webp_with_a_larger_frame_inside_is_refused() {
+    let side = 12_000_u16.to_le_bytes();
+    // A key frame that is shown, with 500,000 bytes for the modes of its blocks. Zeros mean
+    // "as the blocks beside it" everywhere.
+    let start = (500_000_u32 << 5 | 1 << 4).to_le_bytes();
+    let mut frame = [&start[..3], b"\x9d\x01\x2a", &side, &side].concat();
+    frame.resize(4_000_000, 0);
+    let file = webp_file(&[(b"VP8X", &canvas(0)), (b"VP8 ", &frame)]);
+    let (sizes, grown) = memory_of("large_frame", &file, &[100]);
+    assert_eq!(sizes, "None");
+    assert!(grown < 20_000, "{grown} kB for a picture that is refused");
+}
+
+#[tokio::test]
+async fn an_animated_webp_gives_none() {
+    let photo = webp::Encoder::from_rgb(&[90; 100 * 100 * 3], 100, 100).encode(80.0);
+    // The whole file without its own 12 bytes is the chunk with the pixels.
+    let pixels = &photo[12..];
+    let still = webp_file(&[(b"VP8X", &canvas(0)), (b"VP8 ", &pixels[8..])]);
+    assert_eq!(sizes(&copies_of(&still, &[50]).await), [(50, 50)]);
+
+    // At 0, 0 with the size of the canvas, for 100 ms.
+    let frame = [&[0; 6][..], &canvas(0)[4..], &[100, 0, 0, 0], pixels].concat();
+    let animated = webp_file(&[
+        (b"VP8X", &canvas(0b10)),
+        (b"ANIM", &[0; 6]),
+        (b"ANMF", &frame),
+        (b"ANMF", &frame),
+    ]);
+    assert_none(animated, "an animation").await;
+}
+
 // 584 kB that unpack to 600 MB, before anybody asks for a pixel
 #[test]
 fn a_colour_profile_cannot_fill_the_memory() {
@@ -180,6 +238,26 @@ fn a_progressive_jpeg_has_a_lower_limit() {
     assert!(grown < MEMORY, "{grown} kB for {sizes}");
 }
 
+// Here too the decoder keeps its numbers until the last scan, each in twice the bytes.
+#[test]
+fn a_jpeg_with_a_scan_for_each_colour_stays_in_its_memory() {
+    let mut faults = Vec::new();
+    for (width, height, expected, limit) in [
+        (5_000, 4_000, &["1600x1280"][..], MEMORY),
+        // Refused or finished, but never over the limit.
+        (6_000, 5_000, &["None", "1600x1333"], MEMORY),
+        // over the 30 million pixels
+        (6_000, 5_001, &["None"], 20_000),
+    ] {
+        let file = scan_for_each_colour(width, height, 2);
+        let (sizes, grown) = memory_of(&format!("scans_{height}"), &file, &[1600]);
+        if !expected.contains(&sizes.as_str()) || grown >= limit {
+            faults.push(format!("{width}x{height}: {grown} kB for {sizes}"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
 // a photo of an iPhone: without this step its colours come out paler
 #[tokio::test]
 async fn colours_come_out_in_srgb() {
@@ -211,6 +289,34 @@ async fn colours_come_out_in_srgb() {
                 assert!(is_near, "{pixel:?} became {found:?}, not {expected:?}");
             }
         }
+    }
+}
+
+// The photo is worth more than its exact colours.
+#[tokio::test]
+async fn a_profile_that_does_not_fit_leaves_the_photo_as_it_is() {
+    let srgb = ColorProfile::new_srgb().encode();
+    let srgb = srgb.expect("the profile is written");
+    // The kind of its colours stands in these 4 bytes.
+    let of_kind = |kind: &[u8]| [&srgb[..16], kind, &srgb[20..]].concat();
+    let pixel = [187, 105, 62];
+    for (name, profile) in [
+        ("broken", b"this is no profile".to_vec()),
+        ("half", srgb[..srgb.len() / 2].to_vec()),
+        ("grey", of_kind(b"GRAY")),
+        ("CMYK", of_kind(b"CMYK")),
+    ] {
+        let mut photo = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut photo, 95);
+        let set = encoder.set_icc_profile(profile);
+        set.expect("a JPEG has a place for a profile");
+        let pixels = pixel.repeat(64 * 64);
+        write(encoder, &pixels, (64, 64), ExtendedColorType::Rgb8, 1);
+        let copies = webp_copies(photo, &[16], None).await;
+        let copies = copies.unwrap_or_else(|| panic!("{name}: the photo is lost"));
+        let found = read(&copies[0]).get_pixel(8, 8).0;
+        let is_near = pixel.iter().zip(found).all(|(a, b)| b.abs_diff(*a) <= 10);
+        assert!(is_near, "{name}: {pixel:?} became {found:?}");
     }
 }
 
@@ -621,32 +727,49 @@ fn png_of(width: u32, height: u32, colour: ExtendedColorType, bytes_per_pixel: u
     file
 }
 
+/// The same numbers each time, without a pattern that an encoder could use.
+fn noise(bytes: usize) -> Vec<u8> {
+    let mut state = 1_u64;
+    let numbers = (0..650_003).flat_map(|_| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.to_le_bytes()
+    });
+    let piece: Vec<u8> = numbers.collect();
+    // Repeated, because this loop is slow in a test. WebP looks back 1 million pixels, not 1.3.
+    let mut noise = piece.repeat(bytes.div_ceil(piece.len()));
+    noise.truncate(bytes);
+    noise
+}
+
+/// A WebP file of these chunks.
+fn webp_file(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut content = b"WEBP".to_vec();
+    for (name, chunk) in chunks {
+        content.extend(*name);
+        content.extend(u32_bytes(chunk.len()));
+        content.extend(*chunk);
+        content.resize(content.len().next_multiple_of(2), 0);
+    }
+    [b"RIFF", &u32_bytes(content.len())[..], &content].concat()
+}
+
+fn u32_bytes(length: usize) -> [u8; 4] {
+    u32::try_from(length).expect("it is small").to_le_bytes()
+}
+
+/// The header of a WebP file of 100 x 100 pixels. Each side is written less one.
+fn canvas(flags: u8) -> [u8; 10] {
+    [flags, 0, 0, 0, 99, 0, 0, 99, 0, 0]
+}
+
 /// A grey picture as a progressive JPEG with three colours, written by hand because `image` has no
 /// encoder for it. `sampling` is 1 for full colours and 2 for one colour for 2 x 2 pixels, as
 /// cameras do. One scan with the mean of each block: each is the one-bit code for "as before".
 fn progressive(width: u16, height: u16, sampling: u8) -> Vec<u8> {
-    let mut file = vec![0xff, 0xd8];
-    let mut part = |marker: u8, bytes: &[u8]| {
-        let length = u16::try_from(bytes.len() + 2).expect("the part is small");
-        file.extend([0xff, marker]);
-        file.extend(length.to_be_bytes());
-        file.extend(bytes);
-    };
-    let divisors = [&[0][..], &[1; 64]].concat();
-    part(0xdb, &divisors);
-    let [h1, h2] = height.to_be_bytes();
-    let [w1, w2] = width.to_be_bytes();
-    let first = sampling << 4 | sampling;
-    part(
-        0xc2,
-        &[8, h1, h2, w1, w2, 3, 1, first, 0, 2, 0x11, 0, 3, 0x11, 0],
-    );
-    // One code of one bit, for a difference of 0.
-    part(
-        0xc4,
-        &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    );
-    part(0xda, &[3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
+    let mut file = jpeg_start(0xc2, width, height, sampling);
+    add_part(&mut file, 0xda, &[3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
 
     let side = usize::from(sampling) * 8;
     let units = usize::from(width).div_ceil(side) * usize::from(height).div_ceil(side);
@@ -654,6 +777,52 @@ fn progressive(width: u16, height: u16, sampling: u8) -> Vec<u8> {
     file.resize(file.len() + blocks.div_ceil(8), 0);
     file.extend([0xff, 0xd9]);
     file
+}
+
+/// The same picture as a usual JPEG, but each colour comes in a scan of its own.
+fn scan_for_each_colour(width: u16, height: u16, sampling: u8) -> Vec<u8> {
+    let mut file = jpeg_start(0xc0, width, height, sampling);
+    for (colour, pixels_for_one) in [(1, 1), (2, sampling), (3, sampling)] {
+        add_part(&mut file, 0xda, &[1, colour, 0, 0, 63, 0]);
+        let side = usize::from(pixels_for_one) * 8;
+        let blocks = usize::from(width).div_ceil(side) * usize::from(height).div_ceil(side);
+        // Two bits: the mean is as before, and there are no details.
+        file.resize(file.len() + (blocks * 2).div_ceil(8), 0);
+    }
+    file.extend([0xff, 0xd9]);
+    file
+}
+
+/// All parts in front of the pixels. `frame` is the marker for the kind of the JPEG.
+fn jpeg_start(frame: u8, width: u16, height: u16, sampling: u8) -> Vec<u8> {
+    let mut file = vec![0xff, 0xd8];
+    let divisors = [&[0][..], &[1; 64]].concat();
+    add_part(&mut file, 0xdb, &divisors);
+    let [h1, h2] = height.to_be_bytes();
+    let [w1, w2] = width.to_be_bytes();
+    let first = sampling << 4 | sampling;
+    add_part(
+        &mut file,
+        frame,
+        &[8, h1, h2, w1, w2, 3, 1, first, 0, 2, 0x11, 0, 3, 0x11, 0],
+    );
+    // One code of one bit, in the table for the means and in the one for the details: a difference
+    // of 0, and the end of the block.
+    for table in [0, 0x10] {
+        add_part(
+            &mut file,
+            0xc4,
+            &[table, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        );
+    }
+    file
+}
+
+fn add_part(file: &mut Vec<u8>, marker: u8, bytes: &[u8]) {
+    let length = u16::try_from(bytes.len() + 2).expect("the part is small");
+    file.extend([0xff, marker]);
+    file.extend(length.to_be_bytes());
+    file.extend(bytes);
 }
 
 /// A small JPEG whose header claims another size.
