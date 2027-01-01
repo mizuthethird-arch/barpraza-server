@@ -78,11 +78,51 @@ const SECRETS: [&str; 21] = [
     "whatsapp_verify_token",
 ];
 
-/// The folders with the real secrets. The SQL in docker/mysql holds the passwords of the users.
-const SECRET_FOLDERS: [&str; 2] = ["secrets", "docker/mysql"];
+/// The secrets that the server reads, beside the password of each schema.
+const SERVER_SECRETS: [&str; 19] = [
+    "channels_encryption_key",
+    "content_instagram_token",
+    "customer_phone_pepper",
+    "gift_card_code_secret",
+    "google_business_token",
+    "jwt_active_kid",
+    "jwt_public_keys",
+    "jwt_signing_keys",
+    "magic_link_code_pepper",
+    "mfa_secret_key",
+    "payments_sim_webhook_secret",
+    "print_token_kitchen",
+    "recipient_hash_salt",
+    "sms_auth_token",
+    "vapid_private_key",
+    "vapid_public_key",
+    "whatsapp_app_secret",
+    "whatsapp_token",
+    "whatsapp_verify_token",
+];
+
+/// The mounts of a container with the repository. The two tmpfs hide the real secrets:
+/// the SQL in docker/mysql holds the passwords of the users.
+const REPOSITORY_MOUNTS: [&str; 4] = [
+    ".:/workspace",
+    "cargo-registry:/usr/local/cargo/registry",
+    "tmpfs:/workspace/secrets",
+    "tmpfs:/workspace/docker/mysql",
+];
+
+/// Keys that bring files or settings into a service past its lists of volumes and secrets.
+/// With the short key tmpfs, `docker compose run --volume` cannot replace the mount.
+const SIDE_WAYS: [&str; 5] = ["tmpfs", "configs", "volumes_from", "extends", "<<"];
 
 /// Ends of the names whose value is a secret.
-const SECRET_NAMES: [&str; 4] = ["PASSWORD", "SIGNING_KEYS", "PEPPER", "INTERNAL_KEY"];
+const SECRET_NAMES: [&str; 7] = [
+    "PASSWORD", "SECRET", "KEY", "KEYS", "TOKEN", "PEPPER", "SALT",
+];
+
+/// The one right health check of mysql. `mysqladmin ping` is green even with a wrong password,
+/// and the process list shows a password behind -p. Compose turns $$ into $.
+const MYSQL_CHECK: &str = "MYSQL_PWD=$$(cat /run/secrets/mysql_root_password) \
+     mysql -h 127.0.0.1 -uroot -e 'select 1'";
 
 // compose.yaml infra
 
@@ -168,10 +208,18 @@ fn compose_yaml_infra_binds_every_published_port_to_127_0_0_1_except_caddy_which
 #[test]
 fn compose_yaml_infra_gives_every_infra_container_a_healthcheck() {
     let compose = read_compose();
+    let mut faults = Vec::new();
     for name in RUNNING {
-        let test = at(service(&compose, name), &["healthcheck", "test"]);
-        assert!(!is_empty(test), "{name} has no health check");
+        let service = service(&compose, name);
+        if !is_empty(at(service, &["healthcheck", "disable"])) {
+            faults.push(format!("{name}: the health check has the key disable"));
+        }
+        let check = texts(at(service, &["healthcheck", "test"])).join(" ");
+        if is_always_green(&check) {
+            faults.push(format!("{name}: the health check {check:?} proves nothing"));
+        }
     }
+    assert_no_faults(&faults);
 }
 
 // compose.yaml secrets
@@ -201,16 +249,91 @@ fn compose_yaml_secrets_keeps_secrets_out_of_environment_values() {
         "mysql does not read its password from the secret file"
     );
 
-    // A setting is written as NAME=value or as NAME: value.
-    for line in read_text(COMPOSE_FILE).lines() {
-        for name in SECRET_NAMES {
-            assert!(
-                !line.contains(&format!("{name}=")) && !line.contains(&format!("{name}:")),
-                "{COMPOSE_FILE} gives a secret as a value: {}",
-                line.trim()
-            );
+    let mut settings = Vec::new();
+    add_settings_of(&compose, &mut settings);
+    settings.extend(settings_of_example());
+    let mut faults = Vec::new();
+    for (name, value) in settings {
+        let secret = name.strip_suffix("_FILE").unwrap_or(&name);
+        let is_secret = SECRET_NAMES.iter().any(|end| secret.ends_with(end));
+        let is_file = secret != name && value.starts_with("/run/secrets/");
+        if is_secret && !is_file {
+            faults.push(format!("{name} is not the path of a file in /run/secrets"));
         }
     }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn every_service_has_only_its_own_mounts_and_secrets() {
+    let compose = read_compose();
+    let migrator_passwords = SCHEMAS.map(migrator_password_of).to_vec();
+    let mut server_secrets = SCHEMAS.map(password_of).to_vec();
+    server_secrets.extend(SERVER_SECRETS.map(String::from));
+    let root_password = vec!["mysql_root_password".to_string()];
+    let mysql_mounts = [
+        "./docker/mysql/01-databases.sql:/docker-entrypoint-initdb.d/01-databases.sql",
+        "mysql-data:/var/lib/mysql",
+    ];
+
+    // The service, all of its mounts and all of its secrets.
+    let table: [(&str, &[&str], Vec<String>); 9] = [
+        ("workspace", &REPOSITORY_MOUNTS, vec![]),
+        ("migrate", &REPOSITORY_MOUNTS, migrator_passwords),
+        ("server", &REPOSITORY_MOUNTS, server_secrets),
+        ("caddy", &["caddy-data:/data"], vec![]),
+        ("mysql", &mysql_mounts, root_password),
+        ("seaweedfs", &["seaweedfs-data:/data"], vec![]),
+        ("seaweedfs-init", &[], vec![]),
+        ("mailpit", &[], vec![]),
+        ("lgtm", &["lgtm-data:/data"], vec![]),
+    ];
+
+    let mut faults = Vec::new();
+    for (name, service) in services(&compose) {
+        let Some((_, mounts, secrets)) = table.iter().find(|row| row.0 == name) else {
+            faults.push(format!("{name} is not in the table of this test"));
+            continue;
+        };
+        let found = list_at(service, "volumes").iter().map(mount_of).collect();
+        let expected = mounts.iter().map(|mount| mount.to_string()).collect();
+        for difference in differences(found, expected) {
+            faults.push(format!("{name}: the mount {difference}"));
+        }
+        for difference in differences(sources_of(service), secrets.clone()) {
+            faults.push(format!("{name}: the secret {difference}"));
+        }
+        for key in SIDE_WAYS {
+            if at(service, &[key]).is_some() {
+                faults.push(format!("{name} has the key {key}"));
+            }
+        }
+    }
+
+    // A volume by name can be a folder of the machine too, with driver_opts.
+    let volumes = at(&compose, &["volumes"]).and_then(YamlOwned::as_mapping);
+    for (name, options) in volumes.into_iter().flatten() {
+        if !options.is_null() {
+            let name = name.as_str().unwrap_or_default();
+            faults.push(format!("the volume {name} has options"));
+        }
+    }
+    assert_no_faults(&faults);
+}
+
+#[test]
+fn settings_of_the_server_name_every_secret_file_it_gets() {
+    let compose = read_compose();
+    let targets = secrets_of(service(&compose, "server")).into_iter();
+    let files = targets.map(|(_, target)| format!("/run/secrets/{target}"));
+    let settings = settings_of_example().into_iter();
+    let paths = settings
+        .filter(|(name, _)| name.ends_with("_FILE"))
+        .map(|(_, path)| path);
+
+    // Too much: server does not get the file. Missing: no setting names it.
+    let faults = differences(paths.collect(), files.collect());
+    assert_no_faults(&faults);
 }
 
 // compose.yaml profiles
@@ -229,12 +352,6 @@ fn compose_yaml_profiles_gives_only_its_own_database_secrets_and_waits_for_mysql
             "{schema}: server has no secret with source and target {expected:?}"
         );
     }
-    let own: BTreeSet<String> = SCHEMAS.map(password_of).into();
-    let found: BTreeSet<String> = sources_of(server)
-        .into_iter()
-        .filter(|name| name.starts_with("db_") || name.starts_with("mysql_"))
-        .collect();
-    assert_eq!(found, own, "the database secrets of server");
     assert_eq!(condition(server, "mysql"), Some("service_healthy"));
 }
 
@@ -352,15 +469,9 @@ fn service_migrate_jobs_in_compose_yaml_has_no_job_for_which_has_no_database() {
 fn limits_of_the_local_stack_lets_one_client_address_place_enough_orders_for_a_whole_e2e_run_since_every_test()
  {
     let name = "ORDERS_PER_IP_PER_HOUR";
-    assert!(
-        repo_path(SETTINGS_FILE).is_file(),
-        "there is no {SETTINGS_FILE}"
-    );
-    let text = read_text(SETTINGS_FILE);
-    let limit: Option<u32> = text
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .find(|(key, _)| *key == name)
+    let limit: Option<u32> = settings_of_example()
+        .into_iter()
+        .find(|(key, _)| key == name)
         .and_then(|(_, value)| value.parse().ok());
     assert!(limit >= Some(500), "{name} is {limit:?}, not 500 or more");
 }
@@ -384,41 +495,22 @@ fn mysql_has_room_for_the_reports() {
 #[test]
 fn mysql_health_check_signs_in_with_the_root_password() {
     let compose = read_compose();
-    let check = texts(at(service(&compose, "mysql"), &["healthcheck", "test"])).join(" ");
-    // Without quotes the words are the same in every way to write them.
-    let plain = check.replace(['"', '\''], " ");
-    let words: Vec<&str> = plain.split_whitespace().collect();
-    let mut problems = Vec::new();
+    let check = texts(at(service(&compose, "mysql"), &["healthcheck", "test"]));
+    assert_eq!(check, ["CMD-SHELL", MYSQL_CHECK], "the check of mysql");
+}
 
-    if plain.contains("mysqladmin") {
-        problems.push("mysqladmin ping is green even with a wrong password");
-    }
-    if !words
-        .iter()
-        .any(|word| *word == "mysql" || word.ends_with("/mysql"))
-    {
-        problems.push("the client mysql is not called");
-    }
-    if !is_host_127_0_0_1(&words) {
-        problems.push("no -h 127.0.0.1: the first start answers on the socket before it is ready");
-    }
-    if !words.join(" ").to_lowercase().contains("select 1") {
-        problems.push("no select 1: nothing is asked behind the login");
-    }
-    if words
-        .iter()
-        .any(|word| word.starts_with("-p") || word.starts_with("--password"))
-    {
-        problems.push("the password stands behind -p, where the process list shows it");
-    }
-    if !plain.contains("MYSQL_PWD=") || !plain.contains("/run/secrets/mysql_root_password") {
-        problems.push("MYSQL_PWD does not get the password of /run/secrets/mysql_root_password");
-    }
-    assert!(
-        problems.is_empty(),
-        "mysql: the health check {check:?} is not right:\n{}",
-        problems.join("\n")
-    );
+// seaweedfs
+
+#[test]
+fn seaweedfs_init_makes_the_four_buckets() {
+    let compose = read_compose();
+    let buckets: BTreeSet<&str> = words_of(service(&compose, "seaweedfs-init"))
+        .into_iter()
+        .map(|word| word.trim_matches(|sign: char| !sign.is_alphanumeric()))
+        .filter(|word| word.starts_with("bp-"))
+        .collect();
+    let expected = ["bp-media", "bp-photos", "bp-exports", "bp-invoices"];
+    assert_eq!(buckets, BTreeSet::from(expected), "the buckets");
 }
 
 // No secret in an image or in the wrong container
@@ -442,40 +534,6 @@ fn image_build_gets_no_file_of_the_docker_folder() {
     let text = read_text("docker/.dockerignore");
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines, ["*"], "docker/.dockerignore is not the one line *");
-}
-
-#[test]
-fn containers_with_the_repository_do_not_see_the_secret_folders() {
-    let compose = read_compose();
-    let mut problems = Vec::new();
-    for name in BUILT {
-        let service = service(&compose, name);
-        for folder in SECRET_FOLDERS {
-            let target = format!("/workspace/{folder}");
-            let types: Vec<&str> = list_at(service, "volumes")
-                .iter()
-                .filter(|volume| target_of(volume) == target)
-                .map(|volume| text_at(volume, &["type"]).unwrap_or("the short form"))
-                .collect();
-            if types != ["tmpfs"] {
-                problems.push(format!(
-                    "{name}: volumes must hide {target} with one tmpfs, but has {types:?}"
-                ));
-            }
-
-            let short_key = texts(at(service, &["tmpfs"]));
-            if short_key.iter().any(|entry| entry.starts_with(&target)) {
-                problems.push(format!(
-                    "{name}: the short key tmpfs: has {target}, so --volume cannot replace it"
-                ));
-            }
-        }
-    }
-    assert!(
-        problems.is_empty(),
-        "{COMPOSE_FILE} shows secrets:\n{}",
-        problems.join("\n")
-    );
 }
 
 #[test]
@@ -635,19 +693,64 @@ fn words_of(service: &YamlOwned) -> Vec<&str> {
         .collect()
 }
 
-/// The path in the container, of `source:/path:ro` or `target: /path`.
-fn target_of(volume: &YamlOwned) -> &str {
-    let short = volume.as_str().and_then(|text| text.split(':').nth(1));
-    let target = short.or(text_at(volume, &["target"])).unwrap_or_default();
-    target.trim_end_matches('/')
+/// source:target, as `.:/workspace`. A tmpfs has no source.
+fn mount_of(volume: &YamlOwned) -> String {
+    let (source, target) = if let Some(text) = volume.as_str() {
+        let mut parts = text.split(':');
+        (parts.next(), parts.next())
+    } else if text_at(volume, &["type"]) == Some("tmpfs") {
+        (Some("tmpfs"), text_at(volume, &["target"]))
+    } else {
+        (text_at(volume, &["source"]), text_at(volume, &["target"]))
+    };
+    let [source, target] = [source, target].map(|path| path.unwrap_or("nothing"));
+    format!("{source}:{target}")
 }
 
-/// True for `-h 127.0.0.1`, `-h127.0.0.1`, `--host 127.0.0.1` and `--host=127.0.0.1`.
-fn is_host_127_0_0_1(words: &[&str]) -> bool {
-    let in_two_words = words
-        .windows(2)
-        .any(|pair| matches!(pair, ["-h" | "--host", "127.0.0.1"]));
-    in_two_words || words.contains(&"-h127.0.0.1") || words.contains(&"--host=127.0.0.1")
+/// True for no check, for NONE, and for a check whose last command always works.
+fn is_always_green(check: &str) -> bool {
+    let words: Vec<&str> = check
+        .split(|sign: char| sign.is_whitespace() || ";|&'\"".contains(sign))
+        .filter(|word| !word.is_empty())
+        .collect();
+    matches!(
+        words.as_slice(),
+        [] | ["NONE", ..] | [.., "true" | "/bin/true" | ":"] | [.., "exit", "0"]
+    )
+}
+
+// Settings
+
+/// Adds name and value of each setting: `NAME: value`, and `NAME=value` in a text.
+fn add_settings_of(value: &YamlOwned, settings: &mut Vec<(String, String)>) {
+    if let Some(mapping) = value.as_mapping() {
+        for (name, value) in mapping {
+            if !value.is_mapping() && !value.is_sequence() {
+                let [name, value] = [name, value].map(|text| text.as_str().unwrap_or_default());
+                settings.push((name.to_string(), value.to_string()));
+            }
+            add_settings_of(value, settings);
+        }
+    } else if let YamlOwned::Sequence(list) = value {
+        for entry in list {
+            add_settings_of(entry, settings);
+        }
+    } else if let Some(text) = value.as_str() {
+        let pairs = text
+            .split_whitespace()
+            .filter_map(|word| word.split_once('='));
+        settings.extend(pairs.map(|(name, value)| (name.to_string(), value.to_string())));
+    }
+}
+
+/// Name and value of each setting in env/dev.env.example.
+fn settings_of_example() -> Vec<(String, String)> {
+    read_text(SETTINGS_FILE)
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+        .collect()
 }
 
 /// Compose takes one text or a list of texts.
@@ -682,6 +785,27 @@ fn list_at<'a>(value: &'a YamlOwned, key: &str) -> &'a [YamlOwned] {
 /// True when the key is missing or has no value.
 fn is_empty(value: Option<&YamlOwned>) -> bool {
     value.is_none_or(YamlOwned::is_null)
+}
+
+// Checks
+
+/// One line for each entry that only one of the two lists has. An entry can be there twice.
+fn differences(found: Vec<String>, mut expected: Vec<String>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for entry in found {
+        match expected.iter().position(|other| *other == entry) {
+            Some(index) => {
+                expected.remove(index);
+            }
+            None => lines.push(format!("{entry} is too much")),
+        }
+    }
+    lines.extend(expected.iter().map(|entry| format!("{entry} is missing")));
+    lines
+}
+
+fn assert_no_faults(faults: &[String]) {
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 // Files
