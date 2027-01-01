@@ -215,6 +215,14 @@ fn run_that_measures_nothing_is_red() -> Checked {
     let run = planted.run_script(SCRIPT, &[])?;
     assert!(run.is_red(), "no crate is measured: {}", run.text);
 
+    // make is called for these two, but they have no line to measure.
+    add_trait_crate(&planted, "app")?;
+    add_trait_crate(&planted, "crates/kernel")?;
+    let run = planted.assert_red("a run with only traits", SCRIPT, &[])?;
+    assert_row(&run.summary, ["app", "-", "75", "no code yet"]);
+    assert_row(&run.summary, ["kernel", "-", "75", "no code yet"]);
+
+    planted.answer("kernel", &table("98.76"), 0)?;
     planted.write("crates/kernel/src/lib.rs", "fn start() {}\n")?;
     let run = planted.run_script(SCRIPT, &[])?;
     assert!(run.is_green(), "one crate is measured: {}", run.text);
@@ -263,7 +271,10 @@ fn crate_without_a_line_to_measure_has_no_code_yet() -> Checked {
     // Only the lines count, not the regions and the functions.
     let only_lines = "TOTAL 3 0 100.00% 1 0 100.00% 0 0 - 0 0 -\n";
     let long = format!("{}{NOTHING_TO_MEASURE}{}", long_text(), long_text());
-    for output in [NOTHING_TO_MEASURE, only_lines, &long] {
+    // Only at the start of a line these words mean that a test failed.
+    let words =
+        format!("the words test result: FAILED and error: test failed\n{NOTHING_TO_MEASURE}");
+    for output in [NOTHING_TO_MEASURE, only_lines, &long, &words] {
         for code in [0, 1, 2, 101] {
             planted.answer("kernel", output, code)?;
             let run = planted.run_script(SCRIPT, &[])?;
@@ -295,25 +306,13 @@ fn crate_without_a_line_to_measure_hides_no_red_one() -> Checked {
     Ok(())
 }
 
-#[test]
-fn run_with_only_crates_without_a_line_to_measure_is_red() -> Checked {
-    let planted = workspace("coverage-only-traits", &[])?;
-    add_trait_crate(&planted, "app")?;
-    add_trait_crate(&planted, "crates/kernel")?;
-    let run = planted.assert_red("a run that measures nothing", SCRIPT, &[])?;
-    assert_row(&run.summary, ["app", "-", "75", "no code yet"]);
-    assert_row(&run.summary, ["kernel", "-", "75", "no code yet"]);
-
-    planted.answer("kernel", &table("98.76"), 0)?;
-    let run = planted.run_script(SCRIPT, &[])?;
-    assert!(run.is_green(), "one crate is measured: {}", run.text);
-    Ok(())
-}
-
-/// Only 0 lines and `-` in the row TOTAL mean that there is nothing to measure.
+/// Only 0 lines and `-` in the last row TOTAL mean that there is nothing to measure, and only
+/// when no test failed: a failing test can print such a row itself.
 #[test]
 fn table_that_only_looks_empty_is_red() -> Checked {
     let planted = workspace("coverage-looks-empty", &["app", "crates/kernel"])?;
+    let failed = "test result: FAILED. 0 passed; 1 failed\n";
+    let real_row_behind = format!("{NOTHING_TO_MEASURE}{}", table("45.67"));
     for output in [
         "",
         "lib.rs 0 0 - 0 0 - 0 0 - 0 0 -\n",
@@ -323,8 +322,13 @@ fn table_that_only_looks_empty_is_red() -> Checked {
         "TOTAL 0 0 - 0 0 - 7 7 - 0 0 -\n",
         "TOTAL 0 0 - 0 0 - 7 7 0.00% 0 0 -\n",
         "TOTAL 0 0 - 0 0 - 10 0 100.00% 0 0 -\n",
+        &format!("{NOTHING_TO_MEASURE}{failed}"),
+        &format!("{NOTHING_TO_MEASURE}error: test failed\n"),
+        &format!("{failed}{NOTHING_TO_MEASURE}{}", long_text()),
+        &real_row_behind,
     ] {
         planted.answer("kernel", output, 2)?;
+        let output: String = output.chars().take(100).collect();
         let run = planted.assert_red(&format!("the output {output:?}"), SCRIPT, &[])?;
         let mut rows = rows(HEADER, &run.summary);
         rows.retain(|row| row[0] == "kernel");
