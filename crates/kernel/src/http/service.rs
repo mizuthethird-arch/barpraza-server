@@ -5,8 +5,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Request};
-use axum::http::{Extensions, HeaderMap, StatusCode};
-use axum::middleware::{from_fn, map_request};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
+use axum::middleware::{from_fn, map_request, map_response};
+use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -70,7 +71,7 @@ pub fn create_service(options: ServiceOptions, routes: Router) -> Router {
     } = options;
     let trust_proxy = Arc::new(trust_proxy);
 
-    Router::new()
+    let service = Router::new()
         .route("/healthz", get(healthz))
         .route("/api/health-check", get(healthz))
         .route("/readyz", get(move || readyz(ping, ping_bus)))
@@ -84,7 +85,21 @@ pub fn create_service(options: ServiceOptions, routes: Router) -> Router {
             let trust_proxy = trust_proxy.clone();
             async move { with_client_ip(request, &trust_proxy) }
         }))
-        .layer(from_fn(request_log))
+        .layer(from_fn(request_log));
+
+    // axum adds `Allow` to a 404 for another method after all layers of the router have run. So a
+    // second router around it takes the header away.
+    Router::new()
+        .fallback_service(service)
+        .layer(map_response(without_allow_on_404))
+}
+
+/// On a 404 the header would show that the path exists. Every other answer keeps its own.
+async fn without_allow_on_404(mut response: Response) -> Response {
+    if response.status() == StatusCode::NOT_FOUND {
+        response.headers_mut().remove(header::ALLOW);
+    }
+    response
 }
 
 async fn healthz() -> Json<Value> {
