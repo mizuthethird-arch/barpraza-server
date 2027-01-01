@@ -89,6 +89,12 @@ async fn startmysql_removes_the_database_on_drop() {
         // Nor the one that keeps the rows.
         assert!(databases(&server, &name).await.is_empty());
     }
+
+    // The next test of the file finds its database all the same.
+    let again = dropped_file::database(tables()).await;
+    let roles = texts(&again.pool, "SELECT name FROM roles ORDER BY id").await;
+    assert_eq!(roles, ["Owner", "Floor"]);
+    again.drop().await;
 }
 
 #[tokio::test]
@@ -191,6 +197,14 @@ async fn migrationroundtrip_fails_when_a_down_script_leaves_a_table_behind() {
     );
     // Also after an error.
     assert_nothing_left("left_items").await;
+
+    let view = folder(
+        "leaves_a_view",
+        &[("0001_view", "CREATE VIEW left_view AS SELECT 1 AS one;", "")],
+    );
+    let result = folder_round_trip(&view).await;
+    let expected = "tables left after down: left_view".to_string();
+    assert_eq!(result, Err(expected));
 }
 
 #[tokio::test]
@@ -449,6 +463,12 @@ async fn round_trip_names_a_missing_key() {
             "one_left",
             format!("{inbox}{keys}{add_inbox}"),
             vec![no_keys],
+        ),
+        // The clean-up can use a key only when it begins with the column.
+        (
+            "second_column",
+            format!("{inbox}CREATE INDEX a ON inbox (id, received_at);"),
+            vec![no_inbox],
         ),
         // A module without the other table, such as identity, is right.
         ("only_inbox", format!("{inbox}{add_inbox}"), vec![]),
