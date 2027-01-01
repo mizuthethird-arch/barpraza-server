@@ -9,10 +9,12 @@ use axum::body::to_bytes;
 use axum::response::IntoResponse;
 use kernel::error::{AppError, ErrorCode};
 use kernel::workers::{guarded, supervise};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tracing::{Instrument, Level};
 
-use super::tools::{ROUND, SECRET, free, run, run_with_log};
+use super::tools::{
+    Gate, Log, ROUND, SECRET, free, run, run_on_threads, run_with_log, wait_for, wait_until,
+};
 
 /// The text of a panic that no worker and no guarded work has.
 const OUTSIDE: &str = "outside of a worker";
@@ -219,6 +221,70 @@ fn every_panic_keeps_its_own_place() {
         assert_eq!(lines.len(), 1, "{log:?}");
         assert!(lines[0].contains(&place), "{name} is at {place}: {log:?}");
     }
+}
+
+// the worker is aborted while its message computes, and then the message panics
+#[test]
+fn message_of_an_aborted_round_leaves_its_line() {
+    run_on_threads(|log| async move {
+        let (open, gate) = Gate::new();
+        let messages = gate.messages.clone();
+        let line = Arc::new(AtomicU32::new(0));
+        let place = line.clone();
+        let worker = supervise("gives-a-message-up", move || {
+            let (gate, line) = (gate.clone(), line.clone());
+            async move {
+                let message = async move {
+                    gate.block();
+                    odd_message::<()>(&line)
+                };
+                guarded(message).await.expect_err("the message panics");
+            }
+        });
+        wait_for(&messages, 1).await;
+        worker.abort();
+        // The round ends, and nobody waits for its message any more.
+        sleep(ROUND).await;
+        drop(open);
+        // No second round, so no second message.
+        worker.stop().await;
+
+        let line = only_line(&log).await;
+        assert!(line.contains("gives-a-message-up"), "{line}");
+        assert!(line.contains(&place_of(&place)), "{line}");
+        assert!(!line.contains(SECRET), "{line}");
+    });
+}
+
+// the same for work whose caller waits no longer
+#[test]
+fn work_after_a_timeout_leaves_its_line() {
+    run_on_threads(|log| async move {
+        let (open, gate) = Gate::new();
+        let messages = gate.messages.clone();
+        let line = Arc::new(AtomicU32::new(0));
+        let place = line.clone();
+        let work = guarded(async move {
+            gate.block();
+            odd_message::<()>(&line)
+        });
+        assert!(timeout(ROUND * 2, work).await.is_err(), "the work goes on");
+        assert_eq!(messages.started(), 1, "the work has begun");
+        drop(open);
+
+        let line = only_line(&log).await;
+        assert!(line.contains(&place_of(&place)), "{line}");
+        assert!(!line.contains(SECRET), "{line}");
+    });
+}
+
+/// Waits for a line in the log, and a little longer for a second one.
+async fn only_line(log: &Log) -> String {
+    wait_until(|| !log.lines().is_empty()).await;
+    sleep(ROUND).await;
+    let lines = log.lines();
+    assert_eq!(lines.len(), 1, "one line for the panic: {lines:?}");
+    lines[0].clone()
 }
 
 fn cause_of(error: &AppError) -> String {

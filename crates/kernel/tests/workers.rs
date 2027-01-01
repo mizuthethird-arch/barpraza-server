@@ -7,7 +7,9 @@ use std::time::Duration;
 use kernel::workers::{Worker, guarded, lock, supervise};
 use tokio::time::{Instant, sleep, timeout};
 
-use workers::tools::{LOG_LOCK, ROUND, Rounds, SECRET, free, is_stopped, run, start};
+use workers::tools::{
+    Gate, LOG_LOCK, ROUND, Rounds, SECRET, free, is_stopped, run, run_on_threads, start, wait_for,
+};
 
 // In a crate root `mod workers;` alone would mean this very file.
 #[path = "workers/mod.rs"]
@@ -290,6 +292,34 @@ fn rounds_of_one_worker_never_overlap() {
     result.expect("the test ends");
 }
 
+// nor do their messages: work in guarded() that blocks goes on after its round was aborted
+#[test]
+fn message_that_blocks_holds_the_next_round_back() {
+    run_on_threads(|_| async {
+        let (open, gate) = Gate::new();
+        let messages = gate.messages.clone();
+        let worker = supervise("aborted-with-a-message", move || {
+            let gate = gate.clone();
+            async move {
+                let message = async move {
+                    gate.block();
+                    Ok(())
+                };
+                guarded(message).await.expect("the message is fine");
+                sleep(ROUND).await;
+            }
+        });
+        wait_for(&messages, 1).await;
+        worker.abort();
+        sleep(Duration::from_millis(1100)).await;
+        assert_eq!(messages.started(), 1, "two messages overlap");
+
+        // stop() returns, so the worker noticed the end of the message.
+        drop(open);
+        worker.stop().await;
+    });
+}
+
 // a round owns what it uses, so a panic gives it back
 #[test]
 fn every_round_has_its_own_task() {
@@ -312,17 +342,6 @@ fn every_round_has_its_own_task() {
     assert_eq!(tasks.len(), 3);
     let different: HashSet<_> = tasks.iter().collect();
     assert_eq!(different.len(), 3, "{tasks:?}");
-}
-
-/// Waits at most 5 s until this number of rounds has started.
-async fn wait_for(rounds: &Rounds, number: usize) {
-    let started = async {
-        while rounds.started() < number {
-            sleep(Duration::from_millis(5)).await;
-        }
-    };
-    let result = timeout(Duration::from_secs(5), started).await;
-    assert!(result.is_ok(), "round {number} did not start");
 }
 
 /// Stops a worker that waits and checks that no time passes.

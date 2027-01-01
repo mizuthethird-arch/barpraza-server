@@ -2,10 +2,12 @@
 
 use std::time::Duration;
 
-use kernel::workers::supervise;
-use tokio::time::{Instant, sleep};
+use kernel::workers::{guarded, supervise};
+use tokio::time::{Instant, sleep, timeout};
 
-use super::tools::{ROUND, Rounds, SECRET, is_stopped, run, start};
+use super::tools::{
+    Gate, ROUND, Rounds, SECRET, is_stopped, run, run_on_threads, start, wait_for, wait_until,
+};
 
 // in Workers::stopped()
 #[test]
@@ -184,5 +186,76 @@ fn stopped_worker_is_not_named_for_its_restarts() {
 
         worker.stop().await;
         assert!(!is_stopped(name), "it should not run");
+    });
+}
+
+// the task that starts the rounds is gone, here with its runtime, and nobody called stop()
+#[test]
+fn worker_whose_supervisor_died_is_named() {
+    let name = "has-no-supervisor";
+    run(async {
+        let _worker = start(name);
+        sleep(ROUND / 2).await;
+        assert!(!is_stopped(name), "it runs");
+    });
+    assert!(is_stopped(name), "no round will ever follow");
+}
+
+// at once, and until the message has ended, also when that takes longer than the pause
+#[test]
+fn panic_of_a_round_counts_while_its_message_blocks() {
+    run_on_threads(|_| async {
+        let name = "panics-before-its-message";
+        let (open, gate) = Gate::new();
+        let messages = gate.messages.clone();
+        let worker = supervise(name, move || {
+            let gate = gate.clone();
+            async move {
+                let message = async move {
+                    gate.block();
+                    Ok(())
+                };
+                let _given_up = timeout(ROUND * 2, guarded(message)).await;
+                panic!("{SECRET}");
+            }
+        });
+        wait_for(&messages, 1).await;
+        wait_until(|| worker.panics() == 1 && is_stopped(name)).await;
+        assert_eq!(worker.panics(), 1, "the panic counts at once");
+        assert!(is_stopped(name), "the round has ended");
+
+        sleep(Duration::from_millis(1100)).await;
+        assert_eq!(messages.started(), 1, "two rounds overlap");
+        assert_eq!(worker.panics(), 1, "it counts once");
+        assert!(is_stopped(name), "it still waits for the message");
+        drop(open);
+        worker.stop().await;
+    });
+}
+
+// the same for a round that was aborted
+#[test]
+fn aborted_worker_is_named_while_its_message_blocks() {
+    run_on_threads(|_| async {
+        let name = "aborted-before-its-message";
+        let (open, gate) = Gate::new();
+        let messages = gate.messages.clone();
+        let worker = supervise(name, move || {
+            let gate = gate.clone();
+            async move {
+                let message = async move {
+                    gate.block();
+                    Ok(())
+                };
+                guarded(message).await.expect("the message is fine");
+            }
+        });
+        wait_for(&messages, 1).await;
+        assert!(!is_stopped(name), "it runs");
+        worker.abort();
+        wait_until(|| is_stopped(name)).await;
+        assert!(is_stopped(name), "the round has ended");
+        drop(open);
+        worker.stop().await;
     });
 }
