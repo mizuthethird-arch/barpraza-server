@@ -10,6 +10,7 @@ saphyr.workspace = true # reads the openapi documents and asyncapi.yaml
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+time = { workspace = true, features = ["serde-well-known"] } # the times in the calls between modules
 
 [dev-dependencies]
 sha2.workspace = true # shows that no old operation of identity.yaml has changed

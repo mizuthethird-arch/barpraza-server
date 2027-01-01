@@ -172,6 +172,7 @@ fn every_code_has_its_status() {
         ("rate_limited", 429),
         ("refresh_reuse", 401),
         ("session_expired", 401),
+        ("split_open", 409),
         ("validation_error", 400),
         ("weak_password", 422),
         ("weak_pin", 422),

@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use contracts::ports::PortError;
 use serde_json::json;
 
 /// Every error code that the server sends.
@@ -30,6 +31,7 @@ pub enum ErrorCode {
     RateLimited,
     RefreshReuse,
     SessionExpired,
+    SplitOpen,
     ValidationError,
     WeakPassword,
     WeakPin,
@@ -58,6 +60,7 @@ pub const ERROR_CODES: &[ErrorCode] = &[
     ErrorCode::RateLimited,
     ErrorCode::RefreshReuse,
     ErrorCode::SessionExpired,
+    ErrorCode::SplitOpen,
     ErrorCode::ValidationError,
     ErrorCode::WeakPassword,
     ErrorCode::WeakPin,
@@ -94,6 +97,7 @@ impl ErrorCode {
             Self::RateLimited => ("rate_limited", Status::TOO_MANY_REQUESTS),
             Self::RefreshReuse => ("refresh_reuse", Status::UNAUTHORIZED),
             Self::SessionExpired => ("session_expired", Status::UNAUTHORIZED),
+            Self::SplitOpen => ("split_open", Status::CONFLICT),
             Self::ValidationError => ("validation_error", Status::BAD_REQUEST),
             Self::WeakPassword => ("weak_password", Status::UNPROCESSABLE_ENTITY),
             Self::WeakPin => ("weak_pin", Status::UNPROCESSABLE_ENTITY),
@@ -162,6 +166,14 @@ impl From<JsonRejection> for AppError {
         } else {
             Self::new(ErrorCode::BadRequest, "Malformed request")
         }
+    }
+}
+
+/// The answer of a port. The log gets the cause of an unknown result, the caller does not.
+impl From<AppError> for PortError {
+    fn from(_error: AppError) -> Self {
+        // Not built yet.
+        Self::NotFound
     }
 }
 

@@ -310,6 +310,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "time",
 ]
 
 [[package]]
@@ -428,6 +429,9 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "diesel"
@@ -1014,6 +1018,7 @@ name = "kernel"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "contracts",
  "opentelemetry",
  "serde_json",
  "time",
@@ -1703,6 +1708,11 @@ checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 name = "testkit"
 version = "0.0.0"
 dependencies = [
+ "contracts",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
  "toml",
 ]
 
