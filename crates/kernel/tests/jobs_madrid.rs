@@ -306,6 +306,9 @@ fn a_late_start_a_sleep_and_a_clock_that_goes_back() {
                 ("2026-11-27T02:00:00Z", RUNS),
                 ("2026-11-20T01:00:00Z", WAITS),
                 ("2026-11-20T02:00:00Z", RUNS),
+                ("2026-11-26T02:00:00Z", RUNS),
+                // It has run on this date before the clock went back.
+                ("2026-11-27T02:00:00Z", WAITS),
             ],
         },
     ]);
