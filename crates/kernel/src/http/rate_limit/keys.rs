@@ -64,12 +64,20 @@ fn network_of(address: IpAddr) -> String {
     }
 }
 
-/// Counts by a text in the JSON body, trimmed and in lower case. Without the field, or when it is
-/// no text, the rule does not count the request.
+/// Counts by a text in the JSON body, trimmed and in lower case. Without a JSON body, without the
+/// field, or when the field is no text, the rule does not count the request.
+///
+/// A body that is a list does count: serde reads a struct from a list too, by the order of its
+/// fields, so the route could get a value that this rule does not find. All lists of one rule share
+/// one count, whoever sends them. So a route behind it takes an object and not a list.
 pub fn by_body_field(name: impl Into<String>, field: impl Into<String>) -> LimitKey {
     let field = field.into();
     LimitKey::new(name, move |request| {
         let body: Value = serde_json::from_str(raw_body(request.extensions())).ok()?;
+        if body.is_array() {
+            // In capitals, so no text of a field is the same: those are in lower case.
+            return Some("LIST".to_string());
+        }
         let text = body.get(&field)?.as_str()?;
         Some(text.trim().to_lowercase())
     })
