@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use contracts::events::EventEnvelope;
 
+use super::attempt::{Failure, INVALID_EVENT, Tried, UNKNOWN_EVENT, run_attempt};
+use super::consumer::{Consumer, Mode};
+use super::queue_worker::{self, Delivery, Handler};
 use crate::db::{DbFuture, DbPool};
-use crate::messaging::consumer::{Consumer, Mode, Queue, consume};
 
 /// Handles one event, without a transaction. The same event can come again.
 ///
@@ -30,13 +32,40 @@ pub struct PlainQueue {
 /// answers again after an outage, also after one at the start: events may have been late.
 pub fn consume_without_inbox(
     queue: PlainQueue,
-    _subscriber: PlainSubscriber,
-    _on_back: impl Fn() + Send + Sync + 'static,
+    subscriber: PlainSubscriber,
+    on_back: impl Fn() + Send + Sync + 'static,
 ) -> Consumer {
-    // Not built: a worker that takes nothing.
-    let queue = Queue {
-        is_paused: true,
-        ..Queue::new(&queue.name, queue.bus.clone(), queue.bus, Mode::One)
+    let handler = WithoutInbox {
+        subscriber,
+        retry_every: queue.retry_every,
+        on_back,
     };
-    consume(queue, Arc::new(|_, _| Box::pin(async { Ok(()) })))
+    queue_worker::start(&queue.name, queue.bus, Mode::One, queue.is_paused, handler)
+}
+
+struct WithoutInbox<F> {
+    subscriber: PlainSubscriber,
+    retry_every: Duration,
+    on_back: F,
+}
+
+impl<F: Fn() + Send + Sync + 'static> Handler for WithoutInbox<F> {
+    fn handle(&self, delivery: Delivery) -> DbFuture<'static, Tried> {
+        let subscriber = self.subscriber.clone();
+        let Delivery {
+            event, taken_at, ..
+        } = delivery;
+        Box::pin(run_attempt(taken_at, move |watch| async move {
+            watch.run(async { subscriber(&event).await }).await
+        }))
+    }
+
+    fn wait_after(&self, failure: &Failure, _: u32) -> Option<Duration> {
+        let is_bad_event = [INVALID_EVENT, UNKNOWN_EVENT].contains(&failure.kind);
+        (!is_bad_event).then_some(self.retry_every)
+    }
+
+    fn on_back(&self) {
+        (self.on_back)();
+    }
 }
