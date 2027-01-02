@@ -358,6 +358,7 @@ async fn in_the_other_modes_a_waiting_event_holds_nobody_up() {
 /// Event 2 is due and may not run: its order waits for the next try of event 1, or event 1 is in work.
 #[tokio::test]
 async fn a_worker_rests_while_an_order_holds_an_event_back() {
+    let mut faults = Vec::new();
     for (name, mode, permits) in [
         ("hold_order_rests", Mode::HoldOrder, 1),
         ("per_order_rests", Mode::PerOrder(4), 0),
@@ -395,11 +396,11 @@ async fn a_worker_rests_while_an_order_holds_an_event_back() {
 
         ids.sort_unstable();
         assert_eq!(ids, [1, 3].map(id), "{mode:?}: 2 waits");
-        assert!(
-            statements < AT_REST,
-            "{mode:?}: {statements} statements in 2 s"
-        );
+        if statements >= AT_REST {
+            faults.push(format!("{mode:?}: {statements} statements in 2 s"));
+        }
     }
+    assert!(faults.is_empty(), "{faults:?}");
 }
 
 #[tokio::test]
