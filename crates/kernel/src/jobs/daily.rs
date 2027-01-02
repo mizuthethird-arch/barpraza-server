@@ -38,8 +38,8 @@ struct Place {
 /// runs an hour after the start, plus the same minutes. When its time comes first, that run is the
 /// only one.
 ///
-/// It is a setting of the whole process: `main` calls it before the jobs start. A job that was made
-/// before keeps what it has. A second call replaces the first and begins to count again.
+/// It is a setting of the whole process: call it in `main` before the jobs start. A job that was
+/// made before keeps what it has. A second call replaces the first and begins to count again.
 pub fn first_run_at(hour: u8, minute: u8, clock: Clock, bus_pool: DbPool) {
     *lock(&NEXT_PLACE) = Some(Place {
         time: time_of_day(hour, minute),

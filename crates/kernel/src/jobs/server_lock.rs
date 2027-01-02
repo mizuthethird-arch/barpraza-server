@@ -40,8 +40,8 @@ pub async fn with_lock<T>(
     let release = sqlx::query("SELECT RELEASE_LOCK(?)")
         .bind(name)
         .execute(&mut *connection);
-    // An error changes nothing for the caller, because the work is done. The connection is broken
-    // then: `clean_up` closes it, and that frees the lock too.
+    // An error changes nothing for the caller, because the work is done. `clean_up` frees the lock
+    // then, or the connection is closed, and that frees it too.
     let _ = timeout(DATABASE_LIMIT, release).await;
     result.map(Some)
 }
