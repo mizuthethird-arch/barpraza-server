@@ -92,10 +92,11 @@ fn log_names_the_stopped_workers_once_for_each_change() {
         ask_often(3).await;
         consumer.abort();
         ask_often(3).await;
-        // Both run again, and then the first one stops a second time.
+        // Both run again, and then the same two stop a second time.
         the_pause().await;
         ask_often(3).await;
         relay.abort();
+        consumer.abort();
         ask_often(3).await;
         relay.stop().await;
         consumer.stop().await;
@@ -111,6 +112,6 @@ fn log_names_the_stopped_workers_once_for_each_change() {
         })
         .filter(|names: &Vec<&str>| !names.is_empty())
         .collect();
-    let expected = [&names[..1], &names[..], &names[..1]];
+    let expected = [&names[..1], &names[..], &names[..]];
     assert_eq!(named, expected, "{lines:#?}");
 }
