@@ -35,7 +35,8 @@ pub type Step = Pin<Box<dyn Future<Output = Result<(), AppError>> + Send>>;
 pub struct ShutdownOptions {
     /// Takes no new connection and waits for the open requests: 5 s.
     pub server: Step,
-    /// Then the work of callers that have left may end: 10 s.
+    /// Then the services with this counter answer every new request but GET and HEAD with 503, and
+    /// those that run may end, also when their caller has left: 10 s.
     pub running_requests: RunningRequests,
     /// Then the subscribers, the relays and the jobs, all at the same time: 60 s, because an event has
     /// 55 s. One after the other, those that wait for their turn would take new events.
@@ -121,6 +122,8 @@ async fn stop_work(
     pools: Vec<Step>,
 ) -> Result<(), Failure> {
     let requests = Box::pin(async move {
+        // The server may have given up on a caller whose request is whole only now.
+        running_requests.close();
         running_requests.wait_until_idle().await;
         Ok(())
     });
