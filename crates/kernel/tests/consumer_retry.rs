@@ -433,11 +433,14 @@ async fn consume_edge_cases_retries_the_subscription_after_a_failure_and_can_be_
     calls.wait_for(1).await;
     wait_for(&stage.bus, WAITING, &[]).await;
     wait_for_lines(&stage, 2).await;
+    // Now the last step of event 1 has its answer too.
+    sleep(Duration::from_millis(100)).await;
 
     proxy.down();
     add(&stage, &[2]).await;
     wake(&stage);
-    wait_for_lines(&stage, 3).await;
+    let lines = wait_for_lines(&stage, 3).await;
+    assert!(!lines[2].contains(" id="), "no event: {}", lines[2]);
     let stopped = timeout(Duration::from_secs(3), consumer.stop()).await;
     assert!(stopped.is_ok(), "it stops in the outage");
     proxy.up();
@@ -850,9 +853,10 @@ async fn a_worker_looks_after_5_seconds_also_when_the_next_try_is_far_away() {
 }
 
 /// An error that belongs to one event alone. That event is the oldest one, and it must not be the
-/// first one for ever.
+/// first one for ever. It is never dead, so only the log can name it.
 #[tokio::test]
 async fn an_event_whose_own_step_fails_holds_nobody_up_and_counts_no_try() {
+    let mut without_id = Vec::new();
     for (name, calls_expected) in [("no_inbox_row", [2, 3, 1]), ("no_last_step", [1, 2, 3])] {
         let stage = consumer_stage(file!(), name).await;
         let (pool, place) = if name == "no_inbox_row" {
@@ -877,7 +881,13 @@ async fn an_event_whose_own_step_fails_holds_nobody_up_and_counts_no_try() {
 
         assert_eq!(calls.ids(), calls_expected.map(id), "{name}");
         assert!(texts(&stage.bus, TRIES).await.is_empty(), "{name}");
+        let line = log(&stage).swap_remove(0);
+        assert!(line.contains("ERROR "), "{name}: {line}");
+        if !(line.contains(" id=") && line.contains(&id(1))) {
+            without_id.push(line);
+        }
     }
+    assert!(without_id.is_empty(), "no id of event 1: {without_id:#?}");
 }
 
 /// Each place meets the outage, and between its tries it finds no event that is due.
