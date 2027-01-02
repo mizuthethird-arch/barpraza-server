@@ -12,8 +12,10 @@ mod memory;
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::pin;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::http::{Extensions, Method, StatusCode};
@@ -21,7 +23,7 @@ use axum::response::Response;
 use axum::routing::{any, post};
 use axum::{Extension, Json, Router};
 use common::{database, texts};
-use http_tools::{ask, serve};
+use http_tools::{ask, bare, send, serve};
 use kernel::db::{create_pool, with_transaction};
 use kernel::error::{AppError, ErrorCode};
 use kernel::http::{JsonBody, RunningRequests, ServiceOptions, client_ip, create_service};
@@ -128,6 +130,28 @@ fn work_that_changes_something_goes_on_when_the_caller_leaves() {
     for line in &lines {
         assert_eq!(line["req"]["id"], REQUEST_ID, "{line}");
     }
+}
+
+// it counts from the first moment: the task of the work has not had its turn yet
+#[test]
+fn work_counts_also_when_the_caller_leaves_before_it_begins() {
+    with_log("info", async || {
+        let (notes, running) = (Notes::default(), RunningRequests::new());
+        let app = service(&running, notes.routes());
+        {
+            let mut call = pin!(send(&app, bare("POST", "/work")));
+            std::future::poll_fn(|context| {
+                assert!(
+                    call.as_mut().poll(context).is_pending(),
+                    "the work takes time"
+                );
+                Poll::Ready(())
+            })
+            .await;
+        }
+        running.wait_until_idle().await;
+        assert_eq!(notes.of(""), ["began POST", "saved POST"]);
+    });
 }
 
 // status, headers and body of every kind of answer, and the work sees the whole request

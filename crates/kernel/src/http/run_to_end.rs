@@ -3,6 +3,8 @@
 /// Counts the requests that run in a task of their own, for the shutdown. All copies count together.
 /// The server makes one and gives a copy to every router; no static, so that two servers in one
 /// process do not wait for each other.
+///
+/// A request counts before its task is spawned, so that a caller that leaves at once leaves no gap.
 #[derive(Clone, Default)]
 pub struct RunningRequests {}
 

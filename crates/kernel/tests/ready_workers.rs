@@ -73,7 +73,8 @@ fn readyz_is_unavailable_while_a_worker_does_not_run() {
     });
 }
 
-// Docker asks every few seconds: one line for each change, and not one for each question
+// Docker asks every few seconds: one line for each change, and not one for each question. When no
+// worker is stopped any more, the line has no name
 #[test]
 fn log_names_the_stopped_workers_once_for_each_change() {
     let names = ["relay.stock", "consumer.stock"];
@@ -103,15 +104,21 @@ fn log_names_the_stopped_workers_once_for_each_change() {
         ask_often(3).await;
     });
 
-    let named: Vec<Vec<&str>> = lines
+    // The level of each line that is not about a request, and the names in it.
+    let changes: Vec<(u64, Vec<&str>)> = lines
         .iter()
+        .filter(|line| line["res"].is_null())
         .map(|line| {
-            let line = line.to_string();
-            let is_in = |name: &&str| line.contains(*name);
-            names.into_iter().filter(is_in).collect()
+            let text = line.to_string();
+            let is_in = |name: &&str| text.contains(*name);
+            let names = names.into_iter().filter(is_in).collect();
+            (line["level"].as_u64().unwrap_or_default(), names)
         })
-        .filter(|names: &Vec<&str>| !names.is_empty())
         .collect();
-    let expected = [&names[..1], &names[..], &names[..]];
-    assert_eq!(named, expected, "{lines:#?}");
+    let named: Vec<&[&str]> = changes.iter().map(|(_, names)| &names[..]).collect();
+    let (one, both, none) = (&names[..1], &names[..], &[][..]);
+    assert_eq!(named, [one, both, none, both, none], "{lines:#?}");
+    for (level, names) in &changes {
+        assert_eq!(*level == 30, names.is_empty(), "{lines:#?}");
+    }
 }
