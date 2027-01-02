@@ -61,6 +61,7 @@ pub struct Consumer {
 struct QueueWorker {
     name: String,
     bus: DbPool,
+    mode: Mode,
     handler: Box<dyn Handler>,
     /// Two places at the same moment could take two events of one order.
     taking: tokio::sync::Mutex<()>,
@@ -100,6 +101,7 @@ pub(super) fn start(
     let queue = Arc::new(QueueWorker {
         name: name.to_string(),
         bus,
+        mode,
         handler: Box::new(handler),
         taking: tokio::sync::Mutex::default(),
         failed_steps: Mutex::default(),
@@ -196,7 +198,7 @@ impl QueueWorker {
 
     async fn take(&self, place: &Place) -> Result<Next, AppError> {
         self.give_back(place).await?;
-        let next = queue_rows::take_next(&self.bus, &self.name, &place.taken);
+        let next = queue_rows::take_next(&self.bus, &self.name, self.mode, &place.taken);
         within_limit(next).await
     }
 
