@@ -14,7 +14,7 @@ use sqlx::mysql::MySqlDatabaseError;
 /// The text of every 500 of an `AppError`. What went wrong stands in the log.
 const INTERNAL_TEXT: &str = "Internal server error";
 
-/// Every error code that the server sends.
+/// Every code that an `AppError` can have. A module sends a code of its own with `http::refuse`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
     BadRequest,
@@ -33,6 +33,7 @@ pub enum ErrorCode {
     NotFound,
     PayloadTooLarge,
     PinNotSet,
+    PinRequired,
     PinSessionNotAllowed,
     RateLimited,
     RefreshReuse,
@@ -64,6 +65,7 @@ pub const ERROR_CODES: &[ErrorCode] = &[
     ErrorCode::NotFound,
     ErrorCode::PayloadTooLarge,
     ErrorCode::PinNotSet,
+    ErrorCode::PinRequired,
     ErrorCode::PinSessionNotAllowed,
     ErrorCode::RateLimited,
     ErrorCode::RefreshReuse,
@@ -102,6 +104,7 @@ impl ErrorCode {
             Self::NotFound => ("not_found", Status::NOT_FOUND),
             Self::PayloadTooLarge => ("payload_too_large", Status::PAYLOAD_TOO_LARGE),
             Self::PinNotSet => ("pin_not_set", Status::NOT_FOUND),
+            Self::PinRequired => ("pin_required", Status::FORBIDDEN),
             Self::PinSessionNotAllowed => ("pin_session_not_allowed", Status::FORBIDDEN),
             Self::RateLimited => ("rate_limited", Status::TOO_MANY_REQUESTS),
             Self::RefreshReuse => ("refresh_reuse", Status::UNAUTHORIZED),

@@ -174,6 +174,7 @@ fn every_code_has_its_status() {
         ("not_found", 404),
         ("payload_too_large", 413),
         ("pin_not_set", 404),
+        ("pin_required", 403),
         ("pin_session_not_allowed", 403),
         ("rate_limited", 429),
         ("refresh_reuse", 401),

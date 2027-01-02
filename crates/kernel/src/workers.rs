@@ -189,7 +189,8 @@ where
 
 /// Runs `work` in its own task. A panic becomes an internal `AppError` with the cause `panic` and
 /// one log line with the name of the worker and the place in the code. The text of the panic goes
-/// neither to the log nor to stderr. All other panics are printed as before.
+/// neither to the log nor to stderr. A round of `supervise` and the work of `guarded_blocking` are
+/// guarded too, so their panics are not printed either. All other panics are printed as before.
 ///
 /// The name comes from the tracing span `worker`, level error, field `name`. `supervise` opens it;
 /// outside of a worker `guarded` takes the span of its caller.
