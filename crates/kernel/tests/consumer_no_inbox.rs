@@ -17,10 +17,10 @@ use consumer_tools::{
     Calls, TRIES, WAITING, add, add_row, consumer_stage, envelope, id, log, name_of, wait_until,
     wake,
 };
-use kernel::db::create_bus_pool;
+use kernel::db::{DbPool, create_bus_pool};
 use kernel::error::AppError;
 use kernel::messaging::consumer::Consumer;
-use kernel::messaging::no_inbox::{PlainSubscriber, consume_without_inbox};
+use kernel::messaging::no_inbox::{PlainQueue, PlainSubscriber, consume_without_inbox};
 use proxy::Proxy;
 use relay_tools::{Stage, wait_for};
 use serde_json::json;
@@ -40,10 +40,19 @@ fn plain_subscriber(
     })
 }
 
+fn plain_queue(stage: &Stage, bus: DbPool, retry_every: Duration) -> PlainQueue {
+    PlainQueue {
+        name: name_of(stage),
+        bus,
+        retry_every,
+        is_paused: false,
+    }
+}
+
 /// The worker of the test, with one connection: one that needs two of them stands still.
 fn start(stage: &Stage, subscriber: PlainSubscriber, retry_every: Duration) -> Consumer {
     let bus = create_bus_pool(&stage.bus_db.config(1));
-    consume_without_inbox(&name_of(stage), bus, subscriber, retry_every, || {})
+    consume_without_inbox(plain_queue(stage, bus, retry_every), subscriber, || {})
 }
 
 #[tokio::test]
@@ -106,8 +115,8 @@ async fn each_try_comes_after_the_same_wait_and_one_event_is_in_work_at_a_time()
 
     // Enough connections for two events at once.
     let bus = create_bus_pool(&stage.bus_db.config(4));
-    let retry_every = Duration::from_secs(30);
-    let consumer = consume_without_inbox(&name_of(&stage), bus, fails, retry_every, || {});
+    let queue = plain_queue(&stage, bus, Duration::from_secs(30));
+    let consumer = consume_without_inbox(queue, fails, || {});
     calls.wait_for(1).await;
     sleep(Duration::from_millis(100)).await;
     assert_eq!(calls.ids(), [id(2)], "the first one by seq, alone");
@@ -178,10 +187,12 @@ async fn on_back_is_called_once_after_an_outage_and_not_at_the_start() {
     });
 
     let consumer = consume_without_inbox(
-        &name_of(&stage),
-        create_bus_pool(&proxy.config(&stage.bus_db)),
+        plain_queue(
+            &stage,
+            create_bus_pool(&proxy.config(&stage.bus_db)),
+            Duration::from_millis(10),
+        ),
         fails_once,
-        Duration::from_millis(10),
         move || {
             noted.fetch_add(1, Ordering::SeqCst);
         },
@@ -247,4 +258,58 @@ async fn stop_ends_the_event_in_work_and_takes_no_new_one() {
         "1 is done, and 2 waits"
     );
     assert_eq!(texts(&stage.bus, WAITING).await, [id(2)]);
+}
+
+/// Before the start the screens may have missed events too.
+#[tokio::test]
+async fn on_back_is_called_once_after_a_start_in_an_outage() {
+    let stage = consumer_stage(file!(), "starts_in_an_outage").await;
+    let proxy = Proxy::start(&stage.bus_db).await;
+    proxy.down();
+    add(&stage, &[1]).await;
+    let calls = Calls::default();
+    let back = Arc::new(AtomicUsize::new(0));
+    let noted = back.clone();
+
+    let bus = create_bus_pool(&proxy.config(&stage.bus_db));
+    let consumer = consume_without_inbox(
+        plain_queue(&stage, bus, Duration::from_millis(10)),
+        plain_subscriber(&calls, |_, _| Ok(())),
+        move || {
+            noted.fetch_add(1, Ordering::SeqCst);
+        },
+    );
+    proxy.wait_for_refused(2).await;
+    assert_eq!(back.load(Ordering::SeqCst), 0, "the bus is still down");
+    proxy.up();
+    calls.wait_for(1).await;
+    wait_until("the call of on_back", || back.load(Ordering::SeqCst) == 1).await;
+    wait_for(&stage.bus, WAITING, &[]).await;
+    consumer.stop().await;
+    assert_eq!(back.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_paused_queue_takes_nothing_and_its_events_wait() {
+    let stage = consumer_stage(file!(), "paused_plain").await;
+    add(&stage, &[1]).await;
+    let calls = Calls::default();
+    let start = |is_paused| {
+        let bus = create_bus_pool(&stage.bus_db.config(1));
+        let queue = PlainQueue {
+            is_paused,
+            ..plain_queue(&stage, bus, Duration::from_millis(10))
+        };
+        consume_without_inbox(queue, plain_subscriber(&calls, |_, _| Ok(())), || {})
+    };
+
+    let paused = start(true);
+    wake(&stage);
+    sleep(Duration::from_millis(300)).await;
+    paused.stop().await;
+    assert!(calls.ids().is_empty(), "it is paused");
+    let free = start(false);
+    calls.wait_for(1).await;
+    wait_for(&stage.bus, WAITING, &[]).await;
+    free.stop().await;
 }
