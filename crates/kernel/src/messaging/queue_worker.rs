@@ -163,7 +163,7 @@ impl QueueWorker {
             if *self.stop.borrow() {
                 return Ok(());
             }
-            self.note(Step::Take, self.take(place).await)?
+            self.note(Step::Take, None, self.take(place).await)?
         };
         let message = match next {
             Next::Event(message) => message,
@@ -175,6 +175,7 @@ impl QueueWorker {
         // One signal wakes one place. There may be an event for the next one too.
         self.signal.notify_one();
 
+        let id = Some(message.lease.message_id.as_str());
         let tried = match events::parse(&message.event_type, &message.payload) {
             Ok(event) => {
                 let delivery = Delivery {
@@ -182,16 +183,16 @@ impl QueueWorker {
                     event,
                     taken_at: message.taken_at,
                 };
-                self.note(Step::Handle, self.handler.handle(delivery).await)?
+                self.note(Step::Handle, id, self.handler.handle(delivery).await)?
             }
             // Our own fault: the event may be good.
             Err(error @ EventError::Document(_)) => {
                 let error = AppError::internal(error.into());
-                return self.note(Step::Handle, Err(error));
+                return self.note(Step::Handle, id, Err(error));
             }
             Err(error) => Err(Failure::of_bad_event(&error)),
         };
-        self.note(Step::Finish, self.finish(&message, tried).await)?;
+        self.note(Step::Finish, id, self.finish(&message, tried).await)?;
         *lock(&place.taken) = None;
         Ok(())
     }
@@ -258,7 +259,15 @@ impl QueueWorker {
 
     /// One line at the start of an outage and one at its end, also with several places. A step that
     /// failed must work again: an empty poll of the bus says nothing about the module.
-    fn note<T>(&self, step: Step, result: Result<T, AppError>) -> Result<T, AppError> {
+    ///
+    /// `id` is the event of the step; the taking has none. The first line names it, because an event
+    /// that fails at our own step each time never becomes dead.
+    fn note<T>(
+        &self,
+        step: Step,
+        id: Option<&str>,
+        result: Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let (was_down, has_changed, is_down) = {
             let mut failed = lock(&self.failed_steps);
             let was_down = !failed.is_empty();
@@ -272,7 +281,7 @@ impl QueueWorker {
         match &result {
             Err(error) if !was_down => {
                 let cause = error.cause_text();
-                tracing::error!(queue, ?cause, "the worker cannot handle events");
+                tracing::error!(queue, id, ?cause, "the worker cannot handle events");
             }
             Ok(_) if was_down && !is_down => tracing::info!(queue, "the worker works again"),
             _ => {}

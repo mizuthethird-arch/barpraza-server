@@ -130,7 +130,8 @@ fn refuse<T>(reason: String) -> Result<T, AppError> {
 
 /// Starts `work` in a task of its own once the transaction of `with_transaction` is saved.
 /// `with_transaction` does not wait for its end. After a rollback it is dropped, with all that it
-/// holds. It is also lost when the process ends: only for work that may be lost.
+/// holds. It is also lost when the process ends, or when the transaction is saved but the answer to
+/// COMMIT is lost: only for work that may be lost.
 pub fn after_commit(tx: &mut Tx<'_>, work: impl Future<Output = ()> + Send + 'static) {
     tx.after_commit.push(Box::pin(work));
 }
