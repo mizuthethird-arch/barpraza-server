@@ -139,7 +139,7 @@ fn t015_01_requirestaff_lets_a_valid_staff_token_with_the_permission_through_and
             "venue_id": "venue-1",
             "role": "waiter",
             "permissions": ["orders.view"],
-            "session_id": null,
+            "session_id": "session-1",
             "device_id": null,
             "staff_id": null,
             "name": null,
@@ -267,6 +267,9 @@ fn t015_01_requirestaff_returns_401_session_expired_for() {
                 "a permission that is a number",
                 json!({ "permissions": ["orders.view", 1] }),
             ),
+            // It could not be ended early.
+            ("no session", json!({ "sid": null })),
+            ("an empty session", json!({ "sid": "" })),
             ("a session that is a number", json!({ "sid": 1 })),
             ("a device that is a number", json!({ "dev": 1 })),
             ("a staff id that is a number", json!({ "stf": 1 })),
@@ -440,6 +443,12 @@ fn t015_01_requirecustomer_rejects_a_staff_token_and_a_missing_cookie() {
                 customer_with(&json!({ "exp": from_now(-120) })),
                 401,
             ),
+            ("no session", customer_with(&json!({ "sid": null })), 401),
+            (
+                "an empty session",
+                customer_with(&json!({ "sid": "" })),
+                401,
+            ),
             (
                 "a session that is a number",
                 customer_with(&json!({ "sid": 1 })),
@@ -511,7 +520,7 @@ fn revoked_sessions_refuses_the_staff_and_customer_tokens_of_a_revoked_session_a
             ("s1, ended", staff("s1"), 401),
             ("s1, ended and without the permission", without, 401),
             ("s2", staff("s2"), 200),
-            ("no session", json!({}), 200),
+            ("no session", json!({ "sid": null }), 401),
         ];
         faults.extend(stage.faults("/orders", &rows).await);
         faults.extend(stage.faults("/any-staff", &rows[..1]).await);

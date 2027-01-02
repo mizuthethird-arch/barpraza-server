@@ -94,6 +94,7 @@ pub fn staff_claims() -> Value {
         "venue_id": "venue-1",
         "role": "waiter",
         "permissions": ["orders.view"],
+        "sid": "session-1",
         "iat": from_now(-3600),
         "exp": from_now(600),
     })
