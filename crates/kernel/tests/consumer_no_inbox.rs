@@ -239,7 +239,7 @@ async fn stop_ends_the_event_in_work_and_takes_no_new_one() {
     let stopped = timeout(Duration::from_secs(3), stopping).await;
     stopped.expect("it stops").expect("no panic");
 
-    assert_eq!(calls.ids(), [id(1)]);
+    assert_eq!(calls.ids(), [id(1)], "no new one starts");
     let free = "SELECT message_id FROM queue_messages WHERE leased_until IS NULL ORDER BY seq";
     assert_eq!(
         texts(&stage.bus, free).await,

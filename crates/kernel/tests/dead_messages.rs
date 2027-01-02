@@ -85,7 +85,11 @@ async fn a_dead_message_survives_the_clean_up_and_a_year() {
     consumer.stop().await;
 
     assert_eq!(calls.ids(), [id(1), id(3)], "the worker leaves it alone");
-    assert_eq!(texts(&stage.bus, COLUMNS).await[..1], before);
+    assert_eq!(
+        texts(&stage.bus, COLUMNS).await[..1],
+        before,
+        "the old one stays"
+    );
     assert_eq!(count(&stage.bus).await.expect("count answers"), 2);
 }
 
@@ -154,7 +158,11 @@ async fn retry_gives_a_dead_message_to_its_subscriber_again_with_all_its_tries()
     let fresh = "SELECT queue FROM queue_messages WHERE state = 'waiting' AND attempts = 0
                      AND died_at IS NULL AND leased_until IS NULL
                      AND next_attempt_at BETWEEN NOW(3) - INTERVAL 10 SECOND AND NOW(3)";
-    assert_eq!(texts(&stage.bus, fresh).await, ["other.events"]);
+    assert_eq!(
+        texts(&stage.bus, fresh).await,
+        ["other.events"],
+        "it is as new"
+    );
 
     let calls = Calls::default();
     let fails_once = subscriber(&calls, |event, run| {
@@ -213,7 +221,7 @@ async fn remove_takes_away_one_dead_message() {
         format!("{} {}", name_of(&stage), id(2)),
         format!("other.events {}", id(1)),
     ];
-    assert_eq!(texts(&stage.bus, left).await, expected);
+    assert_eq!(texts(&stage.bus, left).await, expected, "one is gone");
 }
 
 #[tokio::test]
@@ -325,7 +333,11 @@ async fn forget_person_empties_the_events_of_these_ids_and_nothing_else() {
 
     let orders = ["unknown".to_string(), ORDER.to_string()];
     let changed = forget_person(&stage.bus, Some(ROSA), &orders).await;
-    assert_eq!(changed.expect("her events are emptied"), 2);
+    assert_eq!(
+        changed.expect("her events are emptied"),
+        2,
+        "changed events"
+    );
 
     assert_eq!(
         texts(&stage.bus, COLUMNS).await,
@@ -406,7 +418,11 @@ async fn forget_person_knows_every_event_type_of_the_contracts_with_personal_dat
     }
 
     let changed = forget_person(&stage.bus, Some(ROSA), &[ORDER.to_string()]).await;
-    assert_eq!(changed.expect("her events are emptied"), 3);
+    assert_eq!(
+        changed.expect("her events are emptied"),
+        3,
+        "changed events"
+    );
     let found = texts(&stage.bus, PAYLOADS).await;
     for (found, (event_type, expected)) in found.iter().zip(&expected) {
         let found: Value = serde_json::from_str(found).expect("it is JSON");

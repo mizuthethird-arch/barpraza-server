@@ -232,7 +232,7 @@ async fn after_commit_drops_its_work_and_what_it_holds_when_nothing_was_saved() 
             })
         })
         .await;
-        assert!(answer.is_err(), "{case}");
+        assert!(answer.is_err(), "{case} is an error");
         wait_until("the end of the guard", || Arc::strong_count(&guard) == 1).await;
     }
 
