@@ -6,12 +6,18 @@ use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit};
 use tokio::time::timeout;
 
-use crate::db::{DbFuture, DbPool, Tx};
+use crate::db::{DbFuture, DbPool, Tx, begin, end};
 use crate::error::{AppError, ErrorCode};
 use crate::workers::guarded_blocking;
 
 const MAX_WAIT: Duration = Duration::from_secs(10);
 const RETRY_AFTER_SECONDS: u32 = 10;
+
+/// The code of MySQL when the wait for a row was too long.
+const MYSQL_LOCK_WAIT_TIMEOUT: u16 = 1205;
+/// Others wait for the place, so its holder waits less for a row. `clean_up` of the pool takes the
+/// setting back.
+const BEGIN_WITH_SHORT_WAIT: &str = "SET SESSION innodb_lock_wait_timeout = 3; BEGIN";
 
 static PASSWORD_PLACES: Semaphore = Semaphore::const_new(3);
 /// The numbers for the callers that wait for a password place.
@@ -27,6 +33,15 @@ impl From<Busy> for AppError {
     fn from(_busy: Busy) -> Self {
         Self::new(ErrorCode::Unavailable, "Too busy. Try again in a moment.")
             .retry_after(RETRY_AFTER_SECONDS)
+    }
+}
+
+/// Turns a wait for a row that was too long into `Busy`. Any other error stays as it is.
+pub(crate) fn busy_after_lock_timeout(error: AppError) -> AppError {
+    if error.mysql_code() == Some(MYSQL_LOCK_WAIT_TIMEOUT) {
+        Busy.into()
+    } else {
+        error
     }
 }
 
@@ -53,14 +68,21 @@ impl HashPlace {
         .await
     }
 
-    /// As `db::with_transaction`, but each statement waits at most 3 s for a row.
+    /// As `db::with_transaction`, but a wait for a row is over after 3 s, and the answer is `Busy`.
+    /// Every transaction that runs while a place is held starts here.
+    ///
+    /// The 3 s count for each statement, and MySQL can take up to 4 s by the clock. Before that the
+    /// call waits up to 5 s for a connection. `work` passes on the error of such a wait (1205).
+    ///
+    /// A deadlock goes back to the caller: `deadlock::retry` stands around this call.
     pub async fn with_transaction<'a, T>(
         &self,
         pool: &DbPool,
         work: impl for<'c> FnOnce(&'c mut Tx<'a>) -> DbFuture<'c, T> + Send,
     ) -> Result<T, AppError> {
-        let _ = (pool, work);
-        Err(AppError::internal("not built".into()))
+        let mut tx = begin(pool, BEGIN_WITH_SHORT_WAIT).await?;
+        let result = work(&mut tx).await;
+        end(tx, result).await.map_err(busy_after_lock_timeout)
     }
 }
 

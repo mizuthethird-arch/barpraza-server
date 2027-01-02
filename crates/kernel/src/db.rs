@@ -14,8 +14,16 @@ use crate::workers::guarded;
 /// How long a caller waits for a connection, a new one or one of the pool.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long a connection that comes back has for its ROLLBACK.
-const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the clean-up of a connection that comes back may take.
+const CLEAN_UP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Each part of it stays with the connection, and not with the caller who made it.
+const CLEAN_UP: &str = "ROLLBACK;
+     SET SESSION innodb_lock_wait_timeout = DEFAULT;
+     DO RELEASE_ALL_LOCKS()";
+
+/// The statement that begins a transaction.
+pub(crate) const BEGIN: &str = "BEGIN";
 
 /// The connections of one module.
 pub type DbPool = MySqlPool;
@@ -87,17 +95,19 @@ fn pool_with_session(config: &BaseConfig, session: &'static str) -> DbPool {
         .connect_lazy_with(options)
 }
 
-/// Ends a transaction that a caller left open. An error throws the connection away.
+/// Takes away what the last caller left: an open transaction, a wait for a row of its own and its
+/// named locks. So a caller that panics or is dropped needs no guard for them. An error throws the
+/// connection away.
 ///
 /// sqlx knows of a transaction only after the answer of BEGIN. A caller that is dropped before
 /// leaves it open, and the next write of another caller would be lost.
 async fn clean_up(connection: &mut MySqlConnection) -> Result<bool, sqlx::Error> {
-    let rollback = raw_sql("ROLLBACK").execute(connection);
-    match timeout(ROLLBACK_TIMEOUT, rollback).await {
+    let clean_up = raw_sql(CLEAN_UP).execute(connection);
+    match timeout(CLEAN_UP_TIMEOUT, clean_up).await {
         Ok(Ok(_)) => Ok(true),
         // sqlx logs this error. The one of MySQL can be the late answer to a statement of the
         // dropped caller, with values of a row.
-        _ => Err(sqlx::Error::Protocol("the ROLLBACK failed".to_string())),
+        _ => Err(sqlx::Error::Protocol("the clean-up failed".to_string())),
     }
 }
 
@@ -122,11 +132,22 @@ pub async fn with_transaction<'a, T>(
     pool: &DbPool,
     work: impl for<'c> FnOnce(&'c mut Tx<'a>) -> DbFuture<'c, T> + Send,
 ) -> Result<T, AppError> {
-    let mut tx = Tx {
-        transaction: pool.begin().await?,
+    let mut tx = begin(pool, BEGIN).await?;
+    let result = work(&mut tx).await;
+    end(tx, result).await
+}
+
+/// The first half of `with_transaction`. `statement` may also set up the session before its BEGIN.
+pub(crate) async fn begin(pool: &DbPool, statement: &'static str) -> Result<Tx<'static>, AppError> {
+    Ok(Tx {
+        transaction: pool.begin_with(statement).await?,
         after_commit: Vec::new(),
-    };
-    match work(&mut tx).await {
+    })
+}
+
+/// The second half of `with_transaction`: COMMIT when the work gave a value, else ROLLBACK.
+pub(crate) async fn end<T>(tx: Tx<'_>, result: Result<T, AppError>) -> Result<T, AppError> {
+    match result {
         Ok(value) => {
             tx.transaction.commit().await?;
             for work in tx.after_commit {
