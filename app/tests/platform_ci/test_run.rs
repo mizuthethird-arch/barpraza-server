@@ -345,7 +345,8 @@ fn sorted_call(call: &str) -> String {
 }
 
 /// With one thread cargo builds all programs first. Then each name has a call of its own, so
-/// that they can run at the same time. With all threads one call runs everything.
+/// that they can run at the same time. With all threads one call runs them all, and only the
+/// tests in the documentation have a call of their own.
 #[test]
 fn tests_run_with_default_threads_and_with_one() -> Checked {
     let planted = workspace("tests-calls")?;
@@ -473,7 +474,8 @@ fn row_or_all(run: &Run) -> &str {
     }
 }
 
-/// No program of `tests/` starts behind it, and the build is not tried again.
+/// The pass with one thread starts no program of `tests/` behind it and does not ask for the
+/// build a second time. The pass with all threads still runs.
 #[test]
 fn failing_build_is_red_and_starts_no_program() -> Checked {
     let planted = workspace("tests-build-fails")?;
@@ -698,7 +700,7 @@ fn row_of_each_kind_counts_its_files_and_tests() -> Checked {
 
 /// Each fault stands once in the run with default threads and once in the other one. It is
 /// gone when the script tries again: a second try would hide a race. All other files still run,
-/// and each file runs once.
+/// and each file runs once in each pass.
 #[test]
 fn faults_of_a_run_are_red() -> Checked {
     let failed = "test result: FAILED. 2 passed; 1 failed; 0 ignored;";
@@ -719,7 +721,8 @@ fn faults_of_a_run_are_red() -> Checked {
         // cargo was killed.
         (good, 137, "app/src/lib.rs"),
         (good, 137, "app/tests/smoke.rs"),
-        // The first, one in the middle and the last of the programs that run at the same time.
+        // Of the programs that run at the same time: the first, two in the middle, and the last
+        // one of the kind unit.
         (good, 101, "app/tests/e2e.rs"),
         (failed, 101, "app/tests/my_smoke.rs"),
         (good, 137, "app/tests/my_smoke.rs"),
@@ -792,8 +795,8 @@ fn faults_of_a_run_are_red() -> Checked {
     Ok(())
 }
 
-/// With one core all others stand behind the first program. xargs stops at the code 255 and at a
-/// signal.
+/// With one core all others stand behind the first program. The code 255 and a signal are here
+/// because a script that used xargs would stop at them.
 #[test]
 fn red_program_does_not_stop_the_ones_behind_it() -> Checked {
     let planted = workspace("tests-red-first")?;
