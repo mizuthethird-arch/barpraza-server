@@ -718,11 +718,18 @@ fn revoked_sessions_refuses_the_request_when_the_denylist_cannot_be_read() {
             }
         }
         // Also not one whose identity a layer has put into the extensions.
-        let headers = request("/orders", &[("cookie", &cookie)]);
-        let identity = gateway.staff(headers.headers()).await;
-        let identity = identity.expect("the cookie is good");
-        let app = service(None, runs.routes().layer(Extension(identity)));
-        for path in ["/orders", "/any-staff"] {
+        let signed_in = request("/orders", &[("cookie", &cookies)]);
+        let staff = gateway.staff(signed_in.headers()).await;
+        let staff = staff.expect("the staff cookie is good");
+        let customer = gateway.customer(signed_in.headers()).await;
+        let customer = customer.expect("the customer cookie is good");
+        let rows = [
+            ("/orders", &staff),
+            ("/any-staff", &staff),
+            ("/me", &customer),
+        ];
+        for (path, identity) in rows {
+            let app = service(None, runs.routes().layer(Extension(identity.clone())));
             let answer = send(&app, request(path, &[])).await;
             let name = format!("{path} without auth, with an identity");
             faults.extend(fault(&name, &answer, 500));

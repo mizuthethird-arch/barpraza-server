@@ -1,5 +1,6 @@
 //! The list of ended sessions. The two cases are those of `session-denylist.test.ts`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use kernel::auth::session_denylist::{self, RevokedSessions, SessionDenylist};
@@ -43,14 +44,16 @@ async fn session_denylist_adds_nothing_for_no_sessions_and_passes_on_a_store_fai
     list.revoke(&[]);
     assert_eq!(list.kept(), 1, "early");
 
-    // The list of the server behaves the same. Only this test uses it.
+    // The list of the server behaves the same. `Auth` takes it as it is, and sees what comes in later.
+    // Only this test uses it: it belongs to the whole process.
+    let for_auth: Arc<dyn RevokedSessions> = session_denylist::list();
     session_denylist::revoke(&ids(&["s1"]));
     assert!(session_denylist::is_revoked("s1").is_err());
     session_denylist::fill(&ids(&["s0"]));
     let answers = ["s0", "s1", "s2"].map(|id| session_denylist::is_revoked(id).ok());
     assert_eq!(answers, [Some(true), Some(true), Some(false)]);
-    let of_the_server = session_denylist::list().is_revoked("s1");
-    assert!(of_the_server.expect("it is filled"), "one list for all");
+    let seen_by_auth = for_auth.is_revoked("s1");
+    assert!(seen_by_auth.expect("it is filled"), "one list for all");
 }
 
 fn ids(ids: &[&str]) -> Vec<String> {
