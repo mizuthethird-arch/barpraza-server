@@ -26,7 +26,7 @@ use kernel::error::AppError;
 use kernel::messaging::consumer::{Mode, Queue, Subscriber, clear_leases, consume};
 use kernel::messaging::ping::ping;
 use proxy::Proxy;
-use relay_tools::wait_for;
+use relay_tools::{lines_of, wait_for};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{Semaphore, mpsc};
@@ -358,7 +358,7 @@ async fn a_queue_of_bus_paused_queues_takes_nothing_and_production_refuses_the_s
         let queue = Queue {
             name: name.to_string(),
             is_paused: paused.iter().any(|paused| paused == name),
-            ..queue(&stage, Mode::One)
+            ..queue(&stage, Mode::PerOrder(4))
         };
         consume(queue, subscriber(&calls, |_, _| Ok(())))
     };
@@ -369,4 +369,13 @@ async fn a_queue_of_bus_paused_queues_takes_nothing_and_production_refuses_the_s
     free.stop().await;
     assert_eq!(calls.ids(), [id(2)]);
     assert_eq!(texts(&stage.bus, WAITING).await, [id(1)]);
+    let lines = lines_of("paused.events");
+    assert_eq!(
+        lines.len(),
+        1,
+        "one line, not one for each place: {lines:#?}"
+    );
+    assert!(lines[0].contains(" WARN "), "{}", lines[0]);
+    let lines = lines_of("free.events");
+    assert!(lines.is_empty(), "it is not paused: {lines:#?}");
 }

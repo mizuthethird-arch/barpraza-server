@@ -22,7 +22,7 @@ use kernel::error::AppError;
 use kernel::messaging::consumer::Consumer;
 use kernel::messaging::no_inbox::{PlainQueue, PlainSubscriber, consume_without_inbox};
 use proxy::Proxy;
-use relay_tools::{Stage, wait_for};
+use relay_tools::{Stage, lines_of, wait_for};
 use serde_json::json;
 use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout};
@@ -312,4 +312,7 @@ async fn a_paused_queue_takes_nothing_and_its_events_wait() {
     calls.wait_for(1).await;
     wait_for(&stage.bus, WAITING, &[]).await;
     free.stop().await;
+    let lines = lines_of(&name_of(&stage));
+    assert_eq!(lines.len(), 1, "only the paused one: {lines:#?}");
+    assert!(lines[0].contains(" WARN "), "{}", lines[0]);
 }
