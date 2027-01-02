@@ -21,7 +21,7 @@ use consumer_tools::{
 };
 use contracts::events::EventEnvelope;
 use kernel::config::load_config;
-use kernel::db::create_bus_pool;
+use kernel::db::{create_bus_pool, create_pool};
 use kernel::error::AppError;
 use kernel::messaging::consumer::{Mode, Queue, Subscriber, clear_leases, consume};
 use kernel::messaging::ping::ping;
@@ -256,7 +256,13 @@ async fn one_event_at_a_time_in_the_order_of_seq_also_with_a_large_one() {
         })
     });
 
-    let consumer = consume(queue(&stage, Mode::One), subscriber);
+    let queue = Queue {
+        // Enough connections for a second event, so that only the mode holds it back.
+        pool: create_pool(&stage.db.config(4)),
+        bus: create_bus_pool(&stage.bus_db.config(4)),
+        ..queue(&stage, Mode::One)
+    };
+    let consumer = consume(queue, subscriber);
     calls.wait_for(9).await;
     consumer.stop().await;
 

@@ -150,7 +150,7 @@ async fn retry_and_dead_letter_queue_declares_the_retry_queues_with_ttls_of_1_s_
     let waits = "SELECT CONCAT(message_id, ' ', wait_seconds) FROM tries
                  WHERE attempts = RIGHT(message_id, 1) ORDER BY message_id";
     let mut expected = Vec::new();
-    let mut consumers = Vec::new();
+    let mut queues = Vec::new();
     for (name, mode, first, seconds) in [
         ("one.events", Mode::One, 10, [1, 10, 60, 300]),
         ("per_order.events", Mode::PerOrder(4), 20, [1, 10, 60, 300]),
@@ -163,22 +163,16 @@ async fn retry_and_dead_letter_queue_declares_the_retry_queues_with_ttls_of_1_s_
         }
         let pool = create_pool(&stage.db.config(4));
         let bus = create_bus_pool(&stage.bus_db.config(4));
-        consumers.push(Queue::new(name, pool, bus, mode));
+        queues.push(Queue::new(name, pool, bus, mode));
     }
     run(
         &stage.bus,
-        "DROP TRIGGER note_try;
-         UPDATE queue_messages SET attempts = RIGHT(message_id, 1) - 1;
-         CREATE TRIGGER note_try AFTER UPDATE ON queue_messages FOR EACH ROW
-             INSERT INTO tries (message_id, attempts, state, wait_seconds)
-             SELECT NEW.message_id, NEW.attempts, NEW.state,
-                 TIMESTAMPDIFF(MICROSECOND, NOW(3), NEW.next_attempt_at) / 1000000
-             WHERE NEW.attempts <> OLD.attempts",
+        "UPDATE queue_messages SET attempts = RIGHT(message_id, 1) - 1; DELETE FROM tries",
     )
     .await;
 
     let fails = subscriber(&calls, |_, _| Err(AppError::internal("no".into())));
-    let consumers: Vec<_> = consumers
+    let consumers: Vec<_> = queues
         .into_iter()
         .map(|queue| consume(queue, fails.clone()))
         .collect();
@@ -585,11 +579,17 @@ async fn an_event_that_was_saved_and_not_removed_does_not_run_again() {
     assert!(texts(&stage.bus, TRIES).await.is_empty());
 }
 
-/// The round of the worker dies with an event in hand: its lease would go on for 60 seconds.
+/// The round of the worker dies and cannot give its event back: the lease would go on for 60 seconds.
 #[tokio::test]
 async fn an_event_comes_again_after_its_worker_died() {
     let stage = consumer_stage(file!(), "dies").await;
     run(&stage.pool, "RENAME TABLE inbox TO hidden").await;
+    run(
+        &stage.bus,
+        "CREATE TRIGGER keep_lease BEFORE UPDATE ON queue_messages FOR EACH ROW
+             IF OLD.leased_until IS NOT NULL THEN SIGNAL SQLSTATE '45000'; END IF",
+    )
+    .await;
     add(&stage, &[1]).await;
     panic_at_the_next_line_of(&worker(&stage));
     let calls = Calls::default();
@@ -597,7 +597,9 @@ async fn an_event_comes_again_after_its_worker_died() {
     let consumer = consume(queue(&stage, Mode::One), subscriber(&calls, |_, _| Ok(())));
     let lines = wait_for_lines(&stage, 1).await;
     assert!(lines[0].contains("guarded work panicked"), "{}", lines[0]);
+    assert!(texts(&stage.bus, WITHOUT_LEASE).await.is_empty());
     run(&stage.pool, "RENAME TABLE hidden TO inbox").await;
+    run(&stage.bus, "DROP TRIGGER keep_lease").await;
     calls.wait_for(1).await;
     wait_for(&stage.bus, WAITING, &[]).await;
     consumer.stop().await;
