@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http_tools::run_within;
-use jobs_tools::{ERROR, SECRET, Stage, WARN, broken, failures, has_secret, lines_of};
+use jobs_tools::{ERROR, SECRET, Stage, WARN, at, broken, failures, has_secret, lines_of};
 use kernel::AppError;
 use kernel::db::{DbPool, create_pool};
 use kernel::error::ErrorCode;
@@ -85,7 +85,7 @@ fn a_failed_run_is_logged_and_the_next_one_comes_a_day_later() {
     let runs = Runs::default();
     let lines = run(async {
         let counter = runs.clone();
-        let _job = daily_job("retention", true, move || {
+        let _job = daily_job("panics", true, move || {
             let number = counter.next();
             // This one panics before there is a future.
             assert!(number != 2, "{SECRET}");
@@ -101,9 +101,10 @@ fn a_failed_run_is_logged_and_the_next_one_comes_a_day_later() {
         for number in 1..=5 {
             sleep(SECOND / 2).await;
             assert_eq!(runs.started(), number, "day {number}");
-            // A panic of a run is no fault of the worker: /readyz does not name it.
+            // A panic of a run is no fault of the worker: /readyz does not name it. No other test has
+            // a job with this name: their jobs end with their runtime and stay in the list.
             let stopped = Workers::stopped();
-            let is_named = stopped.iter().any(|name| name.contains("retention"));
+            let is_named = stopped.iter().any(|name| name.contains("panics"));
             assert!(!is_named, "day {number}: {stopped:?}");
             sleep(DAY - SECOND).await;
             assert_eq!(runs.started(), number, "the end of day {number}");
@@ -113,10 +114,10 @@ fn a_failed_run_is_logged_and_the_next_one_comes_a_day_later() {
 
     let codes = ["not_found", "internal", "internal", "internal"];
     assert_eq!(
-        failures(&lines, "daily job failed", "retention"),
+        failures(&lines, "daily job failed", "panics"),
         codes.map(|code| (json!(ERROR), json!(code)))
     );
-    let good = lines_of(&lines, "daily job ran", "retention");
+    let good = lines_of(&lines, "daily job ran", "panics");
     // The fifth run, and the sixth one at the end of the test when it has come.
     assert!(!good.is_empty(), "the good run is logged");
     assert_eq!(good[0]["counts"], json!({}), "nothing counted");
@@ -185,87 +186,83 @@ fn a_worker_waits_its_interval_before_each_run() {
 /// How long a run lasts in the test of `stop()`.
 const RUN: Duration = Duration::from_secs(10);
 
-/// Starts each form of job with runs of 10 s, and waits until its first run has lasted 3 s.
-async fn start_forms() -> Vec<(&'static str, JobRun, Stage)> {
-    let [daily, every, night] = [(); 3].map(|()| Stage::new("2026-11-20T00:00:00Z"));
-    let (in_daily, in_every, in_night) = (daily.clone(), every.clone(), night.clone());
-    let daily_run = daily_job("daily", true, move || {
-        in_daily.note("daily");
-        async {
-            sleep(RUN).await;
-            Ok(Counts::new())
-        }
-    });
-    let every_run = worker("every", SECOND, move || {
-        in_every.note("every");
-        async {
-            sleep(RUN).await;
-            Ok(())
-        }
-    });
-    let night_run = at_madrid_time(3, 0, "night", move || {
-        in_night.note("night");
-        async {
-            sleep(RUN).await;
-            Ok(())
-        }
-    })
-    .start(night.clock());
-    sleep(SECOND / 10).await;
-    night.clock.set(jobs_tools::at("2026-11-20T02:00:00Z"));
-    sleep(SECOND * 3).await;
-    vec![
-        ("daily", daily_run, daily),
-        ("every", every_run, every),
-        ("night", night_run, night),
-    ]
+/// Starts one form of job, each run of it lasts 10 s. The night job waits for its time.
+fn start_form(form: &str, stage: &Stage) -> JobRun {
+    let in_run = stage.clone();
+    let run = move || {
+        in_run.note("run");
+        sleep(RUN)
+    };
+    match form {
+        "daily" => daily_job("daily", true, move || {
+            let run = run();
+            async {
+                run.await;
+                Ok(Counts::new())
+            }
+        }),
+        "worker" => worker("worker", SECOND, move || {
+            let run = run();
+            async {
+                run.await;
+                Ok(())
+            }
+        }),
+        _ => at_madrid_time(3, 0, "night", move || {
+            let run = run();
+            async {
+                run.await;
+                Ok(())
+            }
+        })
+        .start(stage.clock()),
+    }
 }
 
 #[test]
 fn stop_waits_for_the_run_in_progress_and_no_other_one_comes() {
     let mut faults = Vec::new();
-    run(async {
-        // in the middle of a run: all three began in the last 3.1 s
-        for (name, job, stage) in start_forms().await {
-            let first = stage.runs().len();
+    for form in ["daily", "worker", "night"] {
+        run(async {
+            // In the middle of the first run, which began in the last 4 s.
+            let stage = Stage::new("2026-11-20T00:00:00Z");
+            let job = start_form(form, &stage);
+            sleep(SECOND / 10).await;
+            stage.clock.set(at("2026-11-20T02:00:00Z"));
+            sleep(SECOND * 4).await;
+            let before = stage.runs().len();
             let started = Instant::now();
             // Two callers at once, and a third one later.
             tokio::join!(job.stop(), job.stop());
             let took = started.elapsed();
-            if first != 1 || took < SECOND * 6 || took > RUN {
-                faults.push(format!("{name}: {first} runs, stop took {took:?}"));
+            if before != 1 || took < SECOND * 5 || took > RUN {
+                faults.push(format!("{form}: {before} runs, stop took {took:?}"));
             }
             if timeout(SECOND, job.stop()).await.is_err() {
-                faults.push(format!("{name}: the third stop hangs"));
+                faults.push(format!("{form}: the third stop hangs"));
             }
-            stage.clock.set(jobs_tools::at("2026-11-21T02:00:00Z"));
-            sleep(DAY + SECOND).await;
+            stage.clock.set(at("2026-11-21T02:00:00Z"));
+            sleep(DAY * 2).await;
             let runs = stage.runs().len();
             if runs != 1 {
-                faults.push(format!("{name}: {runs} runs after the stop"));
+                faults.push(format!("{form}: {runs} runs after the stop"));
             }
-        }
-        // between two runs
-        let counter = Runs::default();
-        let in_worker = counter.clone();
-        let every = worker("waits", DAY, move || {
-            in_worker.next();
-            async { Ok(()) }
-        });
-        let daily = daily_job("waits", true, || async { Ok(Counts::new()) });
-        let clock = Stage::new("2026-11-20T00:00:00Z").clock();
-        let night = at_madrid_time(3, 0, "waits", || async { Ok(()) }).start(clock);
-        sleep(SECOND * 3 / 2).await;
-        for (name, job) in [("every", every), ("daily", daily), ("night", night)] {
+
+            // While the job waits: the worker for its first run, the others for their time.
+            let stage = Stage::new("2026-11-20T00:00:00Z");
+            let job = start_form(form, &stage);
+            let wait = if form == "daily" { RUN * 2 } else { SECOND / 2 };
+            sleep(wait).await;
+            let before = stage.runs().len();
             if timeout(SECOND / 10, job.stop()).await.is_err() {
-                faults.push(format!("{name}: stop waits although nothing runs"));
+                faults.push(format!("{form}: stop waits although nothing runs"));
             }
-        }
-        sleep(DAY).await;
-        if counter.started() != 0 {
-            faults.push("a stop between two runs starts one".to_string());
-        }
-    });
+            sleep(DAY * 2).await;
+            if stage.runs().len() != before {
+                faults.push(format!("{form}: a run after a stop between two runs"));
+            }
+        });
+    }
     assert!(faults.is_empty(), "{faults:#?}");
 }
 

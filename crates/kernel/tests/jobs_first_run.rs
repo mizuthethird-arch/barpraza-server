@@ -63,28 +63,26 @@ fn job(stage: &Stage, name: &'static str) -> JobRun {
     })
 }
 
-/// Sets the clock to each time, and checks which jobs run there.
-async fn check_steps(stage: &Stage, steps: &[(&str, &[&str])]) {
-    let mut before = stage.runs().len();
+/// Sets the clock to each time, and checks which jobs run there. `seen` is the number of the runs
+/// that were checked before. A run too many shows at the next step without a run.
+async fn check_steps(stage: &Stage, seen: &mut usize, steps: &[(&str, &[&str])]) {
     for (time, expected) in steps {
         stage.clock.set(at(time));
+        if expected.is_empty() {
+            a_look().await;
+        }
         let started = Instant::now();
-        // A busy machine gets up to 3 s, and a job that must not run has a second to do it.
-        while stage.runs().len() < before + expected.len() {
+        while stage.runs().len() < *seen + expected.len() {
             if started.elapsed() > Duration::from_secs(3) {
                 break;
             }
             sleep(Duration::from_millis(20)).await;
         }
-        a_look().await;
         let all = stage.runs();
-        let mut new: Vec<_> = all[before..]
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect();
+        let mut new: Vec<_> = all[*seen..].iter().map(|(name, _)| name.as_str()).collect();
         new.sort_unstable();
         assert_eq!(new, *expected, "at {time}");
-        before = all.len();
+        *seen = all.len();
     }
 }
 
@@ -126,12 +124,13 @@ fn after_a_run_in_the_last_day_the_jobs_start_one_minute_apart_at_their_time() {
         let _third = job(&stage, "third");
         // The jobs read the bus and look for the first time.
         a_look().await;
+        let mut seen = 0;
         off.stop().await;
 
         check_steps(
             &stage,
+            &mut seen,
             &[
-                (FRIDAY_EVENING, &[]),
                 ("2026-11-20T21:59:59Z", &[]),
                 // An hour after the start, in the minute 0 of its own setting.
                 ("2026-11-20T22:00:00Z", &["replaced"]),
@@ -160,7 +159,11 @@ fn after_a_run_in_the_last_day_the_jobs_start_one_minute_apart_at_their_time() {
         // The next day, also after a failed run.
         check_steps(
             &stage,
-            &[("2026-11-22T04:02:00Z", &["fails", "first", "third"])],
+            &mut seen,
+            &[
+                ("2026-11-22T04:02:00Z", &["fails", "first", "third"]),
+                ("2026-11-22T04:02:30Z", &[]),
+            ],
         )
         .await;
     });
@@ -193,8 +196,10 @@ fn without_a_run_in_the_last_day_the_jobs_start_after_an_hour_too() {
         // The jobs read the bus and look for the first time.
         a_look().await;
 
-        check_steps(
+        let mut in_evening = 0;
+        let evening_steps = check_steps(
             &evening,
+            &mut in_evening,
             &[
                 ("2026-11-20T21:59:59Z", &[]),
                 ("2026-11-20T22:00:00Z", &["never", "no table"]),
@@ -206,10 +211,11 @@ fn without_a_run_in_the_last_day_the_jobs_start_after_an_hour_too() {
                 ("2026-11-21T04:30:00Z", &["no table"]),
                 ("2026-11-21T22:02:00Z", &[]),
             ],
-        )
-        .await;
-        check_steps(
+        );
+        let mut in_night = 0;
+        let night_steps = check_steps(
             &night,
+            &mut in_night,
             &[
                 ("2026-11-21T03:59:59Z", &[]),
                 ("2026-11-21T04:00:00Z", &["early"]),
@@ -218,8 +224,8 @@ fn without_a_run_in_the_last_day_the_jobs_start_after_an_hour_too() {
                 ("2026-11-21T04:16:00Z", &[]),
                 ("2026-11-22T04:01:00Z", &["early", "early too"]),
             ],
-        )
-        .await;
+        );
+        tokio::join!(evening_steps, night_steps);
         wait_for_last_runs(
             &bus,
             &[
