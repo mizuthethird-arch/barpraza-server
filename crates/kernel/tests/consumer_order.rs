@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use common::{run, texts};
 use consumer_tools::{
-    Calls, TRIES, WAITING, add, add_row, consumer_stage, envelope, id, name_of, queue, subscriber,
-    wait_until, wake,
+    AT_REST, Calls, TRIES, WAITING, add, add_row, consumer_stage, envelope, id, name_of, queue,
+    statements_in_2_seconds, subscriber, wait_for_lines, wait_until, wake,
 };
 use kernel::db::{create_bus_pool, create_pool};
 use kernel::error::AppError;
@@ -353,4 +353,87 @@ async fn in_the_other_modes_a_waiting_event_holds_nobody_up() {
             "{mode:?}"
         );
     }
+}
+
+/// Event 2 is due and may not run: its order waits for the next try of event 1, or event 1 is in work.
+#[tokio::test]
+async fn a_worker_rests_while_an_order_holds_an_event_back() {
+    for (name, mode, permits) in [
+        ("hold_order_rests", Mode::HoldOrder, 1),
+        ("per_order_rests", Mode::PerOrder(4), 0),
+    ] {
+        let stage = consumer_stage(file!(), name).await;
+        add_orders(&stage, &[(1, Some("a")), (2, Some("a")), (3, None)]).await;
+        let calls = Calls::default();
+        let permits = Arc::new(Semaphore::new(permits));
+        let (noted, held) = (calls.clone(), permits.clone());
+        // With a permit event 1 fails at once, without one it stays in work.
+        let subscriber: Subscriber = Arc::new(move |event, _| {
+            let (calls, permits) = (noted.clone(), held.clone());
+            Box::pin(async move {
+                calls.add(&event.id);
+                if event.id == id(1) {
+                    permits.acquire().await.expect("it stays open").forget();
+                    return Err(AppError::internal("no".into()));
+                }
+                Ok(())
+            })
+        });
+        let queue = Queue {
+            waits: vec![Duration::from_secs(60)],
+            ..wide_queue(&stage, mode)
+        };
+
+        let consumer = consume(queue, subscriber);
+        calls.wait_for(2).await;
+        wait_for(&stage.bus, WAITING, &[&id(1), &id(2)]).await;
+        sleep(Duration::from_millis(200)).await;
+        let statements = statements_in_2_seconds(&stage).await;
+        let mut ids = calls.ids();
+        permits.add_permits(1);
+        consumer.stop().await;
+
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 3].map(id), "{mode:?}: 2 waits");
+        assert!(
+            statements < AT_REST,
+            "{mode:?}: {statements} statements in 2 s"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_place_gives_back_only_its_own_event() {
+    let stage = consumer_stage(file!(), "own_lease").await;
+    let gate = Gate::default();
+    gate.open(2);
+    add(&stage, &[1]).await;
+    let consumer = consume(wide_queue(&stage, Mode::PerOrder(4)), gate.subscriber());
+    gate.calls.wait_for(1).await;
+    let lease = "SELECT COALESCE(CAST(leased_until AS CHAR), 'none') FROM queue_messages
+                 ORDER BY seq LIMIT 1";
+    let taken = texts(&stage.bus, lease).await;
+
+    // The last step of event 2 fails while event 1 is in work.
+    run(
+        &stage.bus,
+        "CREATE TRIGGER refuse BEFORE DELETE ON queue_messages FOR EACH ROW
+             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused'",
+    )
+    .await;
+    add(&stage, &[2]).await;
+    wake(&stage);
+    wait_for_lines(&stage, 1).await;
+    run(&stage.bus, "DROP TRIGGER refuse").await;
+    wait_for(&stage.bus, WAITING, &[&id(1)]).await;
+    assert_eq!(
+        texts(&stage.bus, lease).await,
+        taken,
+        "nobody else has taken event 1"
+    );
+
+    gate.open(1);
+    wait_for(&stage.bus, WAITING, &[]).await;
+    consumer.stop().await;
+    assert_eq!(gate.calls.ids(), [1, 2].map(id), "each one runs once");
 }
