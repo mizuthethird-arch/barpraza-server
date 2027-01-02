@@ -239,7 +239,7 @@ pub async fn add_at_once(stage: &Stage, numbers: impl IntoIterator<Item = usize>
 }
 
 /// A worker at rest stays far below this number, and one that does not rest is far above it: 0 to 5
-/// against 800 to 1,800 in 2 seconds.
+/// against 800 or more in 2 seconds.
 pub const AT_REST: i64 = 50;
 
 /// How many statements MySQL counts in the schema of the bus in 2 seconds. Prepared ones are not in
