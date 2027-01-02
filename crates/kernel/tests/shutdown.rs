@@ -1,4 +1,4 @@
-//! The server stops in order. The first six tests are the cases of `shutdown.test.ts`.
+//! The server stops in order: the cases of `shutdown.test.ts`, and rows that the original has not.
 
 #[allow(dead_code)] // Each test program uses only a part of these.
 mod common;
@@ -322,7 +322,7 @@ fn stop_slowly(notes: &Notes, slow: &[(&str, Duration)]) -> (Duration, Vec<Strin
 
 // a hanging step costs its limit and not the whole stop: the later ones run, and the code stays
 #[test]
-fn step_over_its_limit_is_left_alone_with_one_warning() {
+fn step_over_its_limit_is_one_warning_and_no_failure() {
     let mut faults = Vec::new();
     for (name, seconds) in STEPS.into_iter().zip([5, 10, 60, 5, 5]) {
         let limit = Duration::from_secs(seconds);

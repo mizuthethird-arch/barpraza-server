@@ -13,7 +13,7 @@ use crate::error::AppError;
 use crate::http::RunningRequests;
 use crate::workers::{guarded, lock};
 
-// Docker kills the container after 90 s, so all limits together stay below that.
+// The container must get 90 s to stop (`stop_grace_period`): all limits together stay below that.
 
 /// axum waits without end for a caller that sends only half a request.
 const SERVER_LIMIT: Duration = Duration::from_secs(5);
@@ -29,8 +29,9 @@ pub type Step = Pin<Box<dyn Future<Output = Result<(), AppError>> + Send>>;
 
 /// The steps in their order. Every field must be named, so the wiring cannot forget one.
 ///
-/// Each step has a limit. One that takes longer is left alone: a `warn` line names it, the next step
-/// runs, and the exit code stays. In all it is 85 s at most.
+/// Each step has a limit. One that takes longer is ended where it waits: a `warn` line names it,
+/// the next step runs, and the exit code stays. Only work in other tasks can go on, for example
+/// what the step itself has spawned. In all it is 85 s at most.
 pub struct ShutdownOptions {
     /// Takes no new connection and waits for the open requests: 5 s.
     pub server: Step,
@@ -62,8 +63,11 @@ impl Shutdown {
     /// Runs the steps and exits with `code`: 0 after a signal, 1 when the server stops itself because
     /// it cannot go on. `reason` is for the log. Only the first call does something.
     ///
-    /// A step that fails or panics is logged once as `shutdown failed`, and the exit code is 1. Of the
-    /// later steps only the telemetry runs, so that the line reaches the collector.
+    /// The first step that fails or panics is logged as `shutdown failed`, and the exit code is 1.
+    /// Of the later steps only the telemetry runs, so that the line reaches the collector.
+    ///
+    /// The caller must wait for it or spawn it: a `run` that is dropped ends half done, and no
+    /// later call finishes it.
     pub async fn run(&self, reason: &str, code: i32) {
         let Some(options) = lock(&self.options).take() else {
             return;

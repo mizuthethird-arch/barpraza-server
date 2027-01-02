@@ -55,7 +55,7 @@ impl Drop for CountedRequest {
 }
 
 /// The layer that runs every request but GET and HEAD in a task of its own and waits for its answer.
-/// When the caller leaves, only the waiting ends. A panic of the route is 500 `internal`.
+/// When the caller leaves, only the waiting ends. A panic in the task is 500 `internal`.
 pub(super) async fn run_to_end(
     State(running): State<RunningRequests>,
     request: Request,

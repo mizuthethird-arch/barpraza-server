@@ -61,15 +61,15 @@ impl ServiceOptions {
         self
     }
 
-    /// For the guards `RequireStaff` and `RequireCustomer`. Without it they answer 500. The gateway
-    /// layer uses the same one, so it is shared.
+    /// For the guards `RequireStaff` and `RequireCustomer`. Without it they answer 500. It is
+    /// shared, so that a gateway layer can use the same one.
     pub fn auth(mut self, auth: Arc<Auth>) -> Self {
         self.auth = Some(auth);
         self
     }
 
     /// Counts the requests of this router that run to their end. Without it the router has a counter
-    /// of its own, and nobody waits for them at the shutdown.
+    /// of its own, and the shutdown does not know it.
     pub fn running_requests(mut self, running_requests: RunningRequests) -> Self {
         self.running_requests = running_requests;
         self
@@ -112,8 +112,8 @@ pub fn create_service(options: ServiceOptions, routes: Router) -> Router {
         // It reaches only the routes that are there already.
         .method_not_allowed_fallback(not_found_handler)
         .fallback(not_found_handler)
-        // The last layer is the outermost one. The body is read first: a caller that leaves in the
-        // middle of its JSON has asked for nothing yet.
+        // The last layer is the outermost one. A JSON body is read first: a caller that leaves
+        // in the middle of it has asked for nothing yet.
         .layer(from_fn_with_state(running_requests, run_to_end))
         .layer(from_fn(read_json_body))
         .layer(map_request(move |request| {
@@ -161,7 +161,7 @@ async fn readyz(
 }
 
 /// Logs the names of the stopped workers, but only when they are not those of the last question in
-/// `known`: Docker asks every few seconds.
+/// `known`: a health check asks every few seconds.
 fn all_workers_run(known: &Mutex<Vec<String>>) -> bool {
     // Locked before the list is read, so that two questions at once do not log one change twice.
     let mut known = lock(known);

@@ -14,7 +14,7 @@ use sqlx::mysql::MySqlDatabaseError;
 /// The text of every 500 of an `AppError`. What went wrong stands in the log.
 const INTERNAL_TEXT: &str = "Internal server error";
 
-/// Every error code that the server sends.
+/// Every code that an `AppError` can have. A module sends a code of its own with `http::refuse`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
     BadRequest,
