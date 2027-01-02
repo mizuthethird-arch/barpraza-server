@@ -5,9 +5,11 @@ use std::time::Duration;
 use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions};
 use sqlx::{ConnectOptions, Transaction, raw_sql};
 use tokio::time::timeout;
+use tracing::{Instrument, Span};
 
 use crate::config::BaseConfig;
 use crate::error::AppError;
+use crate::workers::guarded;
 
 /// How long a caller waits for a connection, a new one or one of the pool.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -24,6 +26,8 @@ pub type DbFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AppError>> + Se
 /// A running transaction. It is used like a connection: `&mut **transaction`.
 pub struct Tx<'a> {
     transaction: Transaction<'a, MySql>,
+    /// From `events::after_commit`.
+    pub(crate) after_commit: Vec<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
 
 impl Deref for Tx<'_> {
@@ -120,10 +124,14 @@ pub async fn with_transaction<'a, T>(
 ) -> Result<T, AppError> {
     let mut tx = Tx {
         transaction: pool.begin().await?,
+        after_commit: Vec::new(),
     };
     match work(&mut tx).await {
         Ok(value) => {
             tx.transaction.commit().await?;
+            for work in tx.after_commit {
+                start_guarded(work);
+            }
             Ok(value)
         }
         Err(error) => {
@@ -132,4 +140,13 @@ pub async fn with_transaction<'a, T>(
             Err(error)
         }
     }
+}
+
+/// Starts `work` in a task of its own, which nobody waits for. A panic in it is only logged.
+fn start_guarded(work: impl Future<Output = ()> + Send + 'static) {
+    let work = guarded(async move {
+        work.await;
+        Ok(())
+    });
+    tokio::spawn(work.instrument(Span::current()));
 }
