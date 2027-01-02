@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::Query;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use axum::routing::post as on_post;
 use kernel::AppError;
 use kernel::db::DbFuture;
@@ -131,6 +131,9 @@ async fn t037_ratelimit_lets_the_limit_through_and_answers_the_next_one_with_429
     let statuses = [post_x(&app).await, post_x(&app).await, post_x(&app).await];
     let statuses = statuses.map(|answer| answer.status);
     assert_eq!(statuses, [202, 202, 429], "the next window");
+
+    let closed = app_with(rate_limit(memory(), by_address("ip"), 0, MINUTE));
+    assert_eq!(post_x(&closed).await.status, 429, "a limit of 0");
 }
 
 #[tokio::test(start_paused = true)]
@@ -185,6 +188,9 @@ async fn t037_ratelimit_keys_by_a_body_field_lower_cased_and_trimmed_and_skips_t
         (json!({ "email": "luis@bar.es" }), 202),
         (json!({ "email": "ÁNGEL@bar.es" }), 202),
         (json!({ "email": "ángel@bar.es" }), 429),
+        // An empty text counts like any other.
+        (json!({ "email": " " }), 202),
+        (json!({ "email": " " }), 429),
         // No rule, however often they come.
         (json!({}), 202),
         (json!({}), 202),
@@ -234,6 +240,24 @@ async fn t037_ratelimit_keys_by_a_body_field_lower_cased_and_trimmed_and_skips_t
         if statuses != [202, 202, 429, 202, 202] {
             faults.push(format!("{name}: {statuses:?}"));
         }
+    }
+
+    // A header that is no text counts by its bytes: nobody switches the rule off with it.
+    let app = app_with(rate_limit(
+        memory(),
+        by_header("device", "X-Device"),
+        1,
+        MINUTE,
+    ));
+    let mut statuses = Vec::new();
+    for bytes in [b"\xff", b"\xff", b"\xfe"] {
+        let mut request = request("/x", Some("10.0.0.1"), &json!({}));
+        let header = HeaderValue::from_bytes(bytes).expect("a header can hold it");
+        request.headers_mut().insert("x-device", header);
+        statuses.push(send(&app, request).await.status);
+    }
+    if statuses != [202, 429, 202] {
+        faults.push(format!("a header that is no text: {statuses:?}"));
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }
@@ -395,6 +419,26 @@ async fn t037_ratelimit_with_failuresonly_counts_only_answers_of_400_and_above()
             "the rule for all stands {name}"
         );
     }
+
+    // Two rules for failures: a good answer takes back the hit of each one.
+    let (a, b) = (limit_key("a", "10.0.0.1"), limit_key("b", "10.0.0.1"));
+    let store = memory();
+    let limit = rate_limit_failures(store.clone(), by_address("a"), 9, MINUTE);
+    let limit = limit.and_failures(by_address("b"), 9, MINUTE);
+    assert_eq!(statuses(&app_with(limit), &[200]).await, [200]);
+    let next = [
+        hit(&store, &a, MINUTE).await.0,
+        hit(&store, &b, MINUTE).await.0,
+    ];
+    assert_eq!(next, [1, 1], "the next hit of each rule");
+
+    // A request that another rule refuses is not taken back either.
+    let store = memory();
+    let limit = rate_limit_failures(store.clone(), by_address("a"), 9, MINUTE);
+    let app = app_with(limit.and(by_address("b"), 1, MINUTE));
+    assert_eq!(statuses(&app, &[200; 3]).await, [200, 429, 429]);
+    let next = hit(&store, &a, MINUTE).await.0;
+    assert_eq!(next, 3, "the next hit after two that rule b refused");
 }
 
 #[tokio::test(start_paused = true)]

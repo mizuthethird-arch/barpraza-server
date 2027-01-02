@@ -129,6 +129,11 @@ async fn t037_rate_limits_shared_by_two_instances_on_a_real_valkey_expires_the_w
         assert_eq!(hit(&store, "without clean-up").await.0, number);
     }
     assert_eq!(count_old_and_all(&pool).await, ["1200 1203"]);
+
+    // DATETIME(3) rounds up, and a window must not become longer by that.
+    clock.advance(Duration::from_micros(600));
+    let resets_in = hit(&store, "between two ms").await.1;
+    assert!(resets_in <= WINDOW, "{resets_in:?} is over the window");
 }
 
 /// 1,200 windows that have ended, and one that runs.
