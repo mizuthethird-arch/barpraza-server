@@ -1488,13 +1488,16 @@ name = "kernel"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "contracts",
  "futures-core",
  "image",
+ "jsonwebtoken",
  "moxcms",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "p256",
  "reqwest",
  "serde",
  "serde_json",

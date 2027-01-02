@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use super::json_body::read_json_body;
+use crate::auth::Auth;
 use crate::config::TrustProxy;
 use crate::error::not_found_handler;
 use crate::logging::request_log;
@@ -51,6 +52,14 @@ impl ServiceOptions {
 
     pub fn trust_proxy(mut self, trust_proxy: TrustProxy) -> Self {
         self.trust_proxy = trust_proxy;
+        self
+    }
+
+    /// For the guards `RequireStaff` and `RequireCustomer`. Without it they answer 500. The gateway
+    /// layer uses the same one, so it is shared.
+    pub fn auth(self, auth: Arc<Auth>) -> Self {
+        // Not built yet.
+        let _ = auth;
         self
     }
 }

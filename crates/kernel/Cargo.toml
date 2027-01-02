@@ -8,6 +8,7 @@ publish = false
 axum.workspace = true
 contracts.workspace = true
 image.workspace = true
+jsonwebtoken.workspace = true
 moxcms.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
@@ -25,7 +26,9 @@ uuid.workspace = true
 webp.workspace = true
 
 [dev-dependencies]
+base64.workspace = true # writes the tokens of the tests by hand
 futures-core.workspace = true
+p256.workspace = true # the signing keys of the tests
 tokio = { workspace = true, features = ["macros", "io-util", "net", "rt-multi-thread", "test-util", "time"] }
 tower = { workspace = true, features = ["util"] }
 
