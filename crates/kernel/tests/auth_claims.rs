@@ -1,8 +1,7 @@
 //! The identity that the gateway layer puts into the extensions of a request.
 
 #[allow(dead_code)] // Each test program uses only a part of these.
-#[path = "auth_tools/app.rs"]
-mod app;
+mod auth_app;
 #[allow(dead_code)]
 mod auth_tools;
 #[allow(dead_code)]
@@ -11,7 +10,7 @@ mod http_tools;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use app::{Ended, Runs, auth, fault, get_with_cookie, request, service};
+use auth_app::{Ended, Runs, auth, fault, get_with_cookie, request, service};
 use auth_tools::{Mode, Source, TestKey, assert_no_faults, staff_with};
 use axum::Router;
 use axum::extract::Request;

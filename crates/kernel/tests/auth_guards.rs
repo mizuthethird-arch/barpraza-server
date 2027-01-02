@@ -1,7 +1,6 @@
 //! The guards of the routes, through a whole service. The cases are those of `guards.test.ts`.
 
-#[path = "auth_tools/app.rs"]
-mod app;
+mod auth_app;
 #[allow(dead_code)] // Each test program uses only a part of these.
 mod auth_tools;
 #[allow(dead_code)]
@@ -12,7 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use app::{Ended, Runs, auth, fault, get_with_cookie, request, service};
+use auth_app::{Ended, Runs, auth, fault, get_with_cookie, request, service};
 use auth_tools::{
     Mode, PANIC_TEXT, Source, TestKey, assert_no_faults, from_now, staff_claims, staff_with,
 };
