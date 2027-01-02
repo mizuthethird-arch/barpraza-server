@@ -218,7 +218,7 @@ async fn bus_pool_reads_committed() {
 async fn the_bus_has_the_table_of_the_plan() {
     let stage = stage(file!(), "table_of_the_plan").await;
     let folder = Path::new(BUS_MIGRATIONS);
-    migrate_down(&stage.bus, 1, folder)
+    migrate_down(&stage.bus, 2, folder)
         .await
         .expect("the tables go away");
     run_migrations(&stage.bus, folder)
@@ -247,6 +247,9 @@ async fn the_bus_has_the_table_of_the_plan() {
         "queue_messages state enum('waiting','dead') NO",
         "queue_messages traceparent varchar(55) YES",
         "queue_messages type varchar(100) NO",
+        "rate_limits hits int unsigned NO",
+        "rate_limits limit_key char(64) NO",
+        "rate_limits window_ends_at datetime(3) NO",
     ];
     assert_eq!(found.len(), expected.len(), "{found:#?}");
     for (found, expected) in found.iter().zip(expected) {
@@ -266,7 +269,9 @@ async fn the_bus_has_the_table_of_the_plan() {
             "queue_messages: queue,order_key,seq",
             "queue_messages: queue,state,seq",
             "queue_messages: unique queue,message_id",
-            "queue_messages: unique seq"
+            "queue_messages: unique seq",
+            "rate_limits: unique limit_key",
+            "rate_limits: window_ends_at"
         ]
     );
 }
