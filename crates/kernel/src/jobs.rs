@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::timeout;
 
 use crate::error::AppError;
 use crate::workers::{Worker, guarded, supervise};
@@ -53,16 +53,11 @@ impl JobRun {
 struct StopSignal(watch::Sender<bool>);
 
 impl StopSignal {
-    /// True when `time` has come, false when the job should stop.
-    async fn wait_until(&self, time: Instant) -> bool {
+    /// True when the time is over, false when the job should stop.
+    async fn wait(&self, time: Duration) -> bool {
         let mut stop = self.0.subscribe();
         let stopped = stop.wait_for(|stop| *stop);
-        timeout_at(time, stopped).await.is_err()
-    }
-
-    /// As `wait_until`, from now on.
-    async fn wait(&self, time: Duration) -> bool {
-        self.wait_until(Instant::now() + time).await
+        timeout(time, stopped).await.is_err()
     }
 }
 

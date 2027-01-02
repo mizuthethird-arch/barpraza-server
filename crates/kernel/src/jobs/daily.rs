@@ -110,8 +110,9 @@ where
     start_job(name, move |stop| {
         let (job, run, next_run) = (job.clone(), run.clone(), next_run.clone());
         async move {
-            let time = *lock(&next_run);
-            if !stop.wait_until(time).await {
+            // Zero when the run before lasted longer than a day.
+            let wait = lock(&next_run).duration_since(Instant::now());
+            if !stop.wait(wait).await {
                 return;
             }
             *lock(&next_run) = Instant::now() + DAY;
