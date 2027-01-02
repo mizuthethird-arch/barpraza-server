@@ -23,6 +23,7 @@ use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep, timeout};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 const SECOND: Duration = Duration::from_secs(1);
 
 /// Counts the runs of a job.
@@ -57,6 +58,8 @@ fn a_daily_job_runs_at_once_and_then_every_day() {
         let _ = daily_job("retention", true, move || {
             let number = counter.next();
             async move {
+                // The day counts from the start of a run and not from its end.
+                sleep(HOUR * 2).await;
                 let deleted = if number == 1 { 2 } else { 0 };
                 Ok(vec![("deleted", deleted), ("kept", 7)])
             }
@@ -69,6 +72,8 @@ fn a_daily_job_runs_at_once_and_then_every_day() {
         assert_eq!(runs.started(), 2, "a day later");
         sleep(DAY).await;
         assert_eq!(runs.started(), 3, "two days later");
+        // The third run ends, and its line is written.
+        sleep(HOUR * 3).await;
     });
 
     let lines = lines_of(&lines, "daily job ran", "retention");
@@ -183,39 +188,27 @@ fn a_worker_waits_its_interval_before_each_run() {
     assert!(!has_secret(&lines), "the log has the text of an error");
 }
 
-/// How long a run lasts in the test of `stop()`.
-const RUN: Duration = Duration::from_secs(10);
+/// How long a run lasts in the test of `stop()`: so long that a limit inside of `stop()` would show.
+const RUN: Duration = HOUR;
 
-/// Starts one form of job, each run of it lasts 10 s. The night job waits for its time.
-fn start_form(form: &str, stage: &Stage) -> JobRun {
+/// Starts one form of job. Each run of it lasts an hour, and then it ends well or fails. The night
+/// job waits for its time.
+fn start_form(form: &str, stage: &Stage, ends_well: bool) -> JobRun {
     let in_run = stage.clone();
     let run = move || {
         in_run.note("run");
-        sleep(RUN)
+        async move {
+            sleep(RUN).await;
+            if ends_well { Ok(()) } else { Err(broken()) }
+        }
     };
     match form {
         "daily" => daily_job("daily", true, move || {
             let run = run();
-            async {
-                run.await;
-                Ok(Counts::new())
-            }
+            async { run.await.map(|()| Counts::new()) }
         }),
-        "worker" => worker("worker", SECOND, move || {
-            let run = run();
-            async {
-                run.await;
-                Ok(())
-            }
-        }),
-        _ => at_madrid_time(3, 0, "night", move || {
-            let run = run();
-            async {
-                run.await;
-                Ok(())
-            }
-        })
-        .start(stage.clock()),
+        "worker" => worker("worker", SECOND, run),
+        _ => at_madrid_time(3, 0, "night", run).start(stage.clock()),
     }
 }
 
@@ -224,9 +217,9 @@ fn stop_waits_for_the_run_in_progress_and_no_other_one_comes() {
     let mut faults = Vec::new();
     for form in ["daily", "worker", "night"] {
         run(async {
-            // In the middle of the first run, which began in the last 4 s.
+            // In the first run, which began in the last 5 s.
             let stage = Stage::new("2026-11-20T00:00:00Z");
-            let job = start_form(form, &stage);
+            let job = start_form(form, &stage, true);
             sleep(SECOND / 10).await;
             stage.clock.set(at("2026-11-20T02:00:00Z"));
             sleep(SECOND * 4).await;
@@ -236,7 +229,7 @@ fn stop_waits_for_the_run_in_progress_and_no_other_one_comes() {
             let both = async { tokio::join!(job.stop(), job.stop()) };
             let _ = timeout(RUN * 2, both).await;
             let took = started.elapsed();
-            if before != 1 || took < SECOND * 5 || took > RUN {
+            if before != 1 || took < RUN - SECOND * 5 || took > RUN {
                 faults.push(format!("{form}: {before} runs, stop took {took:?}"));
             }
             if timeout(SECOND, job.stop()).await.is_err() {
@@ -251,7 +244,7 @@ fn stop_waits_for_the_run_in_progress_and_no_other_one_comes() {
 
             // While the job waits: the worker for its first run, the others for their time.
             let stage = Stage::new("2026-11-20T00:00:00Z");
-            let job = start_form(form, &stage);
+            let job = start_form(form, &stage, true);
             let wait = if form == "daily" { RUN * 2 } else { SECOND / 2 };
             sleep(wait).await;
             let before = stage.runs().len();
@@ -261,6 +254,31 @@ fn stop_waits_for_the_run_in_progress_and_no_other_one_comes() {
             sleep(DAY * 2).await;
             if stage.runs().len() != before {
                 faults.push(format!("{form}: a run after a stop between two runs"));
+            }
+
+            // After a run that failed. The next one of the worker would start half a second later.
+            let stage = Stage::new("2026-11-20T00:00:00Z");
+            let job = start_form(form, &stage, false);
+            sleep(SECOND / 10).await;
+            stage.clock.set(at("2026-11-20T02:00:00Z"));
+            sleep(RUN + SECOND * 14 / 10).await;
+            let before = stage.runs().len();
+            let in_time = timeout(SECOND / 10, job.stop()).await.is_ok();
+            if before != 1 || !in_time {
+                faults.push(format!(
+                    "{form}: {before} runs, one failed, stop in time: {in_time}"
+                ));
+            }
+
+            // Without its handle a job goes on.
+            let stage = Stage::new("2026-11-20T00:00:00Z");
+            let _ = start_form(form, &stage, true);
+            sleep(SECOND / 10).await;
+            stage.clock.set(at("2026-11-20T02:00:00Z"));
+            sleep(SECOND * 4).await;
+            let runs = stage.runs().len();
+            if runs != 1 {
+                faults.push(format!("{form}: {runs} runs without the handle"));
             }
         });
     }
