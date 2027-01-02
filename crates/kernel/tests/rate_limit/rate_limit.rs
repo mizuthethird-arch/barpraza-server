@@ -338,6 +338,7 @@ async fn t037_ratelimit_stores_hashes_never_the_raw_ip_or_email() {
     // The name ends where it ends, also when it holds a separator.
     let pairs = [
         ("ab", "c"),
+        ("cd", "c"),
         ("a", "bc"),
         ("", "abc"),
         ("a:b", "c"),
