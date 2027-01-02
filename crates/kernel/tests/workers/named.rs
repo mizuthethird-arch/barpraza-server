@@ -54,6 +54,29 @@ fn worker_that_starts_again_too_often_is_named() {
     });
 }
 
+// a restart counts from the start of the new round, and not from the end of the old one
+#[test]
+fn restart_counts_from_the_start_of_the_new_round() {
+    run(async {
+        let name = "starts-again-at-the-second";
+        // Long rounds, so that no round ends in the moment of an `abort()`.
+        let worker = supervise(name, || sleep(Duration::from_secs(90)));
+        sleep(ROUND).await;
+        let first_end = Instant::now();
+        for _ in 0..4 {
+            worker.abort();
+            sleep(Duration::from_millis(1100)).await;
+        }
+
+        // The first restart came 1 s after the first end, so it is a minute old at 61 s.
+        sleep(Duration::from_millis(60_500) - first_end.elapsed()).await;
+        assert!(is_stopped(name), "60.5 s: 4 in the last minute");
+        sleep(Duration::from_millis(600)).await;
+        assert!(!is_stopped(name), "61.1 s: 3 in the last minute");
+        worker.stop().await;
+    });
+}
+
 // each worker is one of its own, also with the name of another one
 #[test]
 fn two_workers_with_one_name_are_two() {

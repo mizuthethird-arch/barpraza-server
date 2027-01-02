@@ -256,6 +256,36 @@ fn message_of_an_aborted_round_leaves_its_line() {
     });
 }
 
+// the same for a round that blocks without `guarded`: it still ends in a panic that counts
+#[test]
+fn aborted_round_that_blocks_and_panics_leaves_its_line() {
+    run_on_threads(|log| async move {
+        let (open, gate) = Gate::new();
+        let rounds = gate.messages.clone();
+        let line = Arc::new(AtomicU32::new(0));
+        let place = line.clone();
+        let worker = supervise("blocks-and-panics", move || {
+            let (gate, line) = (gate.clone(), line.clone());
+            async move {
+                gate.block();
+                let _ = odd_message::<()>(&line);
+            }
+        });
+        wait_for(&rounds, 1).await;
+        worker.abort();
+        // The round cannot end yet, so the worker starts no other one.
+        sleep(ROUND).await;
+        drop(open);
+        worker.stop().await;
+
+        assert_eq!(worker.panics(), 1, "the round ended in a panic");
+        let line = only_line(&log).await;
+        assert!(line.contains("blocks-and-panics"), "{line}");
+        assert!(line.contains(&place_of(&place)), "{line}");
+        assert!(!line.contains(SECRET), "{line}");
+    });
+}
+
 // the same for work whose caller waits no longer
 #[test]
 fn work_after_a_timeout_leaves_its_line() {
