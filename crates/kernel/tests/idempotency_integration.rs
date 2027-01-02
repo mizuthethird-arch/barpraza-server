@@ -120,7 +120,7 @@ async fn add_thing(
         let run = bar.next_run();
         // `name` is borrowed from the body: the work may use what its caller owns.
         Box::pin(async move {
-            sleep(Duration::from_millis(100)).await;
+            sleep(Duration::from_millis(10)).await;
             insert(tx, name).await?;
             Ok(answer(201, json!({ "name": name, "run": run })))
         })
@@ -210,6 +210,19 @@ fn idempotent_replays_the_stored_status_and_body_for_the_same_key_and_body() {
             let found = bar.call("a map", "k1", &body).await;
             let found = found.expect("the same body");
             assert_eq!(found, answer(201, json!({ "run": 2 })), "another order");
+        }
+
+        // A stored answer that is not in our form is an error, and the work does not run again.
+        bar.call("broken", "k1", &()).await.expect("it is stored");
+        let before = bar.runs();
+        for stored in ["NULL", "'{}'", "'[1]'"] {
+            let update = "UPDATE idempotency_keys SET response = ";
+            let update = format!("{update}{stored} WHERE scope = 'broken'");
+            common::run(&bar.pool, &update).await;
+            let found = bar.call("broken", "k1", &()).await;
+            let code = found.as_ref().err().map(|error| error.code);
+            assert_eq!(code, Some(ErrorCode::Internal), "{stored}: {found:?}");
+            assert_eq!(bar.runs(), before, "{stored}: the work ran again");
         }
 
         // 204 has no body, and what `after_commit` starts belongs to the first call only.
@@ -601,12 +614,13 @@ fn the_second_call_of_a_real_route_waits_for_the_answer_of_the_first_one() {
 #[test]
 fn twenty_pairs_of_calls_with_new_keys_all_succeed_on_an_empty_and_on_a_full_table() {
     let lines = with_bar("twenty_pairs", async |bar, _| {
-        // It counts each try to write a key, also one that is rolled back.
+        // It counts each try to write a key, also one that is rolled back: InnoDB never takes a
+        // number back. A MyISAM table would keep its lock while a key waits, and hide a deadlock.
         common::run(
             &bar.pool,
-            "CREATE TABLE tries (id INT) ENGINE = MyISAM;
+            "CREATE TABLE tries (id INT AUTO_INCREMENT PRIMARY KEY);
              CREATE TRIGGER count_tries BEFORE INSERT ON idempotency_keys FOR EACH ROW
-             INSERT INTO tries VALUES (1)",
+             INSERT INTO tries VALUES (NULL)",
         )
         .await;
         let app = bar.app();
@@ -635,8 +649,10 @@ fn twenty_pairs_of_calls_with_new_keys_all_succeed_on_an_empty_and_on_a_full_tab
             }
             let new = "SELECT `key` FROM idempotency_keys WHERE scope = 'things.create'";
             assert_eq!(texts(&bar.pool, new).await.len(), 40, "{table}: the keys");
-            let tries = texts(&bar.pool, "SELECT CAST(COUNT(*) AS CHAR) FROM tries").await;
-            assert_eq!(tries, ["40"], "{table}: a deadlock made a call run again");
+            let next = sqlx::query("INSERT INTO tries VALUES (NULL)");
+            let next = next.execute(&bar.pool).await.expect("it has a number");
+            let tries = next.last_insert_id() - 1;
+            assert_eq!(tries, 40, "{table}: a deadlock made a call run again");
         }
         assert_eq!(bar.runs(), 80);
     });
