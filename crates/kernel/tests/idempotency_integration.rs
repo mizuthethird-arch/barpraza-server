@@ -27,6 +27,7 @@ use kernel::events::after_commit;
 use kernel::http::idempotency::{Answer, check_key, idempotency_key, idempotent};
 use kernel::http::{JsonBody, ServiceOptions, create_service};
 use kernel::migrate::run_migrations;
+use serde::ser::{Error, Serialize, Serializer};
 use serde_json::{Value, json};
 use sqlx::MySqlPool;
 use sqlx::mysql::MySqlPoolOptions;
@@ -39,6 +40,7 @@ const MIGRATIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
 const THINGS: &str = "SELECT name FROM things ORDER BY name";
 const KEYS: &str = "SELECT CONCAT(scope, ' ', `key`) FROM idempotency_keys ORDER BY scope, `key`";
 const KEY_TEXT: &str = "Idempotency-Key header is required (1 to 100 characters)";
+const SECRET: &str = "leak-me";
 const REUSED_TEXT: &str = "This Idempotency-Key was used with a different request";
 
 /// A module with its tables, and how often its work has run.
@@ -172,6 +174,15 @@ fn with_bar(test: &str, body: impl AsyncFnOnce(Bar, TestDb)) -> Vec<Value> {
     })
 }
 
+/// A value whose error tells what stands in it.
+struct NoJson;
+
+impl Serialize for NoJson {
+    fn serialize<S: Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(S::Error::custom(SECRET))
+    }
+}
+
 #[test]
 fn idempotent_runs_the_handler_once_and_stores_the_response() {
     with_bar("runs_once", async |bar, _| {
@@ -224,6 +235,15 @@ fn idempotent_replays_the_stored_status_and_body_for_the_same_key_and_body() {
             assert_eq!(code, Some(ErrorCode::Internal), "{stored}: {found:?}");
             assert_eq!(bar.runs(), before, "{stored}: the work ran again");
         }
+
+        // A body that cannot become JSON is an error too, and it does not hold the text of serde.
+        let found = bar.call("no json", "k1", &NoJson).await;
+        let error = found.expect_err("the body is no JSON");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(bar.runs(), before, "no JSON: the work ran");
+        // This text holds the message and the cause.
+        let text = format!("{error:?}");
+        assert!(!text.contains(SECRET), "{text}");
 
         // 204 has no body, and what `after_commit` starts belongs to the first call only.
         let told = Arc::new(AtomicU32::new(0));
