@@ -1,8 +1,8 @@
 //! Asks whether the bus answers.
 
-use crate::db::DbPool;
+use crate::db::{self, DbPool};
 
 /// True when the schema `bus` answers.
-pub async fn ping(_bus: &DbPool) -> bool {
-    false
+pub async fn ping(bus: &DbPool) -> bool {
+    db::ping(bus).await
 }

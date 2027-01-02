@@ -165,11 +165,16 @@ impl AppError {
         cause.mysql_code
     }
 
-    fn log(&self) {
-        let cause = match &self.cause {
+    /// For the log: the cause with every error behind it, or the message when there is none.
+    pub(crate) fn cause_text(&self) -> String {
+        match &self.cause {
             Some(cause) => cause_chain(cause.as_ref()),
             None => self.message.clone(),
-        };
+        }
+    }
+
+    fn log(&self) {
+        let cause = self.cause_text();
         // `?` writes the cause as quoted text with its line breaks escaped: one error stays on one
         // line, a password with a line break is hidden whole, and a cause that is JSON is not read
         // as JSON.

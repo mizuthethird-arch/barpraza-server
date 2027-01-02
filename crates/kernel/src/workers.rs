@@ -31,9 +31,14 @@ impl Worker {
     /// Ends the worker after the round in progress, or at once while it waits. It does not start
     /// again. Never call it from a round of the same worker: it would wait for itself.
     pub async fn stop(&self) {
-        self.state.stop.send_replace(true);
+        self.ask_to_stop();
         // The worker holds the only receiver until it has ended.
         self.state.stop.closed().await;
+    }
+
+    /// As `stop()`, without waiting for the end.
+    pub(crate) fn ask_to_stop(&self) {
+        self.state.stop.send_replace(true);
     }
 
     /// Ends the running round from outside, as a fault would. The worker starts again after 1 s, and

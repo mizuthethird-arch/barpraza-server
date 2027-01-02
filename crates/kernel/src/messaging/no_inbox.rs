@@ -6,7 +6,7 @@ use std::time::Duration;
 use contracts::events::EventEnvelope;
 
 use crate::db::{DbFuture, DbPool};
-use crate::messaging::consumer::Consumer;
+use crate::messaging::consumer::{Consumer, Mode, Queue, consume};
 
 /// Handles one event, without a transaction. The same event can come again.
 ///
@@ -29,9 +29,14 @@ pub struct PlainQueue {
 /// `retry_every`, without an end, and a bad one is dead at once. `on_back` runs each time the bus
 /// answers again after an outage, also after one at the start: events may have been late.
 pub fn consume_without_inbox(
-    _queue: PlainQueue,
+    queue: PlainQueue,
     _subscriber: PlainSubscriber,
     _on_back: impl Fn() + Send + Sync + 'static,
 ) -> Consumer {
-    Consumer {}
+    // Not built: a worker that takes nothing.
+    let queue = Queue {
+        is_paused: true,
+        ..Queue::new(&queue.name, queue.bus.clone(), queue.bus, Mode::One)
+    };
+    consume(queue, Arc::new(|_, _| Box::pin(async { Ok(()) })))
 }

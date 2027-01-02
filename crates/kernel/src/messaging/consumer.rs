@@ -5,8 +5,18 @@ use std::time::Duration;
 
 use contracts::events::EventEnvelope;
 
-use crate::db::{DbFuture, DbPool, Tx};
+use super::attempt::{Failure, Tried, run_attempt};
+use super::queue_rows;
+pub use super::queue_worker::Consumer;
+use super::queue_worker::{self, Delivery, Handler};
+use crate::db::{DbFuture, DbPool, Tx, with_transaction};
 use crate::error::AppError;
+
+const MYSQL_DOUBLE_KEY: u16 = 1062;
+
+/// The waits of a queue in seconds. An order that holds its later events back must not wait long.
+const WAITS: [u64; 4] = [1, 10, 60, 300];
+const WAITS_OF_HOLD_ORDER: [u64; 4] = [1, 2, 5, 10];
 
 /// Handles one event. What it writes in `tx` is kept together with the note that the event was
 /// handled, or not at all.
@@ -44,32 +54,84 @@ pub struct Queue {
 impl Queue {
     /// A queue that is not paused, with the waits of its mode.
     pub fn new(name: &str, pool: DbPool, bus: DbPool, mode: Mode) -> Self {
+        let waits = match mode {
+            Mode::One | Mode::PerOrder(_) => WAITS,
+            Mode::HoldOrder => WAITS_OF_HOLD_ORDER,
+        };
         Self {
             name: name.to_string(),
             pool,
             bus,
             mode,
-            waits: Vec::new(),
+            waits: waits.map(Duration::from_secs).into(),
             is_paused: false,
         }
     }
 }
 
-/// The running worker of one queue.
-pub struct Consumer {}
-
 /// Starts the worker of a queue.
-pub fn consume(_queue: Queue, _subscriber: Subscriber) -> Consumer {
-    Consumer {}
-}
-
-impl Consumer {
-    /// Takes no new event, ends those in progress and gives the leases back.
-    pub async fn stop(&self) {}
+pub fn consume(queue: Queue, subscriber: Subscriber) -> Consumer {
+    let handler = WithInbox {
+        pool: queue.pool,
+        waits: queue.waits,
+        subscriber,
+    };
+    queue_worker::start(&queue.name, queue.bus, queue.mode, queue.is_paused, handler)
 }
 
 /// Gives every event back that the process before had in work. For the server, before it starts the
 /// first worker.
-pub async fn clear_leases(_bus: &DbPool) -> Result<(), AppError> {
-    Err(AppError::internal("not built".into()))
+pub async fn clear_leases(bus: &DbPool) -> Result<(), AppError> {
+    queue_rows::clear_leases(bus).await
+}
+
+/// Calls the subscriber in a transaction that also notes the event in the inbox of the module.
+struct WithInbox {
+    pool: DbPool,
+    waits: Vec<Duration>,
+    subscriber: Subscriber,
+}
+
+impl Handler for WithInbox {
+    fn handle(&self, delivery: Delivery) -> DbFuture<'static, Tried> {
+        let (pool, subscriber) = (self.pool.clone(), self.subscriber.clone());
+        let Delivery {
+            message_id,
+            event,
+            taken_at,
+        } = delivery;
+        Box::pin(run_attempt(taken_at, move |watch| async move {
+            with_transaction(&pool, |tx| {
+                Box::pin(async move {
+                    if is_repeat(&message_id, tx).await? {
+                        return Ok(());
+                    }
+                    watch.run(async { subscriber(&event, tx).await }).await
+                })
+            })
+            .await
+        }))
+    }
+
+    fn wait_after(&self, _: &Failure, attempts: u32) -> Option<Duration> {
+        let number = usize::try_from(attempts).ok()?;
+        self.waits.get(number).copied()
+    }
+}
+
+/// Notes the event in the inbox. True when it was there already: a delivery before this one was saved.
+///
+/// Not `INSERT IGNORE` with the number of changed rows: sqlx asks MySQL for the found rows, so a
+/// repeat counts as one too.
+async fn is_repeat(message_id: &str, tx: &mut Tx<'_>) -> Result<bool, AppError> {
+    let result = sqlx::query("INSERT INTO inbox (message_id) VALUES (?)")
+        .bind(message_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from);
+    match result {
+        Ok(_) => Ok(false),
+        Err(error) if error.mysql_code() == Some(MYSQL_DOUBLE_KEY) => Ok(true),
+        Err(error) => Err(error),
+    }
 }
