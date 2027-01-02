@@ -592,7 +592,6 @@ fn faults_of_a_run_are_red() -> Checked {
         (good, 137, "app/tests/smoke.rs"),
         // The first, one in the middle and the last of the programs that run at the same time.
         (good, 101, "app/tests/e2e.rs"),
-        (good, 255, "app/tests/e2e.rs"),
         (failed, 101, "app/tests/my_smoke.rs"),
         (good, 137, "app/tests/my_smoke.rs"),
         (good, -9, "app/tests/my_smoke.rs"),
@@ -659,6 +658,22 @@ fn faults_of_a_run_are_red() -> Checked {
                 expected.retain(|ran| *ran != format!("{threads} ran {file}"));
             }
             assert_eq!(files_that_ran(&planted)?, expected, "{place}: the files");
+        }
+    }
+    Ok(())
+}
+
+/// With one core all others stand behind the first program. xargs stops at the code 255 and at a
+/// signal.
+#[test]
+fn red_program_does_not_stop_the_ones_behind_it() -> Checked {
+    let planted = workspace("tests-red-first")?;
+    planted.stand_in("nproc", "#!/bin/sh\necho 1\n")?;
+    let good = "test result: ok. 3 passed; 0 failed; 0 ignored;";
+    for code in [101, 255, -9] {
+        for file in ["app/tests/e2e.rs", "crates/kernel/tests/errors.rs"] {
+            planted.answer(&format!("1/{file}"), good, code)?;
+            assert_red_and_all_ran(&planted, "integration", &format!("{file} ends with {code}"))?;
         }
     }
     Ok(())
