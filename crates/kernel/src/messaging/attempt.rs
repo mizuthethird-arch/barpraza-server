@@ -1,18 +1,23 @@
 //! One try of a subscriber: its limit, and which errors count as a failed try.
 
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use contracts::events::EventError;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::error::AppError;
 use crate::events::UnknownEvent;
 use crate::workers::{guarded, lock};
 
-/// From the taking of the event to the end of its transaction. With the two steps on the bus it stays
-/// under the lease.
+/// From the start of the taking to the end of the transaction. With the 5 s of the last step on the bus
+/// that makes 55 s, and the lease has 60 s.
 const LIMIT: Duration = Duration::from_secs(50);
+
+/// For BEGIN and the inbox row. MySQL runs a statement on after its try has ended, and until it ends
+/// the inbox row stays locked. Each next try of the event waits for it, and the queue waits too.
+const LIMIT_BEFORE: Duration = Duration::from_secs(5);
 
 pub(super) const INVALID_EVENT: &str = "invalid_event";
 pub(super) const UNKNOWN_EVENT: &str = "unknown_event";
@@ -87,11 +92,15 @@ impl Watch {
         };
         result
     }
+
+    fn phase(&self) -> Phase {
+        *lock(&self.0)
+    }
 }
 
 /// Runs `work`, which calls the subscriber through its `Watch`.
 ///
-/// The limit ends the work from outside. Inside of the transaction a ROLLBACK would follow, and that
+/// Both limits end the work from outside. Inside of the transaction a ROLLBACK would follow, and that
 /// waits for a statement that hangs.
 pub(super) async fn run_attempt<W>(
     taken_at: Instant,
@@ -101,9 +110,16 @@ where
     W: Future<Output = Result<(), AppError>> + Send + 'static,
 {
     let watch = Watch::default();
-    let result = timeout_at(taken_at + LIMIT, guarded(work(watch.clone()))).await;
-    let phase = *lock(&watch.0);
-    match (result, phase) {
+    let mut work = pin!(guarded(work(watch.clone())));
+    let result = match timeout(LIMIT_BEFORE, &mut work).await {
+        Err(_) if matches!(watch.phase(), Phase::Before) => {
+            let cause = format!("the subscriber could not start within {LIMIT_BEFORE:?}");
+            return Err(AppError::internal(cause.into()));
+        }
+        Err(_) => timeout_at(taken_at + LIMIT, work).await,
+        ended => ended,
+    };
+    match (result, watch.phase()) {
         (Ok(Ok(())), _) => Ok(Ok(())),
         // It was called and never returned.
         (Ok(Err(_)), Phase::Runs) => Ok(Err(Failure {
@@ -117,7 +133,7 @@ where
         })),
         (Ok(Err(error)), Phase::Before | Phase::Done) => Err(error),
         (Err(_), Phase::Before | Phase::Done) => {
-            let cause = format!("the database of the module gave no answer for {LIMIT:?}");
+            let cause = format!("the transaction had no end {LIMIT:?} after the taking");
             Err(AppError::internal(cause.into()))
         }
     }
