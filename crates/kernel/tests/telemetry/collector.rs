@@ -11,6 +11,14 @@ use crate::memory::lock;
 /// The path and the body of each request.
 type Requests = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
+/// What a collector says to each request.
+#[derive(Clone)]
+enum Answer {
+    Ok,
+    None,
+    GoTo(String),
+}
+
 /// Keeps what it gets. Its threads end with the process.
 pub struct Collector {
     pub endpoint: String,
@@ -19,23 +27,28 @@ pub struct Collector {
 
 impl Collector {
     pub fn start() -> Self {
-        Self::new(true)
+        Self::new(Answer::Ok)
     }
 
     /// It takes every request and never answers.
     pub fn silent() -> Self {
-        Self::new(false)
+        Self::new(Answer::None)
     }
 
-    fn new(answers: bool) -> Self {
+    /// It sends every request on to the same path of this other endpoint.
+    pub fn redirecting(other: &str) -> Self {
+        Self::new(Answer::GoTo(other.to_string()))
+    }
+
+    fn new(answer: Answer) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port is free");
         let address = listener.local_addr().expect("it has an address");
         let requests = Requests::default();
         let kept = requests.clone();
         thread::spawn(move || {
             for caller in listener.incoming().flatten() {
-                let kept = kept.clone();
-                thread::spawn(move || serve(caller, answers, &kept));
+                let (answer, kept) = (answer.clone(), kept.clone());
+                thread::spawn(move || serve(caller, &answer, &kept));
             }
         });
         Self {
@@ -84,7 +97,7 @@ pub fn refusing() -> String {
 }
 
 /// Reads requests from one connection until it closes.
-fn serve(caller: TcpStream, answers: bool, kept: &Requests) -> Option<()> {
+fn serve(caller: TcpStream, answer: &Answer, kept: &Requests) -> Option<()> {
     let mut reader = BufReader::new(caller);
     loop {
         let mut start = String::new();
@@ -104,10 +117,15 @@ fn serve(caller: TcpStream, answers: bool, kept: &Requests) -> Option<()> {
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).ok()?;
+        let start = match answer {
+            Answer::Ok => "200 OK".to_string(),
+            Answer::GoTo(other) => format!("307 Temporary Redirect\r\nLocation: {other}{path}"),
+            Answer::None => String::new(),
+        };
         lock(kept).push((path, body));
-        if answers {
-            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
-            reader.get_mut().write_all(answer).ok()?;
+        if !start.is_empty() {
+            let text = format!("HTTP/1.1 {start}\r\nContent-Length: 0\r\n\r\n");
+            reader.get_mut().write_all(text.as_bytes()).ok()?;
         }
     }
 }

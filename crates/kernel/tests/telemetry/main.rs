@@ -2,6 +2,7 @@
 
 mod collector;
 mod logging_otlp;
+mod long_lines;
 mod memory;
 mod requests;
 mod telemetry;

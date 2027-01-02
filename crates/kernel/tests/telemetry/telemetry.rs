@@ -13,7 +13,7 @@ use crate::memory::{sent_by, with_log};
 use crate::requests::send;
 
 /// Set for a process that `in_a_child` starts: the endpoint for the test.
-const CHILD: &str = "TELEMETRY_TEST_CHILD";
+pub const CHILD: &str = "TELEMETRY_TEST_CHILD";
 
 #[test]
 fn starttelemetry_does_nothing_when_otel_exporter_otlp_endpoint_is_not_set() {
@@ -249,8 +249,22 @@ fn an_https_endpoint_starts_nothing_and_writes_one_warning() {
     }
 }
 
+// the lines have what callers sent, and they belong to this collector only
+#[test]
+fn a_collector_that_sends_us_to_another_one_is_not_followed() {
+    let other = Collector::start();
+    let collector = Collector::redirecting(&other.endpoint);
+    with_log("info", async || {
+        let telemetry = start_telemetry("venue", &collector.env()).expect("it starts");
+        send("GET", "/orders/1", &[]).await;
+        telemetry.stop().await;
+    });
+    assert_eq!(collector.paths(), ["/v1/logs", "/v1/metrics", "/v1/traces"]);
+    assert_eq!(other.paths(), [""; 0], "the other one got these");
+}
+
 /// Runs one test in a process of its own and gives its output.
-fn in_a_child(test: &str, endpoint: &str, variables: &[(&str, &str)]) -> String {
+pub fn in_a_child(test: &str, endpoint: &str, variables: &[(&str, &str)]) -> String {
     let output = Command::new(std::env::current_exe().expect("the program has a path"))
         .args(["--exact", test, "--nocapture"])
         .env(CHILD, endpoint)
@@ -263,7 +277,7 @@ fn in_a_child(test: &str, endpoint: &str, variables: &[(&str, &str)]) -> String 
     text.into_owned()
 }
 
-fn block_on(test: impl Future<Output = ()>) {
+pub fn block_on(test: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();

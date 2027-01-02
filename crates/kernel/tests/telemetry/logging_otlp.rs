@@ -143,7 +143,7 @@ pub fn field<'a>(record: &'a SdkLogRecord, name: &str) -> Option<&'a AnyValue> {
     Some(value)
 }
 
-fn text(value: Option<&AnyValue>) -> Option<&str> {
+pub fn text(value: Option<&AnyValue>) -> Option<&str> {
     match value? {
         AnyValue::String(text) => Some(text.as_str()),
         other => panic!("this is no text: {other:?}"),
