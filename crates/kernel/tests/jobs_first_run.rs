@@ -163,13 +163,16 @@ fn after_a_run_in_the_last_day_the_jobs_start_one_minute_apart_at_their_time() {
             &[
                 ("2026-11-22T04:02:00Z", &["fails", "first", "third"]),
                 ("2026-11-22T04:02:30Z", &[]),
+                // The clock goes back by a few minutes, and the time comes again.
+                ("2026-11-22T03:59:00Z", &[]),
+                ("2026-11-22T04:00:00Z", &["first"]),
             ],
         )
         .await;
     });
 
     assert_eq!(failures(&lines, "daily job failed", "fails").len(), 2);
-    assert_eq!(lines_of(&lines, "daily job ran", "first").len(), 2);
+    assert_eq!(lines_of(&lines, "daily job ran", "third").len(), 2);
     assert_eq!(lines_of(&lines, "daily job is off", "off").len(), 1);
     assert!(!has_secret(&lines), "the log has {SECRET}");
 }

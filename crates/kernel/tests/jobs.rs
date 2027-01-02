@@ -233,7 +233,8 @@ fn stop_waits_for_the_run_in_progress_and_no_other_one_comes() {
             let before = stage.runs().len();
             let started = Instant::now();
             // Two callers at once, and a third one later.
-            tokio::join!(job.stop(), job.stop());
+            let both = async { tokio::join!(job.stop(), job.stop()) };
+            let _ = timeout(RUN * 2, both).await;
             let took = started.elapsed();
             if before != 1 || took < SECOND * 5 || took > RUN {
                 faults.push(format!("{form}: {before} runs, stop took {took:?}"));
