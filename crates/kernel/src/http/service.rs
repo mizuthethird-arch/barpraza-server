@@ -9,7 +9,7 @@ use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::middleware::{from_fn, map_request, map_response};
 use axum::response::Response;
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde_json::{Value, json};
 
 use super::json_body::read_json_body;
@@ -27,6 +27,7 @@ pub struct ServiceOptions {
     ping: Ping,
     ping_bus: Option<Ping>,
     trust_proxy: TrustProxy,
+    auth: Option<Arc<Auth>>,
 }
 
 impl ServiceOptions {
@@ -39,6 +40,7 @@ impl ServiceOptions {
             ping: boxed(ping),
             ping_bus: None,
             trust_proxy: TrustProxy::Hops(1),
+            auth: None,
         }
     }
 
@@ -58,9 +60,8 @@ impl ServiceOptions {
 
     /// For the guards `RequireStaff` and `RequireCustomer`. Without it they answer 500. The gateway
     /// layer uses the same one, so it is shared.
-    pub fn auth(self, auth: Arc<Auth>) -> Self {
-        // Not built yet.
-        let _ = auth;
+    pub fn auth(mut self, auth: Arc<Auth>) -> Self {
+        self.auth = Some(auth);
         self
     }
 
@@ -86,8 +87,14 @@ pub fn create_service(options: ServiceOptions, routes: Router) -> Router {
         ping,
         ping_bus,
         trust_proxy,
+        auth,
     } = options;
     let trust_proxy = Arc::new(trust_proxy);
+    let routes = match auth {
+        // The guards take it from the extensions of the request.
+        Some(auth) => routes.layer(Extension(auth)),
+        None => routes,
+    };
 
     let service = Router::new()
         .route("/healthz", get(healthz))
