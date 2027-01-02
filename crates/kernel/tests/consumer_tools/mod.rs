@@ -238,11 +238,12 @@ pub async fn add_at_once(stage: &Stage, numbers: impl IntoIterator<Item = usize>
     run(&stage.bus, &statement).await;
 }
 
-/// A worker at rest sends fewer statements than this to the bus in 2 seconds. One that does not rest
-/// sends more than a thousand.
+/// A worker at rest stays far below this number, and one that does not rest is far above it: 0 to 5
+/// against 800 to 1,800 in 2 seconds.
 pub const AT_REST: i64 = 50;
 
-/// How many statements MySQL runs in the schema of the bus in 2 seconds.
+/// How many statements MySQL counts in the schema of the bus in 2 seconds. Prepared ones are not in
+/// this table, but each round has a BEGIN, a COMMIT or the ROLLBACK of the pool, and they are.
 pub async fn statements_in_2_seconds(stage: &Stage) -> i64 {
     let before = statements(stage).await;
     assert!(before > 0, "MySQL does not count for this schema");
