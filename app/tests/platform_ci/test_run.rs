@@ -62,27 +62,73 @@ const MOD_LINES: [(&str, &str); 3] = [
 /// cargo prints the names of the files to stderr, and the tests print to stdout.
 /// A test plants a fault with the answer `<threads>/<file>`: another result line, `did not
 /// run`, `another file ran: <path>` or `error: ...`. Each answer is used only one time, so a
-/// script that tries a red test again sees it green.
+/// script that tries a red test again sees it green. A code below zero is a signal.
+/// With `--no-run` it only builds, and the answer `<threads>/build` lets that fail.
+/// With AT_ONCE and PROGRAMS the calls for one name with one thread meet each other: call number
+/// n ends only after call n + AT_ONCE - 1 has started, so a free place has to be taken at once.
+/// Each of them prints a line before it waits and many lines after it.
 const CARGO_STAND_IN: &str = r#"#!/bin/sh
 threads=${RUST_TEST_THREADS-default}
 echo "$threads: cargo $*" >> "$CALLS_FILE"
 code=0
 stop() { echo "error: $1" >&2; exit 101; }
 
-all=yes; lib=; bins=; doc=; names=; found=
+# Only a line end parts two names.
+IFS='
+'
+all=yes; build=; lib=; bins=; doc=; names=; found=
 while [ $# -gt 0 ]; do
     case "$1" in
     test | --workspace | --locked | --no-fail-fast) ;;
+    --no-run) build=yes ;;
     --lib) lib=yes; all= ;;
     --bins) bins=yes; all= ;;
     --doc) doc=yes; all= ;;
-    --test) names="$names $2"; all=; shift ;;
-    --test=*) names="$names ${1#--test=}"; all= ;;
+    --test) names="$names$IFS$2"; all=; shift ;;
+    --test=*) names="$names$IFS${1#--test=}"; all= ;;
     *) stop "the stand-in for cargo does not know $1" ;;
     esac
     shift
 done
 [ -z "$doc" ] || [ -z "$lib$bins$names" ] || stop "Can't mix --doc with other target selecting options"
+
+if [ -n "$build" ]; then
+    if [ -f "$ANSWERS/$threads/build.txt" ]; then
+        cat "$ANSWERS/$threads/build.txt" >&2
+        code=$(cat "$ANSWERS/$threads/build.code")
+        rm "$ANSWERS/$threads/build.txt" "$ANSWERS/$threads/build.code"
+        exit "$code"
+    fi
+    echo "$threads built" >> "$CALLS_FILE"
+    exit 0
+fi
+
+meet() { # <name of a test file>
+    echo "$1: begins" >&2
+    mkdir -p "$NUMBERS/running/$$"
+    number=1
+    while ! mkdir "$NUMBERS/started-$number" 2>/dev/null; do number=$((number + 1)); done
+    last=$((number + AT_ONCE - 1))
+    [ "$last" -le "$PROGRAMS" ] || last=$PROGRAMS
+    tries=0
+    while [ ! -d "$NUMBERS/started-$last" ] && [ ! -d "$NUMBERS/late" ]; do
+        tries=$((tries + 1))
+        if [ "$tries" -gt 400 ]; then
+            mkdir "$NUMBERS/late"
+            echo "$threads waited too long: $1" >> "$CALLS_FILE"
+        fi
+        sleep 0.05
+    done
+    # A call too many has time to start.
+    sleep 0.2
+    echo "$threads at once: $(ls "$NUMBERS/running" | wc -l)" >> "$CALLS_FILE"
+    seq -f "$1: line %.0f" 20000
+    rmdir "$NUMBERS/running/$$"
+}
+case "${AT_ONCE:+$threads}$names" in
+"1$IFS"*"$IFS"*) ;;
+"1$IFS"*) meet "${names#"$IFS"}" ;;
+esac
 
 run() { # <what cargo prints> <file with the number of its tests>
     [ -f "$2" ] || return 0
@@ -136,6 +182,7 @@ done
 for crate in app crates/* modules/*; do
     [ -z "$all$doc" ] || run "Doc-tests ${crate##*/}" "$crate/doc-tests"
 done
+[ "$code" -ge 0 ] || kill "$code" "$$"
 exit "$code"
 "#;
 
@@ -259,26 +306,244 @@ fn each_file_runs_in_the_step_of_its_kind_and_in_no_other() -> Checked {
     Ok(())
 }
 
+/// The names of the files in `tests/` of this kind, each once.
+fn names_of(kind: &str) -> Vec<&'static str> {
+    let in_tests = files_of(kind).into_iter();
+    let in_tests = in_tests.filter_map(|file| file.split_once("/tests/"));
+    let name = |path: &'static str| path.trim_end_matches(".rs").trim_end_matches("/main");
+    let mut names: Vec<&str> = in_tests.map(|(_, path)| name(path)).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// A call with its options in a fixed order, each once. The build may take `--lib` and `--bins`
+/// too, because it starts nothing.
+fn sorted_call(call: &str) -> String {
+    let call = call.replace("--test ", "--test=");
+    let mut words: Vec<&str> = call.split(' ').collect();
+    if words.contains(&"--no-run") {
+        words.retain(|word| !["--lib", "--bins"].contains(word));
+    }
+    words.sort_unstable();
+    words.dedup();
+    words.join(" ")
+}
+
+/// With one thread cargo builds all programs first. Then each name has a call of its own, so
+/// that they can run at the same time. With all threads one call runs everything.
 #[test]
 fn tests_run_with_default_threads_and_with_one() -> Checked {
     let planted = workspace("tests-calls")?;
     for kind in KINDS {
         let run = run(&planted, kind)?;
         assert_eq!(run.code, Some(0), "{kind}: {}", run.text);
-        let mut calls = planted.calls()?;
-        calls.retain(|call| call.contains(": cargo "));
-        for threads in ["default", "1"] {
-            let start = format!("{threads}: cargo test ");
-            let has_call = calls.iter().any(|call| call.starts_with(&start));
-            assert!(has_call, "{kind} has no run {threads}: {calls:?}");
+
+        let names = names_of(kind);
+        let all_names = format!(" --test {}", names.join(" --test "));
+        let (in_src, doc) = match kind {
+            "unit" => (" --lib --bins", vec![" --doc".to_string()]),
+            _ => ("", Vec::new()),
+        };
+        let mut with_one = vec![format!(" --no-run{all_names}")];
+        with_one.extend(names.iter().map(|name| format!(" --test {name}")));
+        with_one.extend((kind == "unit").then(|| in_src.to_string()));
+        with_one.extend(doc.clone());
+        let with_all = [vec![format!("{in_src}{all_names}")], doc].concat();
+
+        let calls = planted.calls()?;
+        for (threads, options) in [("1", with_one), ("default", with_all)] {
+            let start = format!("{threads}: cargo ");
+            let made = calls.iter().filter(|call| call.starts_with(&start));
+            let mut made: Vec<String> = made.map(|call| sorted_call(call)).collect();
+            made.sort();
+            let call = |options: &String| {
+                let fixed = "test --workspace --locked --no-fail-fast";
+                sorted_call(&format!("{start}{fixed}{options}"))
+            };
+            let mut expected: Vec<String> = options.iter().map(call).collect();
+            expected.sort();
+            assert_eq!(made, expected, "{kind}: the calls with threads {threads}");
         }
-        for call in calls {
-            for option in ["--workspace", "--locked", "--no-fail-fast"] {
-                let has_option = call.split(' ').any(|word| word == option);
-                assert!(has_option, "{kind}: a call without {option}: {call}");
-            }
+        let built = calls.iter().position(|call| call == "1 built");
+        let first = calls
+            .iter()
+            .position(|call| call.starts_with("1: ") && is_for_a_name(call));
+        assert!(built < first, "{kind}: a call before the build: {calls:?}");
+    }
+    Ok(())
+}
+
+/// Starts a program of `tests/`.
+fn is_for_a_name(call: &str) -> bool {
+    call.contains(" --test ") && !call.contains(" --no-run")
+}
+
+/// As many as nproc says and no more, and a place that gets free is taken at once. The output
+/// of each call stays in one piece, also when it is long and another one prints meanwhile.
+#[test]
+fn programs_run_at_the_same_time_with_one_thread() -> Checked {
+    let planted = workspace("tests-at-once")?;
+    let logs = planted.root().join("logs");
+    fs::create_dir(&logs).map_err(|error| error.to_string())?;
+    for (kind, cores) in [
+        ("integration", 1),
+        ("integration", 3),
+        ("integration", 64),
+        ("unit", 2),
+    ] {
+        let what = format!("{kind} with {cores} cores");
+        let names = names_of(kind);
+        planted.stand_in("nproc", &format!("#!/bin/sh\necho {cores}\n"))?;
+        planted.forget_calls()?;
+        let variables = [
+            ("AT_ONCE", &*cores.to_string()),
+            ("PROGRAMS", &*names.len().to_string()),
+            ("TMPDIR", &*logs.to_string_lossy()),
+        ];
+        let run = planted.run_script(&format!("ci-tests.sh {kind}"), &variables)?;
+        assert_eq!(run.code, Some(0), "{what}: {}", row_or_all(&run));
+
+        let calls = planted.calls()?;
+        let at_once = calls.iter().filter_map(|call| call.split_once("at once: "));
+        let at_once: Vec<usize> = at_once
+            .filter_map(|(_, count)| count.parse().ok())
+            .collect();
+        let met = at_once.len();
+        assert_eq!(
+            met,
+            names.len(),
+            "{what}: calls for one name with one thread"
+        );
+        let late = calls.iter().find(|call| call.contains("waited too long"));
+        assert_eq!(late, None, "{what}: a free place was not taken");
+        let most = at_once.into_iter().max();
+        assert!(most <= Some(cores), "{what}: {most:?} ran at the same time");
+        assert_eq!(files_that_ran(&planted)?, all_files_ran(kind), "{what}");
+
+        // The two passes do not overlap.
+        let mut passes: Vec<&str> = calls
+            .iter()
+            .filter_map(|call| call.split([':', ' ']).next())
+            .collect();
+        passes.dedup();
+        assert_eq!(passes.len(), 2, "{what}: the passes overlap: {passes:?}");
+
+        // Who printed each line: one that begins and 20,000 more.
+        let lines = run.text.lines();
+        let printed = lines.filter_map(|line| {
+            let many = || line.split_once(": line ").map(|(name, _)| name);
+            line.strip_suffix(": begins").or_else(many)
+        });
+        let mut printed: Vec<&str> = printed.collect();
+        assert_eq!(printed.len(), names.len() * 20_001, "{what}: whole lines");
+        printed.dedup();
+        printed.sort_unstable();
+        assert_eq!(
+            printed, names,
+            "{what}: the output of each call in one piece"
+        );
+
+        let left = fs::read_dir(&logs).map_err(|error| error.to_string())?;
+        assert_eq!(left.count(), 0, "{what}: logs that are left behind");
+    }
+    Ok(())
+}
+
+/// The whole text is long here.
+fn row_or_all(run: &Run) -> &str {
+    if run.summary.is_empty() {
+        &run.text
+    } else {
+        &run.summary
+    }
+}
+
+/// No program of `tests/` starts behind it, and the build is not tried again.
+#[test]
+fn failing_build_is_red_and_starts_no_program() -> Checked {
+    let planted = workspace("tests-build-fails")?;
+    let no_build = "error: could not compile";
+    for kind in KINDS {
+        for code in [101, 137] {
+            let what = format!("{kind}, the build ends with {code}");
+            planted.answer("1/build", no_build, code)?;
+            let run = run(&planted, kind)?;
+            assert_eq!(run.code, Some(1), "{what}: {}", run.text);
+            assert_eq!(row_of(kind, &run.summary)?[2], "FAIL", "{what}");
+            assert!(run.text.contains(no_build), "{what}: {}", run.text);
+            let mut calls = planted.calls()?;
+            calls.retain(|call| call.starts_with("1: "));
+            let builds = calls.iter().filter(|call| call.contains(" --no-run"));
+            assert_eq!(builds.count(), 1, "{what}: {calls:?}");
+            let started = calls.iter().find(|call| is_for_a_name(call));
+            assert_eq!(started, None, "{what}: a program started");
         }
     }
+    Ok(())
+}
+
+/// The line has the form of the other messages: `smoke tests: ... 12 s`.
+#[test]
+fn time_of_the_pass_with_one_thread_is_printed() -> Checked {
+    let planted = workspace("tests-time")?;
+    for kind in KINDS {
+        let run = run(&planted, kind)?;
+        let start = format!("{kind} tests: ");
+        let has_time = run.text.lines().any(|line| {
+            let words = line
+                .strip_prefix(&start)
+                .and_then(|line| line.strip_suffix(" s"));
+            let number = words.and_then(|words| words.rsplit(' ').next());
+            number.is_some_and(|number| number.parse::<u32>().is_ok())
+        });
+        assert!(
+            has_time,
+            "no line {start:?} ends with the seconds: {}",
+            run.text
+        );
+    }
+    Ok(())
+}
+
+/// The name goes to cargo as it is, and the shell never reads it.
+#[test]
+fn name_with_a_sign_of_the_shell_is_only_a_name() -> Checked {
+    let planted = workspace("tests-odd-names")?;
+    let odd = [
+        "$(touch${IFS}hacked)",
+        "`touch${IFS}hacked`",
+        "a;touch${IFS}hacked;",
+        "a&b|c>hacked",
+        "$HOME",
+        "#rules",
+        "it's",
+        "\"vat\"",
+    ];
+    let mut all = all_files_ran("integration");
+    let mut add = |name: &str| -> Checked<Vec<String>> {
+        planted.write(&format!("app/tests/{name}.rs"), "3")?;
+        for threads in ["1", "default"] {
+            all.push(format!("{threads} ran app/tests/{name}.rs"));
+        }
+        all.sort();
+        Ok(all.clone())
+    };
+    let mut expected = Vec::new();
+    for name in odd {
+        expected = add(name)?;
+    }
+    let green = run(&planted, "integration")?;
+    assert_eq!(green.code, Some(0), "odd names: {}", green.text);
+    assert_eq!(files_that_ran(&planted)?, expected, "odd names");
+
+    // The line of cargo for it cannot be read, so it is red. It runs all the same.
+    let expected = add("old bill")?;
+    let red = run(&planted, "integration")?;
+    assert_eq!(red.code, Some(1), "a space: {}", red.text);
+    assert!(red.text.contains("\n- tests/old bill.rs\n"), "{}", red.text);
+    assert_eq!(files_that_ran(&planted)?, expected, "a space");
+    assert!(!planted.root().join("hacked").exists(), "a name was run");
     Ok(())
 }
 
@@ -303,7 +568,8 @@ fn row_of_each_kind_counts_its_files_and_tests() -> Checked {
 }
 
 /// Each fault stands once in the run with default threads and once in the other one. It is
-/// gone when the script tries again: a second try would hide a race.
+/// gone when the script tries again: a second try would hide a race. All other files still run,
+/// and each file runs once.
 #[test]
 fn faults_of_a_run_are_red() -> Checked {
     let failed = "test result: FAILED. 2 passed; 1 failed; 0 ignored;";
@@ -324,6 +590,17 @@ fn faults_of_a_run_are_red() -> Checked {
         // cargo was killed.
         (good, 137, "app/src/lib.rs"),
         (good, 137, "app/tests/smoke.rs"),
+        // The first, one in the middle and the last of the programs that run at the same time.
+        (good, 101, "app/tests/e2e.rs"),
+        (good, 255, "app/tests/e2e.rs"),
+        (failed, 101, "app/tests/my_smoke.rs"),
+        (good, 137, "app/tests/my_smoke.rs"),
+        (good, -9, "app/tests/my_smoke.rs"),
+        (good, 101, "modules/venue/tests/races/main.rs"),
+        (good, 101, "crates/kernel/tests/unit_rules.rs"),
+        (ignored, 0, "app/tests/e2e.rs"),
+        (did_not_run, 0, "app/tests/e2e.rs"),
+        (no_result, 0, "app/tests/e2e.rs"),
         // Only the doc tests do not build.
         (no_build, 101, "crates/kernel/doc-tests"),
         (ignored, 0, "app/src/main.rs"),
@@ -377,6 +654,11 @@ fn faults_of_a_run_are_red() -> Checked {
                 let is_shown = red.text.contains(text);
                 assert!(is_shown, "{place}: the output of cargo is missing");
             }
+            let mut expected = all_files_ran(kind);
+            if text == did_not_run || text == no_build {
+                expected.retain(|ran| *ran != format!("{threads} ran {file}"));
+            }
+            assert_eq!(files_that_ran(&planted)?, expected, "{place}: the files");
         }
     }
     Ok(())
