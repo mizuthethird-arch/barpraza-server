@@ -1,6 +1,6 @@
 //! A request that changes something runs to its end, also when its caller hangs up. The second call
-//! with the same key of `idempotent` belongs to T024, which builds that function. What it needs is
-//! held here: the work of the first call is saved although its caller has left.
+//! with the same key of `idempotent` is in `idempotency_integration.rs`. What it needs is held here:
+//! the work of the first call is saved although its caller has left.
 
 #[allow(dead_code)] // Each test program uses only a part of these.
 mod common;

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::extract::Request;
 use serde_json::Value;
 
+use crate::http::hash_of;
 use crate::http::json_body::raw_body;
 use crate::http::service::client_ip;
 
@@ -101,5 +102,5 @@ pub fn limit_key(name: &str, value: &str) -> String {
 
 /// A hash, so that no address and no e-mail reaches the store.
 fn hashed(name: &str, value: &[u8]) -> String {
-    crate::http::hash_of(&[name.as_bytes(), value])
+    hash_of(&[name.as_bytes(), value])
 }

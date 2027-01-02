@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::advance;
 
-use crate::http_tools::{Answer, error, send};
+use crate::http_tools::{Answer, bare, error, send};
 use crate::limit_tools::{post, request, service};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -243,7 +243,9 @@ async fn t037_ratelimit_keys_by_a_body_field_lower_cased_and_trimmed_and_skips_t
         (json!({ "email": null }), 202),
         (json!({ "email": ["ana@example.com"] }), 202),
         (json!({ "data": { "email": "ana@example.com" } }), 202),
+        // A list counts, together with all other lists.
         (json!(["email"]), 202),
+        (json!(["another"]), 429),
     ];
     let mut faults = Vec::new();
     for (number, (body, expected)) in rows.into_iter().enumerate() {
@@ -253,7 +255,7 @@ async fn t037_ratelimit_keys_by_a_body_field_lower_cased_and_trimmed_and_skips_t
         }
     }
     for _ in 0..2 {
-        let without_body = crate::http_tools::bare("POST", "/x");
+        let without_body = bare("POST", "/x");
         if send(&app, without_body).await.status != 202 {
             faults.push("a request without a body".to_string());
         }
@@ -288,7 +290,8 @@ async fn t037_ratelimit_keys_by_a_body_field_lower_cased_and_trimmed_and_skips_t
         faults.push(format!("a key with an escape: {found:?}"));
     }
 
-    // The same for a header and for a value of the caller, which also skip the rule without a value.
+    // A header and a value that the module makes count by themselves too, and without a value the
+    // rule does not count the request.
     let by_path = LimitKey::new(format!("path{}", 1), |request| {
         request.uri().query().map(str::to_string)
     });
@@ -336,7 +339,7 @@ async fn t037_ratelimit_keys_by_a_body_field_lower_cased_and_trimmed_and_skips_t
 
 #[tokio::test(start_paused = true)]
 async fn t037_ratelimit_rejects_when_any_rule_is_over_with_the_longest_wait_in_retry_after() {
-    let body = json!({ "email": "a@b.es" });
+    let body = json!({ "email": "ana@example.com" });
     let email = || by_body_field("email", "email");
     let ten_seconds = SECOND * 10;
 
@@ -381,7 +384,7 @@ struct StandIn {
 }
 
 impl StandIn {
-    fn new(hit: fn() -> Result<Hit, AppError>, undo: fn() -> Result<(), AppError>) -> Arc<Self> {
+    fn new(hit: HitAnswer, undo: fn() -> Result<(), AppError>) -> Arc<Self> {
         let keys = Mutex::default();
         Arc::new(Self { keys, hit, undo })
     }

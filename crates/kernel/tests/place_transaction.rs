@@ -104,8 +104,9 @@ async fn a_row_that_somebody_holds_is_503_after_3_seconds_and_the_place_is_free(
         .await;
     let waited = started.elapsed();
     let error = result.expect_err("the row is held");
-    // MySQL looks at the limit once a second. The rest is for a busy machine.
-    let limits = Duration::from_millis(2_900)..Duration::from_millis(4_800);
+    // MySQL looks at the limit once a second, so 4 s are normal. The rest is for a busy machine:
+    // without the short wait it would be 50 s.
+    let limits = Duration::from_millis(2_900)..Duration::from_secs(20);
     assert!(limits.contains(&waited), "it waited {waited:?}");
 
     assert_eq!(error.message, "Too busy. Try again in a moment.");

@@ -3,6 +3,9 @@
 mod keys;
 mod stores;
 
+pub use keys::{LimitKey, by_address, by_body_field, by_header, limit_key};
+pub use stores::{Hit, LimitStore, MemoryStore, MySqlStore};
+
 use std::mem;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,9 +15,6 @@ use std::time::Duration;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use tower::{Layer, Service};
-
-pub use keys::{LimitKey, by_address, by_body_field, by_header, limit_key};
-pub use stores::{Hit, LimitStore, MemoryStore, MySqlStore};
 
 use crate::error::{AppError, ErrorCode};
 

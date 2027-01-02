@@ -87,7 +87,7 @@ impl Bar {
         &self,
         scope: &str,
         key: &str,
-        body: &impl serde::Serialize,
+        body: &impl Serialize,
     ) -> Result<Answer, AppError> {
         idempotent(&self.pool, scope, Some(key), body, |tx| {
             let run = self.next_run();
