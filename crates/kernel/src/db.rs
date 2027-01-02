@@ -116,8 +116,8 @@ pub async fn ping(pool: &DbPool) -> bool {
     sqlx::query("SELECT 1").execute(pool).await.is_ok()
 }
 
-/// Runs `work` in one transaction: all of it is kept, or nothing. The pool comes from `create_pool`,
-/// which also cleans up after a caller that goes away.
+/// Runs `work` in one transaction: all of it is kept, or nothing. The pool comes from `create_pool`
+/// or `create_bus_pool`: both also clean up after a caller that goes away.
 /// The first error is the answer, also when the rollback fails too.
 ///
 /// An error of COMMIT is an error too. `Unavailable` does not mean that nothing was saved: when the

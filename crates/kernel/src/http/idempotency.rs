@@ -151,7 +151,8 @@ where
         if let Some(answer) = call.stored_answer(tx).await? {
             return Ok(answer);
         }
-        // On a pool at READ COMMITTED another call can take a key that was deleted just now.
+        // Not expected to fail: since the first INSERT and the DELETE, locks keep the key free for
+        // this call, also at READ COMMITTED. But without a key the work must not run.
         if !call.insert_key(tx).await? {
             return Err(Busy.into());
         }
@@ -175,8 +176,8 @@ impl Call<'_> {
         Ok(insert.execute(&mut **tx).await?.rows_affected() == 1)
     }
 
-    /// The answer of the first call. None when the key is free now: it has expired and is deleted
-    /// here, or somebody else has deleted it.
+    /// The answer of the first call. None when the key has expired: it is deleted here. A missing
+    /// row is not expected, because the lock of the refused INSERT keeps it there.
     async fn stored_answer(&self, tx: &mut Tx<'_>) -> Result<Option<Answer>, AppError> {
         // FOR SHARE, and not a plain SELECT: at REPEATABLE READ the first plain SELECT fixes what all
         // later ones of this transaction see. After an expired key `work` runs in it, and would

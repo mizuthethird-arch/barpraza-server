@@ -49,6 +49,9 @@ pub fn rate_limit(
 ///
 /// A try counts before its route runs, so that wrong tries at the same moment cannot pass the
 /// limit. So right ones at the same moment can be refused too.
+///
+/// A GET whose caller leaves before the answer stays counted, because nobody takes its try back. A
+/// request that changes something runs to its end.
 pub fn rate_limit_failures(
     store: Arc<dyn LimitStore>,
     key: LimitKey,
@@ -99,7 +102,7 @@ impl RateLimit {
     }
 
     /// Counts the request under all rules, also when the first one refuses it. The error is 429
-    /// with the longest wait.
+    /// with the longest wait, or the error of the store, which ends the count.
     async fn count(&self, rules: &[(String, Rule)]) -> Result<(), AppError> {
         let mut longest_wait = None;
         for (key, rule) in rules {
@@ -122,7 +125,7 @@ impl RateLimit {
 }
 
 fn too_many_requests(wait: Duration) -> AppError {
-    // Rounded up: who comes back after that time is let in.
+    // Rounded up: after that time the window has ended.
     let seconds = wait.as_nanos().div_ceil(1_000_000_000);
     let seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
     let text = "Too many requests. Try again later.";

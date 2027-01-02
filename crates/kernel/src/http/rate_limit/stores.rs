@@ -115,6 +115,9 @@ impl Windows {
 const DELETE_EVERY: u32 = 100;
 
 /// Counts in `rate_limits` of the schema `bus`, for all servers together. A restart forgets nothing.
+///
+/// A clock of the server that was ahead leaves windows that end late: a caller can be refused until
+/// that time.
 pub struct MySqlStore {
     pool: DbPool,
     clock: Clock,
@@ -146,7 +149,7 @@ impl MySqlStore {
 impl LimitStore for MySqlStore {
     fn hit<'a>(&'a self, key: &'a str, window: Duration) -> DbFuture<'a, Hit> {
         Box::pin(async move {
-            // DATETIME(3) would round up, and the window would last longer than it should.
+            // DATETIME(3) rounds, so the window could last longer than it should.
             let now = self.clock.now().truncate_to_millisecond();
             let hit = retry(|| {
                 with_transaction(&self.pool, |tx| Box::pin(count_hit(tx, key, now, window)))
