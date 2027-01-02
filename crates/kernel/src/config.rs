@@ -6,6 +6,7 @@ use std::net::IpAddr;
 
 const NODE_ENVS: [&str; 3] = ["development", "test", "production"];
 const LOG_LEVELS: [&str; 7] = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
+const PAUSED_QUEUES: &str = "BUS_PAUSED_QUEUES";
 
 /// The settings that every module shares.
 /// It has no Debug: a printed struct would show the database password.
@@ -80,9 +81,13 @@ pub fn load_config(source: &HashMap<String, String>) -> Result<BaseConfig, Confi
         db_password: settings.required("DB_PASSWORD"),
         db_connection_limit: settings.or_default("DB_CONNECTION_LIMIT", 10, connection_limit),
         trust_proxy: settings.or_default("TRUST_PROXY", TrustProxy::Hops(1), trust_proxy),
-        // BUS_PAUSED_QUEUES is not read yet.
-        bus_paused_queues: Vec::new(),
+        bus_paused_queues: settings
+            .or_default(PAUSED_QUEUES, Vec::new(), |text| Some(queue_names(text))),
     };
+    if config.node_env == "production" && !config.bus_paused_queues.is_empty() {
+        let found = problem(PAUSED_QUEUES, "not in production");
+        settings.problems.push(found);
+    }
 
     if settings.problems.is_empty() {
         Ok(config)
@@ -213,6 +218,15 @@ fn port(text: &str) -> Option<u16> {
 
 fn connection_limit(text: &str) -> Option<u32> {
     text.parse().ok().filter(|limit| (1..=100).contains(limit))
+}
+
+/// Names with a comma between them. An empty text has none.
+fn queue_names(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// A hop count, or a comma-separated list of addresses and CIDR ranges.
