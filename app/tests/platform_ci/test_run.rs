@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::planted::{Checked, Planted, Run, assert_no_orders, long_text, rows};
 
@@ -67,6 +68,8 @@ const MOD_LINES: [(&str, &str); 3] = [
 /// With AT_ONCE and PROGRAMS the calls for one name with one thread meet each other: call number
 /// n ends only after call n + AT_ONCE - 1 has started, so a free place has to be taken at once.
 /// Each of them prints a line before it waits and many lines after it.
+/// Such a call also takes the answer `1/sleeps/<name>`, the seconds that it needs, and
+/// `1/kills-its-shell/<name>`: the shell that started it gets no chance to note how it ended.
 const CARGO_STAND_IN: &str = r#"#!/bin/sh
 threads=${RUST_TEST_THREADS-default}
 echo "$threads: cargo $*" >> "$CALLS_FILE"
@@ -125,10 +128,16 @@ meet() { # <name of a test file>
     seq -f "$1: line %.0f" 20000
     rmdir "$NUMBERS/running/$$"
 }
-case "${AT_ONCE:+$threads}$names" in
+only_name=
+case "$threads$names" in
 "1$IFS"*"$IFS"*) ;;
-"1$IFS"*) meet "${names#"$IFS"}" ;;
+"1$IFS"*) only_name=${names#"$IFS"} ;;
 esac
+if [ -n "$only_name" ]; then
+    [ -z "$AT_ONCE" ] || meet "$only_name"
+    sleeps="$ANSWERS/1/sleeps/$only_name.txt"
+    [ ! -f "$sleeps" ] || { sleep "$(cat "$sleeps")"; rm "$sleeps"; }
+fi
 
 run() { # <what cargo prints> <file with the number of its tests>
     [ -f "$2" ] || return 0
@@ -182,6 +191,8 @@ done
 for crate in app crates/* modules/*; do
     [ -z "$all$doc" ] || run "Doc-tests ${crate##*/}" "$crate/doc-tests"
 done
+kills="$ANSWERS/1/kills-its-shell/$only_name.txt"
+[ ! -f "$kills" ] || { rm "$kills"; kill -9 "$PPID"; }
 [ "$code" -ge 0 ] || kill "$code" "$$"
 exit "$code"
 "#;
@@ -308,13 +319,16 @@ fn each_file_runs_in_the_step_of_its_kind_and_in_no_other() -> Checked {
 
 /// The names of the files in `tests/` of this kind, each once.
 fn names_of(kind: &str) -> Vec<&'static str> {
-    let in_tests = files_of(kind).into_iter();
-    let in_tests = in_tests.filter_map(|file| file.split_once("/tests/"));
-    let name = |path: &'static str| path.trim_end_matches(".rs").trim_end_matches("/main");
-    let mut names: Vec<&str> = in_tests.map(|(_, path)| name(path)).collect();
+    let mut names: Vec<&str> = files_of(kind).into_iter().filter_map(name_of).collect();
     names.sort_unstable();
     names.dedup();
     names
+}
+
+/// The name that cargo gives to a file in `tests/`.
+fn name_of(file: &str) -> Option<&str> {
+    let (_, path) = file.split_once("/tests/")?;
+    Some(path.trim_end_matches(".rs").trim_end_matches("/main"))
 }
 
 /// A call with its options in a fixed order, each once. The build may take `--lib` and `--bins`
@@ -380,7 +394,8 @@ fn is_for_a_name(call: &str) -> bool {
 }
 
 /// As many as nproc says and no more, and a place that gets free is taken at once. The output
-/// of each call stays in one piece, also when it is long and another one prints meanwhile.
+/// of each call stays in one piece, also when it is long and another one prints meanwhile, and
+/// the pieces stand in the order of the names.
 #[test]
 fn programs_run_at_the_same_time_with_one_thread() -> Checked {
     let planted = workspace("tests-at-once")?;
@@ -438,7 +453,6 @@ fn programs_run_at_the_same_time_with_one_thread() -> Checked {
         let mut printed: Vec<&str> = printed.collect();
         assert_eq!(printed.len(), names.len() * 20_001, "{what}: whole lines");
         printed.dedup();
-        printed.sort_unstable();
         assert_eq!(
             printed, names,
             "{what}: the output of each call in one piece"
@@ -483,26 +497,141 @@ fn failing_build_is_red_and_starts_no_program() -> Checked {
     Ok(())
 }
 
-/// The line has the form of the other messages: `smoke tests: ... 12 s`.
+/// The lines `<kind> tests: <name> ended with <code>`, without the kind, each with its place.
+fn ended<'a>(kind: &str, text: &'a str) -> Vec<(usize, &'a str)> {
+    let start = format!("{kind} tests: ");
+    let end = |line: &'a str| {
+        let end = line.strip_prefix(&start)?;
+        let (_, code) = end.split_once(" ended with ")?;
+        code.parse::<u8>().is_ok().then_some(end)
+    };
+    let lines = text.lines().enumerate();
+    lines
+        .filter_map(|(place, line)| Some((place, end(line)?)))
+        .collect()
+}
+
+/// A program that hangs is the one without its line. With one core the lines show that the
+/// programs start in the order of their names.
+#[test]
+fn end_of_each_program_is_named_before_the_first_log() -> Checked {
+    let planted = workspace("tests-ended")?;
+    planted.stand_in("nproc", "#!/bin/sh\necho 1\n")?;
+    let good = "test result: ok. 3 passed; 0 failed; 0 ignored;";
+    let mut faults = Vec::new();
+    for (file, code) in [
+        ("crates/kernel/tests/unit_rules.rs", 0),
+        ("modules/venue/tests/unit_prices/main.rs", 101),
+        // Two crates have this name, and one call starts both.
+        ("app/tests/smoke.rs", 0),
+        ("modules/venue/tests/smoke/main.rs", 101),
+        ("app/tests/e2e_order.rs", -9),
+        ("app/tests/e2e.rs", 101),
+        ("app/tests/my_smoke.rs", 0),
+        ("app/tests/my_smoke.rs", -9),
+        ("app/tests/units.rs", 101),
+    ] {
+        planted.answer(&format!("1/{file}"), good, code)?;
+        let kind = kind_of(file)?;
+        let run = run(&planted, kind)?;
+        // The shell adds 128 to the signal that killed cargo.
+        let printed = if code == -9 { 137 } else { code };
+        let end = |name: &&str| {
+            let is_planted = name_of(file) == Some(*name);
+            format!("{name} ended with {}", if is_planted { printed } else { 0 })
+        };
+        let expected: Vec<String> = names_of(kind).iter().map(end).collect();
+        let (places, ends): (Vec<usize>, Vec<&str>) = ended(kind, &run.text).into_iter().unzip();
+        if ends != expected {
+            faults.push(format!("{file} ({code}): {ends:?} and not {expected:?}"));
+        }
+        let first_log = run
+            .text
+            .lines()
+            .position(|line| line.contains("Running tests/"));
+        if places.last().copied() > first_log {
+            faults.push(format!("{file} ({code}): a log before the last end"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+    Ok(())
+}
+
+/// Such a shell leaves no code behind. Behind the last one only the missing code is left to see.
+#[test]
+fn call_whose_shell_is_killed_is_red() -> Checked {
+    let planted = workspace("tests-lost-call")?;
+    planted.stand_in("nproc", "#!/bin/sh\necho 1\n")?;
+    for name in ["e2e", "my_smoke", "units"] {
+        planted.answer(&format!("1/kills-its-shell/{name}"), "", 0)?;
+        let what = format!("the shell of {name} was killed");
+        assert_red_and_all_ran(&planted, "integration", &what)?;
+    }
+    Ok(())
+}
+
+/// The seconds at the end of the lines of the script: `smoke tests: ... 12 s`.
+fn seconds(kind: &str, text: &str) -> Vec<u64> {
+    let start = format!("{kind} tests: ");
+    let number = |line: &str| {
+        let words = line.strip_prefix(&start)?.strip_suffix(" s")?;
+        words.rsplit(' ').next()?.parse().ok()
+    };
+    text.lines().filter_map(number).collect()
+}
+
 #[test]
 fn time_of_the_pass_with_one_thread_is_printed() -> Checked {
     let planted = workspace("tests-time")?;
     for kind in KINDS {
         let run = run(&planted, kind)?;
-        let start = format!("{kind} tests: ");
-        let has_time = run.text.lines().any(|line| {
-            let words = line
-                .strip_prefix(&start)
-                .and_then(|line| line.strip_suffix(" s"));
-            let number = words.and_then(|words| words.rsplit(' ').next());
-            number.is_some_and(|number| number.parse::<u32>().is_ok())
-        });
+        let has_time = !seconds(kind, &run.text).is_empty();
         assert!(
             has_time,
-            "no line {start:?} ends with the seconds: {}",
+            "no line of {kind} ends with the seconds: {}",
             run.text
         );
     }
+    Ok(())
+}
+
+/// The first search takes 3 s and does not belong to the pass. The first program takes 2 s, and
+/// the others end before it.
+#[test]
+fn time_is_the_one_of_the_pass_with_one_thread() -> Checked {
+    let planted = workspace("tests-true-time")?;
+    planted.stand_in("nproc", "#!/bin/sh\necho 64\n")?;
+    planted.stand_in(
+        "find",
+        r#"#!/bin/sh
+PATH=${PATH#*:}
+if mkdir "$NUMBERS/searched" 2>/dev/null; then
+    sleep 3
+    date +%s >> "$CALLS_FILE"
+fi
+find "$@"
+"#,
+    )?;
+    planted.answer("1/sleeps/e2e", "2", 0)?;
+    let run = run(&planted, "integration")?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_err(|error| error.to_string())?.as_secs();
+    assert_eq!(run.code, Some(0), "{}", run.text);
+
+    let calls = planted.calls()?;
+    let searched = calls.first().and_then(|line| line.parse::<u64>().ok());
+    let since_search = now - searched.ok_or("nothing was searched")?;
+    let seconds = seconds("integration", &run.text);
+    let of_pass = seconds.first().ok_or("no line with the seconds")?;
+    assert!(
+        (2..=since_search).contains(of_pass),
+        "the pass took from 2 to {since_search} s, and the line says {of_pass}"
+    );
+
+    // Each line comes when its program ends, not when all have ended.
+    let ends = ended("integration", &run.text);
+    let first = ends.first().ok_or("no line says how a program ended")?.1;
+    assert_ne!(first, "e2e ended with 0", "the slow one is named first");
     Ok(())
 }
 
