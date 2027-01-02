@@ -85,7 +85,8 @@ enum Step {
     Finish,
 }
 
-/// Starts one supervised worker for each place, `consumer.<queue>.<number>`. A paused queue has none.
+/// Starts one supervised worker for each place, `consumer.<queue>.<number>`. A paused queue has none,
+/// and the log says so.
 pub(super) fn start(
     name: &str,
     bus: DbPool,
@@ -93,6 +94,9 @@ pub(super) fn start(
     is_paused: bool,
     handler: impl Handler,
 ) -> Consumer {
+    if is_paused {
+        tracing::warn!(queue = name, "the queue is paused, its events wait");
+    }
     let number = match mode {
         _ if is_paused => 0,
         Mode::One | Mode::HoldOrder => 1,

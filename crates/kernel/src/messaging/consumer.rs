@@ -19,7 +19,7 @@ const WAITS: [u64; 4] = [1, 10, 60, 300];
 const WAITS_OF_HOLD_ORDER: [u64; 4] = [1, 2, 5, 10];
 
 /// Handles one event. What it writes in `tx` is kept together with the note that the event was
-/// handled, or not at all.
+/// handled, or not at all. The text of its error goes to the log, so it holds no data of a person.
 ///
 /// Written as `Arc::new(|event, tx| Box::pin(async move { ... }))`.
 pub type Subscriber =

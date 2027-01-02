@@ -10,7 +10,8 @@ use super::consumer::{Consumer, Mode};
 use super::queue_worker::{self, Delivery, Handler};
 use crate::db::{DbFuture, DbPool};
 
-/// Handles one event, without a transaction. The same event can come again.
+/// Handles one event, without a transaction. The same event can come again. The text of its error goes
+/// to the log, so it holds no data of a person.
 ///
 /// Written as `Arc::new(|event| Box::pin(async move { ... }))`.
 pub type PlainSubscriber = Arc<dyn Fn(&EventEnvelope) -> DbFuture<'_, ()> + Send + Sync>;
