@@ -25,7 +25,7 @@ use relay_tools::{Stage, wait_for};
 use serde_json::{Value, json};
 use time::macros::datetime;
 use tokio::sync::Semaphore;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 /// What an erasure empties.
 const PERSONAL: [&str; 5] = [
@@ -177,7 +177,8 @@ async fn retry_gives_a_dead_message_to_its_subscriber_again_with_all_its_tries()
     calls.wait_for(1).await;
     wait_for(&stage.bus, WAITING, &[&id(1), &id(2), &id(1)]).await;
 
-    // The worker waits now, and by itself it looks only every 5 seconds.
+    // The worker waits now, and by itself it looks again only in 4 seconds.
+    sleep(Duration::from_secs(1)).await;
     let started = Instant::now();
     retry(&stage.bus, &name_of(&stage), &id(1))
         .await
@@ -354,6 +355,41 @@ async fn forget_person_empties_the_events_of_these_ids_and_nothing_else() {
         assert_eq!(found, expected);
     }
     assert_eq!(found[2..], payloads[2..], "the events of the others");
+    let again = forget_person(&stage.bus, Some(ROSA), &orders).await;
+    assert_eq!(again.expect("a second call is no error"), 0, "nothing left");
+}
+
+/// MySQL cannot sort a payload over 256 KB (error 1038). Without these keys it must sort.
+#[tokio::test]
+async fn forget_person_empties_large_events_too() {
+    let stage = consumer_stage(file!(), "large").await;
+    run(
+        &stage.bus,
+        "ALTER TABLE queue_messages ALTER INDEX uq_queue_messages_seq INVISIBLE,
+             ALTER INDEX idx_queue_messages_state INVISIBLE,
+             ALTER INDEX idx_queue_messages_order INVISIBLE",
+    )
+    .await;
+    for number in 1..=10 {
+        let mut payload = order(number, Some(ROSA), ORDER, "Rosa");
+        if number % 5 == 0 {
+            payload["data"]["items"][0]["name"] = json!("x".repeat(300 * 1024));
+        }
+        add_row(
+            &stage,
+            &name_of(&stage),
+            &id(number),
+            "order.created",
+            &payload,
+        )
+        .await;
+    }
+
+    let changed = forget_person(&stage.bus, Some(ROSA), &[]).await;
+    assert_eq!(changed.expect("a large event is no error"), 10);
+    let left = "SELECT message_id FROM queue_messages
+                WHERE payload->>'$.data.customer_name' <> 'null'";
+    assert_eq!(texts(&stage.bus, left).await, [""; 0]);
 }
 
 #[tokio::test]

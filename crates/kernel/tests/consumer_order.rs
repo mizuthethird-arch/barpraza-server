@@ -7,13 +7,14 @@ mod consumer_tools;
 mod relay_tools;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{run, texts};
 use consumer_tools::{
-    AT_REST, Calls, TRIES, WAITING, add, add_row, consumer_stage, envelope, id, name_of, queue,
-    statements_in_2_seconds, subscriber, wait_for_lines, wait_until, wake,
+    AT_REST, Calls, TRIES, WAITING, add, add_at_once, add_row, consumer_stage, envelope, id,
+    name_of, queue, statements_in_2_seconds, subscriber, wait_for_lines, wait_until, wake,
 };
 use kernel::db::{create_bus_pool, create_pool};
 use kernel::error::AppError;
@@ -208,6 +209,40 @@ async fn per_order_runs_four_at_once_and_never_two_of_one_order() {
     gate.calls.wait_for(8).await;
     wait_for(&stage.bus, WAITING, &[&id(9)]).await;
     consumer.stop().await;
+}
+
+/// Two places that look for an event at the same moment must not take two of one order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn per_order_never_runs_two_of_one_order_also_with_many_short_events() {
+    let stage = consumer_stage(file!(), "many_short").await;
+    add_at_once(&stage, 1..=200).await;
+    run(
+        &stage.bus,
+        "UPDATE queue_messages SET order_key = RIGHT(message_id, 3) % 3",
+    )
+    .await;
+    let (calls, overlaps) = (Calls::default(), Calls::default());
+    let in_work = Arc::<[AtomicBool; 3]>::default();
+    let (noted, beside) = (calls.clone(), overlaps.clone());
+    let subscriber: Subscriber = Arc::new(move |event, _| {
+        let (calls, overlaps, in_work) = (noted.clone(), beside.clone(), in_work.clone());
+        Box::pin(async move {
+            let number: usize = event.id[33..].parse().expect("the id ends with its number");
+            let order = &in_work[number % 3];
+            if order.swap(true, Ordering::SeqCst) {
+                overlaps.add(&event.id);
+            }
+            sleep(Duration::from_millis(3)).await;
+            order.store(false, Ordering::SeqCst);
+            calls.add(&event.id);
+            Ok(())
+        })
+    });
+
+    let consumer = consume(wide_queue(&stage, Mode::PerOrder(4)), subscriber);
+    calls.wait_for(200).await;
+    consumer.stop().await;
+    assert_eq!(overlaps.ids(), [""; 0], "beside another one of their order");
 }
 
 #[tokio::test]
