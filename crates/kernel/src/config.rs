@@ -21,6 +21,8 @@ pub struct BaseConfig {
     pub db_password: String,
     pub db_connection_limit: u32,
     pub trust_proxy: TrustProxy,
+    /// The queues whose worker takes nothing, for tests and repairs.
+    pub bus_paused_queues: Vec<String>,
 }
 
 /// Who may set X-Forwarded-For: a number of hops, or a list of addresses and CIDR ranges.
@@ -78,6 +80,8 @@ pub fn load_config(source: &HashMap<String, String>) -> Result<BaseConfig, Confi
         db_password: settings.required("DB_PASSWORD"),
         db_connection_limit: settings.or_default("DB_CONNECTION_LIMIT", 10, connection_limit),
         trust_proxy: settings.or_default("TRUST_PROXY", TrustProxy::Hops(1), trust_proxy),
+        // BUS_PAUSED_QUEUES is not read yet.
+        bus_paused_queues: Vec::new(),
     };
 
     if settings.problems.is_empty() {
