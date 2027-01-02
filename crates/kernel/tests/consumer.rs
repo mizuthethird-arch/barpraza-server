@@ -223,7 +223,8 @@ async fn pingbroker_is_false_when_the_broker_cannot_be_reached() {
     assert!(!ping(&bus).await, "in the outage");
     proxy.up();
     assert!(ping(&bus).await, "after the outage");
-    bus.close().await;
+    let closed = timeout(Duration::from_secs(5), bus.close()).await;
+    assert!(closed.is_ok(), "no ping keeps a connection");
     assert!(!ping(&bus).await, "the pool is closed");
 }
 
@@ -276,17 +277,8 @@ async fn one_event_at_a_time_in_the_order_of_seq_also_with_a_large_one() {
 async fn a_leased_event_waits_until_its_lease_ends_or_clear_leases_gives_it_back() {
     let stage = consumer_stage(file!(), "leases").await;
     let calls = Calls::default();
-    let mut lent = queue(&stage, Mode::One);
-    lent.name = "lent.events".to_string();
-    let consumer = consume(lent, subscriber(&calls, |_, _| Ok(())));
-    add_row(
-        &stage,
-        "lent.events",
-        &id(1),
-        "venue.status",
-        &envelope(&id(1)),
-    )
-    .await;
+    add(&stage, &[1]).await;
+    let consumer = consume(queue(&stage, Mode::One), subscriber(&calls, |_, _| Ok(())));
     calls.wait_for(1).await;
 
     // Hidden under another name until the leases are set.
@@ -297,7 +289,7 @@ async fn a_leased_event_waits_until_its_lease_ends_or_clear_leases_gives_it_back
     run(
         &stage.bus,
         &format!(
-            "UPDATE queue_messages SET queue = 'lent.events', leased_until = CASE message_id
+            "UPDATE queue_messages SET queue = 'leases.events', leased_until = CASE message_id
                  WHEN '{}' THEN NOW(3) + INTERVAL 60 SECOND
                  WHEN '{}' THEN NOW(3) - INTERVAL 1 SECOND END",
             id(2),
@@ -305,6 +297,7 @@ async fn a_leased_event_waits_until_its_lease_ends_or_clear_leases_gives_it_back
         ),
     )
     .await;
+    wake(&stage);
     calls.wait_for(3).await;
     consumer.stop().await;
     assert_eq!(
@@ -313,7 +306,8 @@ async fn a_leased_event_waits_until_its_lease_ends_or_clear_leases_gives_it_back
         "the second one is leased"
     );
 
-    add(&stage, &[5]).await;
+    let in_another = envelope(&id(5));
+    add_row(&stage, "other.events", &id(5), "venue.status", &in_another).await;
     run(
         &stage.bus,
         "UPDATE queue_messages SET leased_until = NOW(3) + INTERVAL 60 SECOND",
