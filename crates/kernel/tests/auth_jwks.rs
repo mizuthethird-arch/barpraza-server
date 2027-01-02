@@ -263,6 +263,7 @@ async fn t015_02_jwks_token_verifier_answers_session_expired_when_identity_is_do
     for (name, mode, keys) in [
         ("down", Mode::Down, Vec::new()),
         ("hangs", Mode::Hangs, Vec::new()),
+        ("panics", Mode::Panics, Vec::new()),
         // Identity answers, but nobody can use what it says: that is a failed read too.
         ("an empty list", Mode::Up, Vec::new()),
         ("a list of broken keys", Mode::Up, broken_keys()),
@@ -307,7 +308,9 @@ async fn t015_02_jwks_token_verifier_answers_session_expired_when_identity_is_do
         source.set(Mode::Up, vec![rotated.public()]);
         advance(Duration::from_secs(31)).await;
         let new = rotated.token(&staff_claims());
-        for (token, expected) in [(&new, "ok"), (&token, REFUSED)] {
+        // The old token first: a failed read does not make its key fresh again, so it waits for the
+        // next read. The new one would start that read by itself and hide the fault.
+        for (token, expected) in [(&token, REFUSED), (&new, "ok")] {
             let result = check(&verifier, token, Audience::Staff).await;
             if result != expected {
                 faults.push(format!("{name}, then new keys: {result}, not {expected}"));

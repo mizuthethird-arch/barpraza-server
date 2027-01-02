@@ -13,8 +13,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use app::{Ended, Runs, auth, fault, get_with_cookie, request, service};
-use auth_tools::{Mode, Source, TestKey, assert_no_faults, from_now, staff_claims, staff_with};
-use axum::Router;
+use auth_tools::{
+    Mode, PANIC_TEXT, Source, TestKey, assert_no_faults, from_now, staff_claims, staff_with,
+};
+use axum::{Extension, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use http_tools::{Answer, run, send};
@@ -155,6 +157,14 @@ fn t015_01_requirestaff_lets_a_valid_staff_token_with_the_permission_through_and
         expected["staff_id"] = json!("m1");
         expected["name"] = json!("Ana 😀");
         assert_eq!(without_request_id(&answer), expected);
+
+        // An empty text is no value.
+        let empty = json!({ "sid": "s1", "dev": "", "stf": "", "name": "", "exp": end });
+        let answer = stage.get("/orders", &stage.token(empty)).await;
+        for name in ["device_id", "staff_id", "name"] {
+            expected[name] = Value::Null;
+        }
+        assert_eq!(without_request_id(&answer), expected);
     });
 }
 
@@ -273,6 +283,7 @@ fn t015_01_requirestaff_returns_401_session_expired_for() {
             ("a session that is a number", json!({ "sid": 1 })),
             ("a device that is a number", json!({ "dev": 1 })),
             ("a staff id that is a number", json!({ "stf": 1 })),
+            ("a name that is a number", json!({ "name": 1 })),
         ];
         let mut tokens: Vec<(&str, String)> = rows
             .into_iter()
@@ -419,6 +430,28 @@ fn reason_fault(
     let is_right = status == 401 && reasons == [reason] && !is_planted;
     (!is_right)
         .then(|| format!("{name}: {status} {reasons:?}, not {reason}; has the text: {is_planted}"))
+}
+
+// it is a failed read like any other, and the text of a panic can hold anything
+#[test]
+fn key_source_that_panics_is_one_warning_without_the_text_of_the_panic() {
+    let lines = run("debug", async {
+        let stage = Stage::new();
+        let source = Source::new(&[]);
+        source.set(Mode::Panics, Vec::new());
+        let auth = auth(&source, stage.ended.clone(), "development");
+        let app = service(Some(auth), stage.runs.routes());
+        let cookie = format!("bp_s_at={}", stage.token(json!({})));
+        let answer = get_with_cookie(&app, "/orders", &cookie).await;
+        assert_eq!(answer.status, 401, "{}", answer.text);
+    });
+    let warnings = lines
+        .iter()
+        .filter(|line| line["msg"] == "public keys not read");
+    let levels: Vec<&Value> = warnings.map(|line| &line["level"]).collect();
+    assert_eq!(levels, [40], "{lines:#?}");
+    let log = json!(lines).to_string();
+    assert!(!log.contains(PANIC_TEXT), "{lines:#?}");
 }
 
 #[test]
@@ -665,8 +698,8 @@ fn revoked_sessions_refuses_the_request_when_the_denylist_cannot_be_read() {
         let list = Arc::new(SessionDenylist::new());
         let source = Source::new(&[&stage.key]);
         let runs = Runs::default();
-        let auth = auth(&source, list.clone(), "development");
-        let app = service(Some(auth), runs.routes());
+        let gateway = auth(&source, list.clone(), "development");
+        let app = service(Some(gateway.clone()), runs.routes());
         let cookie = format!("bp_s_at={}", stage.token(staff));
         let answer = get_with_cookie(&app, "/orders", &cookie).await;
         faults.extend(fault("the list is not filled", &answer, 500));
@@ -683,6 +716,16 @@ fn revoked_sessions_refuses_the_request_when_the_denylist_cannot_be_read() {
                 let answer = get_with_cookie(&app, path, cookie).await;
                 faults.extend(fault(&format!("{path} without auth"), &answer, 500));
             }
+        }
+        // Also not one whose identity a layer has put into the extensions.
+        let headers = request("/orders", &[("cookie", &cookie)]);
+        let identity = gateway.staff(headers.headers()).await;
+        let identity = identity.expect("the cookie is good");
+        let app = service(None, runs.routes().layer(Extension(identity)));
+        for path in ["/orders", "/any-staff"] {
+            let answer = send(&app, request(path, &[])).await;
+            let name = format!("{path} without auth, with an identity");
+            faults.extend(fault(&name, &answer, 500));
         }
         assert_no_faults(&faults);
         assert_eq!(runs.count(), 0, "without auth");

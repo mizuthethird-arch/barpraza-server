@@ -15,6 +15,8 @@ use p256::elliptic_curve::sec1::ToSec1Point;
 use serde_json::{Value, json};
 
 pub const ISSUER: &str = "https://identity.test";
+/// What the source says when it panics. It can hold anything, so no log may have it.
+pub const PANIC_TEXT: &str = "leak-me";
 
 /// What stands in a PKCS #8 file before the private number and before the public point.
 const KEY_START: &str = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420";
@@ -122,6 +124,7 @@ pub enum Mode {
     Up,
     Down,
     Hangs,
+    Panics,
 }
 
 /// Counts how often it is asked. An answer takes 10 ms, so that others can ask meanwhile.
@@ -160,6 +163,7 @@ impl KeySource for Source {
                 Mode::Up => Ok(keys),
                 Mode::Down => Err(AppError::internal("identity is down".into())),
                 Mode::Hangs => std::future::pending().await,
+                Mode::Panics => panic!("{PANIC_TEXT}"),
             }
         })
     }
