@@ -27,8 +27,8 @@ impl DailyMoments {
         }
     }
 
-    /// The newest moment, when it has come since the last look. Of several ones that a machine has
-    /// slept through, this is the last. `now` becomes the last look, also when the clock went back.
+    /// The newest moment, when it has come since the last look. Of several that a machine has slept
+    /// through, this is the last. `now` becomes the last look, also when the clock went back.
     pub(super) fn look(&mut self, now: OffsetDateTime) -> Option<OffsetDateTime> {
         let newest = self.newest_moment(now);
         let has_come = newest > self.last_look;

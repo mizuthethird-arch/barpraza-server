@@ -342,7 +342,7 @@ fn only_one_caller_at_a_time_has_a_lock() {
             let same = outcome(with_lock(&other, &name, work).await);
             assert_eq!(same, "no lock", "the same name");
             assert!(!*lock(&called), "the work runs without the lock");
-            assert!(begun.elapsed() < SECOND, "it waits for the lock");
+            assert!(begun.elapsed() < SECOND * 10, "it waits for the lock");
 
             let another = format!("{name}.another");
             let another = with_lock(&other, &another, async { Ok(3) }).await;

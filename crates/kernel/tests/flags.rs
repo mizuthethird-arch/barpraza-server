@@ -5,8 +5,7 @@
 mod http_tools;
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use contracts::ports::ops::FlagSource;
