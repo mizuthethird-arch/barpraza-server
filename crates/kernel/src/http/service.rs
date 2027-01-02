@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use super::json_body::read_json_body;
+use super::run_to_end::RunningRequests;
 use crate::auth::Auth;
 use crate::config::TrustProxy;
 use crate::error::not_found_handler;
@@ -60,6 +61,14 @@ impl ServiceOptions {
     pub fn auth(self, auth: Arc<Auth>) -> Self {
         // Not built yet.
         let _ = auth;
+        self
+    }
+
+    /// Counts the requests of this router that run to their end. Without it the router has a counter
+    /// of its own, and nobody waits for them at the shutdown.
+    pub fn running_requests(self, running_requests: RunningRequests) -> Self {
+        // Not built yet.
+        let _ = running_requests;
         self
     }
 }
