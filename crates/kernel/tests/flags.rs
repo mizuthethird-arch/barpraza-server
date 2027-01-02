@@ -257,5 +257,31 @@ fn one_caller_reads_and_the_others_do_not_wait_for_a_new_answer() {
             answer.expect("no panic"),
             "the second caller after the first left"
         );
+
+        // And so it goes on, however many of them leave one after the other.
+        source.set("d", Reply::Slow(2_000, true));
+        let leaving = [ask("d"), ask("d"), ask("d")];
+        let last = ask("d");
+        for caller in leaving {
+            pass(1_000).await;
+            caller.abort();
+        }
+        let answer = timeout(Duration::from_secs(10), last).await;
+        let answer = answer.expect("the fourth caller gets an answer");
+        assert!(
+            answer.expect("no panic"),
+            "the fourth caller after three left"
+        );
+
+        // "off" after a failed first read is an old answer like any other.
+        source.set("e", Reply::Fails);
+        assert!(!flags.is_enabled("e").await, "a failed first read");
+        source.set("e", Reply::Slow(2_000, true));
+        pass(31_000).await;
+        let reader = ask("e");
+        pass(1_000).await;
+        let old = timeout(moment, flags.is_enabled("e")).await;
+        assert_eq!(old, Ok(false), "during the read after a failed first one");
+        assert!(reader.await.expect("no panic"), "the reader after it");
     });
 }
