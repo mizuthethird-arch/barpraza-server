@@ -1,5 +1,7 @@
 //! One try of a subscriber: its limit, and which errors count as a failed try.
 
+use std::error::Error;
+use std::fmt;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -62,6 +64,21 @@ impl Failure {
     }
 }
 
+/// The part before the subscriber had no end. The worker knows the error by its type.
+#[derive(Debug)]
+pub(super) struct NotStarted;
+
+impl fmt::Display for NotStarted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the subscriber could not start within {LIMIT_BEFORE:?}"
+        )
+    }
+}
+
+impl Error for NotStarted {}
+
 /// How far the work on an event has come.
 #[derive(Clone, Copy, Default)]
 enum Phase {
@@ -113,8 +130,7 @@ where
     let mut work = pin!(guarded(work(watch.clone())));
     let result = match timeout(LIMIT_BEFORE, &mut work).await {
         Err(_) if matches!(watch.phase(), Phase::Before) => {
-            let cause = format!("the subscriber could not start within {LIMIT_BEFORE:?}");
-            return Err(AppError::internal(cause.into()));
+            return Err(AppError::internal(Box::new(NotStarted)));
         }
         Err(_) => timeout_at(taken_at + LIMIT, work).await,
         ended => ended,

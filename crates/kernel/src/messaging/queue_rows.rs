@@ -14,12 +14,17 @@ use crate::db::DbPool;
 use crate::error::AppError;
 use crate::workers::lock;
 
-/// How long an event belongs to the place that took it. All steps of a place together take less.
+/// How long an event belongs to the place that took it. The taking and the subscriber have 50 s
+/// together, and the last step on the bus has 5 s.
 const LEASE: Duration = Duration::from_secs(60);
 
 /// When an event comes again after an error that was not the one of its subscriber. Later than the
 /// other events, so that one that always fails there does not stop its queue.
 const WAIT_AFTER_OWN_ERROR: Duration = Duration::from_secs(2);
+
+/// The same for an event whose subscriber could not start in time. It held its place for 5 s, and the
+/// place rests 1 s after it: with a wait of 2 s, two such events would take all the time of a queue.
+pub(super) const WAIT_AFTER_NO_START: Duration = Duration::from_secs(30);
 
 /// An event that a place has taken.
 pub(super) struct Message {
@@ -39,19 +44,27 @@ pub(super) struct Lease {
     until: PrimitiveDateTime,
 }
 
+/// The event that a place has in work.
+#[derive(Clone)]
+pub(super) struct Taken {
+    lease: Lease,
+    /// When the event comes again after the place has given it back.
+    pub wait: Duration,
+}
+
 pub(super) enum Next {
     Event(Message),
     /// No event may run now. The next one is due after this time, when there is one.
     Nothing(Option<Duration>),
 }
 
-/// Takes the next event of a queue. `taken` gets its lease before the COMMIT: when the answer of it
-/// is lost, the place still knows what to give back.
+/// Takes the next event of a queue. `taken` gets it before the COMMIT: when the answer of that is lost,
+/// the place still knows what to give back.
 pub(super) async fn take_next(
     bus: &DbPool,
     queue: &str,
     mode: Mode,
-    taken: &Mutex<Option<Lease>>,
+    taken: &Mutex<Option<Taken>>,
 ) -> Result<Next, AppError> {
     let taken_at = Instant::now();
     let mut transaction = bus.begin().await?;
@@ -82,7 +95,10 @@ pub(super) async fn take_next(
         .bind(&lease.message_id)
         .execute(&mut *transaction)
         .await?;
-    *lock(taken) = Some(lease.clone());
+    *lock(taken) = Some(Taken {
+        lease: lease.clone(),
+        wait: WAIT_AFTER_OWN_ERROR,
+    });
     transaction.commit().await?;
 
     Ok(Next::Event(Message {
@@ -209,16 +225,16 @@ pub(super) async fn set_dead(
 }
 
 /// After an error of our own steps: the event comes again, and no try is counted.
-pub(super) async fn give_back(bus: &DbPool, queue: &str, lease: &Lease) -> Result<(), AppError> {
+pub(super) async fn give_back(bus: &DbPool, queue: &str, taken: &Taken) -> Result<(), AppError> {
     sqlx::query(
         "UPDATE queue_messages
          SET next_attempt_at = NOW(3) + INTERVAL ? SECOND, leased_until = NULL
          WHERE queue = ? AND message_id = ? AND leased_until = ?",
     )
-    .bind(WAIT_AFTER_OWN_ERROR.as_secs())
+    .bind(taken.wait.as_secs())
     .bind(queue)
-    .bind(&lease.message_id)
-    .bind(lease.until)
+    .bind(&taken.lease.message_id)
+    .bind(taken.lease.until)
     .execute(bus)
     .await?;
     Ok(())

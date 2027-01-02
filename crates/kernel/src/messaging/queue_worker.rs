@@ -12,9 +12,9 @@ use contracts::events::{self, EventEnvelope, EventError};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep, timeout};
 
-use super::attempt::{Failure, Tried};
+use super::attempt::{Failure, NotStarted, Tried};
 use super::consumer::Mode;
-use super::queue_rows::{self, Lease, Message, Next};
+use super::queue_rows::{self, Message, Next, Taken, WAIT_AFTER_NO_START};
 use super::relay::signal;
 use crate::db::{DbFuture, DbPool};
 use crate::error::AppError;
@@ -75,7 +75,7 @@ struct QueueWorker {
 #[derive(Default)]
 struct Place {
     /// Its event, until the last step has worked. It outlives a round that panics.
-    taken: Mutex<Option<Lease>>,
+    taken: Mutex<Option<Taken>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -152,7 +152,11 @@ impl Consumer {
 impl QueueWorker {
     /// Handles one event, or waits when there is none.
     async fn run_round(&self, place: &Place) {
-        if self.handle_next(place).await.is_err() {
+        if let Err(error) = self.handle_next(place).await {
+            let is_not_started = error.cause().is_some_and(|cause| cause.is::<NotStarted>());
+            if is_not_started && let Some(taken) = lock(&place.taken).as_mut() {
+                taken.wait = WAIT_AFTER_NO_START;
+            }
             // When this fails too, the next round does it.
             let _ = self.give_back(place).await;
             let mut stop = self.stop.subscribe();
@@ -210,8 +214,8 @@ impl QueueWorker {
     /// Gives back the event that this place has taken and not finished, when there is one.
     async fn give_back(&self, place: &Place) -> Result<(), AppError> {
         let taken = lock(&place.taken).clone();
-        if let Some(lease) = taken {
-            within_limit(queue_rows::give_back(&self.bus, &self.name, &lease)).await?;
+        if let Some(taken) = taken {
+            within_limit(queue_rows::give_back(&self.bus, &self.name, &taken)).await?;
             *lock(&place.taken) = None;
         }
         Ok(())
