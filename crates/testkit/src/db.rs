@@ -146,19 +146,34 @@ async fn shared_database(
 }
 
 /// Runs the migrations of a module up, down and up. The error says what is wrong with them.
-pub async fn migration_round_trip(module: &str) -> Result<(), String> {
-    let folder = Path::new(WORKTREE).join(format!("modules/{module}/migrations"));
-    folder_round_trip(&folder).await
+#[track_caller]
+pub fn migration_round_trip(
+    module: &str,
+) -> impl Future<Output = Result<(), String>> + Send + 'static {
+    round_trip(Path::new(WORKTREE).join(format!("modules/{module}/migrations")))
 }
 
 /// The same for any folder with migration files.
-pub async fn folder_round_trip(folder: &Path) -> Result<(), String> {
-    let name = database_name(WORKTREE, &folder.to_string_lossy(), Some("round trip"));
-    let mut db = TestDb::open(name, create_pool).await;
-    db.make().await;
-    let result = up_down_up(&db.pool, folder).await;
-    db.drop().await;
-    result
+#[track_caller]
+pub fn folder_round_trip(
+    folder: &Path,
+) -> impl Future<Output = Result<(), String>> + Send + 'static {
+    round_trip(folder.to_path_buf())
+}
+
+/// The database belongs to the test file and the folder: two test files can check the same folder
+/// at the same time, also in two programs.
+#[track_caller]
+fn round_trip(folder: PathBuf) -> impl Future<Output = Result<(), String>> + Send + 'static {
+    let test = format!("round trip {}", folder.display());
+    let name = database_name(WORKTREE, Location::caller().file(), Some(&test));
+    async move {
+        let mut db = TestDb::open(name, create_pool).await;
+        db.make().await;
+        let result = up_down_up(&db.pool, &folder).await;
+        db.drop().await;
+        result
+    }
 }
 
 async fn up_down_up(pool: &DbPool, folder: &Path) -> Result<(), String> {

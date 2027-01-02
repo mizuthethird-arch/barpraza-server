@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Runs all tests of one kind, once with default threads and once with one thread:
+# Runs all tests of one kind, first with one thread in each test program and then with
+# default threads. With one thread as many programs of tests/ run at the same time as there
+# are cores.
 # ci-tests.sh unit | integration | smoke | e2e
 set -euo pipefail
 
@@ -26,7 +28,11 @@ kind_of() { # <name of a test file>
 # same path, then it stands here twice.
 expected=()
 options=()
+names=()
 files=0
+if [ "$kind" = unit ]; then
+    options=(--lib --bins)
+fi
 shopt -s nullglob
 for crate in app crates/* modules/*; do
     for file in "$crate"/tests/*.rs "$crate"/tests/*/main.rs; do
@@ -37,6 +43,7 @@ for crate in app crates/* modules/*; do
         if [ "$(kind_of "$name")" = "$kind" ]; then
             expected+=("$path")
             options+=(--test "$name")
+            names+=("$name")
             files=$((files + 1))
         fi
     done
@@ -48,14 +55,24 @@ for crate in app crates/* modules/*; do
         done
     fi
 done
+# Two crates can have a test file of the same name, and one call of cargo runs both.
+if [ "$files" -gt 0 ]; then
+    mapfile -d '' -t names < <(printf '%s\0' "${names[@]}" | LC_ALL=C sort -zu)
+fi
 
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+# For each name the output and the exit code of its call of cargo.
+calls=$(mktemp -d)
+trap 'rm -rf "$log" "$calls"' EXIT
 result=ok
 
-fail() {
+say() {
     # A line end in a path must not start a new line: it could be an order to GitHub.
     echo "$kind tests: ${1//[[:cntrl:]]/ }"
+}
+
+fail() {
+    say "$1"
     result=FAIL
 }
 
@@ -145,11 +162,63 @@ check_own_targets() {
 }
 
 # cargo is never started again after a red test: a second try would hide a race.
-run_cargo() { # <threads> <options of cargo test>
+cargo_test() { # <threads> <options of cargo test>
     local threads=$1
     shift
-    env "$threads" cargo test --workspace --locked --no-fail-fast "$@" 2>&1 | tee -a "$log" ||
-        fail "cargo ended with an error"
+    env "$threads" cargo test --workspace --locked --no-fail-fast "$@" 2>&1
+}
+
+run_cargo() { # <threads> <options of cargo test>
+    cargo_test "$@" | tee -a "$log" || fail "cargo ended with an error"
+}
+
+run_program() { # <number> <name of a test file>
+    local code=0
+    cargo_test RUST_TEST_THREADS=1 --test "$2" > "$calls/$1.log" || code=$?
+    echo "$code" > "$calls/$1.code"
+    say "$2 ended with $code"
+}
+
+run_programs() {
+    local cores number
+    cores=$(nproc)
+    for number in "${!names[@]}"; do
+        while [ "$(jobs -rp | wc -l)" -ge "$cores" ]; do
+            wait -n || fail "a call was lost"
+        done
+        # A function, because bash lets a plain command in the background ignore Ctrl-C.
+        run_program "$number" "${names[$number]}" &
+    done
+    wait
+    for number in "${!names[@]}"; do
+        # A shell that was killed leaves no code behind, and maybe no log.
+        if ! tee -a "$log" < "$calls/$number.log" || ! grep -qsx 0 "$calls/$number.code"; then
+            fail "${names[$number]}: cargo ended with an error"
+        fi
+    done
+}
+
+run_with_one_thread() {
+    local start=$SECONDS
+    # Otherwise the calls of cargo would wait for the build of each other.
+    if cargo_test RUST_TEST_THREADS=1 --no-run "${options[@]}"; then
+        run_programs
+    else
+        fail "the build ended with an error"
+    fi
+    if [ "$kind" = unit ]; then
+        run_cargo RUST_TEST_THREADS=1 --lib --bins
+        run_cargo RUST_TEST_THREADS=1 --doc
+    fi
+    say "the pass with one thread took $((SECONDS - start)) s"
+}
+
+run_with_default_threads() {
+    run_cargo --unset=RUST_TEST_THREADS "${options[@]}"
+    if [ "$kind" = unit ]; then
+        # cargo takes --doc only alone.
+        run_cargo --unset=RUST_TEST_THREADS --doc
+    fi
 }
 
 # The path of each file that ran and has a result line of its own.
@@ -189,17 +258,12 @@ esac
 
 tests=0
 if [ "${#expected[@]}" -gt 0 ]; then
-    for threads in RUST_TEST_THREADS=1 --unset=RUST_TEST_THREADS; do
-        : > "$log"
-        if [ "$kind" = unit ]; then
-            run_cargo "$threads" --lib --bins "${options[@]}"
-            # cargo takes --doc only alone.
-            run_cargo "$threads" --doc
-        else
-            run_cargo "$threads" "${options[@]}"
-        fi
-        check_log
-    done
+    : > "$log"
+    run_with_one_thread
+    check_log
+    : > "$log"
+    run_with_default_threads
+    check_log
     # The log holds the last run, the one with default threads.
     tests=$(awk '/^test result: / { sum += $4 } END { print sum + 0 }' "$log")
 fi

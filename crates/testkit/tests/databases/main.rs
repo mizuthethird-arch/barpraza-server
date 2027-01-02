@@ -223,6 +223,35 @@ async fn migrationroundtrip_fails_when_the_schema_after_the_second_up_differs_fr
     );
 }
 
+/// Two programs can check the same migrations at the same moment. MySQL names the database when a
+/// table is missing.
+#[tokio::test]
+async fn migrationroundtrip_of_each_file_has_its_own_database() {
+    let up = "INSERT INTO missing VALUES (1);";
+    let folder = folder("names/migrations", &[("0001_missing", up, "")]);
+    // From the folder of the modules up to the root, and down to this one.
+    let parent = folder.parent().expect("it has a parent").display();
+    let module = format!("{}{parent}", "../".repeat(50));
+
+    let mine = database_in(folder_round_trip(&folder).await);
+    assert_eq!(database_in(folder_round_trip(&folder).await), mine);
+    let other = database_in(other_file::folder_round_trip(&folder).await);
+    assert_ne!(mine, other, "two files check the same folder");
+
+    let mine = database_in(migration_round_trip(&module).await);
+    assert_eq!(database_in(migration_round_trip(&module).await), mine);
+    let other = database_in(other_file::migration_round_trip(&module).await);
+    assert_ne!(mine, other, "two files check the same module");
+}
+
+/// The database in `Table 'test_0123456789ab.missing' doesn't exist`.
+fn database_in(result: Result<(), String>) -> String {
+    let error = result.expect_err("the table is missing");
+    let (_, name) = error.split_once("'test_").expect("it names the database");
+    let (name, _) = name.split_once(".missing'").expect("it names the table");
+    name.to_string()
+}
+
 #[tokio::test]
 async fn reuse_across_files_connects_to_the_containers_named_by_bp_test_instead_of_starting_new_ones()
  {
