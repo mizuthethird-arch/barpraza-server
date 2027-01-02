@@ -20,7 +20,7 @@ use kernel::http::deadlock::retry;
 use kernel::jobs::with_lock;
 use kernel::limits::{password_place, pin_place};
 use sqlx::MySqlPool;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, timeout};
 
 const WAIT: &str = "SELECT CAST(@@SESSION.innodb_lock_wait_timeout AS CHAR)";
@@ -61,6 +61,30 @@ async fn add_a_try(tx: &mut Tx<'_>) -> Result<(), AppError> {
     let update = sqlx::query("UPDATE codes SET tries = tries + 1 WHERE id = 1");
     update.execute(&mut **tx).await?;
     Ok(())
+}
+
+/// Runs a caller whose work says over `has_begun` that it is about to end in this way. One that
+/// is "dropped" is dropped at that moment, and the answer is None.
+async fn run_caller<T>(
+    end: &str,
+    has_begun: &watch::Sender<bool>,
+    caller: impl Future<Output = T>,
+) -> Option<T> {
+    let leaves = async {
+        let mut has_begun = has_begun.subscribe();
+        let _ = has_begun.wait_for(|has_begun| *has_begun).await;
+        if end != "dropped" {
+            pending::<()>().await;
+        }
+    };
+    let caller = async {
+        tokio::select! {
+            value = caller => Some(value),
+            () = leaves => None,
+        }
+    };
+    let in_time = timeout(Duration::from_secs(10), caller).await;
+    in_time.expect("the caller ends within 10 s")
 }
 
 #[tokio::test]
@@ -111,12 +135,15 @@ async fn the_next_caller_of_the_connection_waits_as_long_as_before() {
         let call_pool = pool.clone();
         let call = async move {
             let place = password_place().await.expect("a place is free");
+            let has_begun = watch::Sender::new(false);
+            let begins = has_begun.clone();
             let work = place.with_transaction(&call_pool, |tx| {
                 Box::pin(async move {
                     let wait: u64 = sqlx::query_scalar("SELECT @@innodb_lock_wait_timeout")
                         .fetch_one(&mut **tx)
                         .await?;
                     assert_eq!(wait, 3, "the wait inside of the work");
+                    begins.send_replace(true);
                     match end {
                         "success" => Ok("success".to_string()),
                         "error" => Err(refused()),
@@ -126,10 +153,10 @@ async fn the_next_caller_of_the_connection_waits_as_long_as_before() {
                     }
                 })
             });
-            match timeout(Duration::from_secs(1), work).await {
-                Ok(Ok(text)) => text,
-                Ok(Err(error)) => error.code.as_str().to_string(),
-                Err(_) => "dropped".to_string(),
+            match run_caller(end, &has_begun, work).await {
+                Some(Ok(text)) => text,
+                Some(Err(error)) => error.code.as_str().to_string(),
+                None => "dropped".to_string(),
             }
         };
         let found = tokio::spawn(call).await.map_err(|error| {
@@ -183,19 +210,31 @@ async fn work_that_succeeds_is_saved_and_work_that_fails_leaves_no_row() {
     let told = timeout(Duration::from_secs(5), is_told.notified()).await;
     assert!(told.is_ok(), "after_commit has not run, or saw no row");
 
-    let teller = is_told.clone();
-    let failed = place
-        .with_transaction(&pool, |tx| {
-            Box::pin(async move {
-                add(tx, "lost").await?;
-                after_commit(tx, async move { teller.notify_one() });
-                Err::<(), _>(refused())
+    for end in ["the work fails", "COMMIT fails"] {
+        let teller = is_told.clone();
+        let failed = place
+            .with_transaction(&pool, |tx| {
+                Box::pin(async move {
+                    add(tx, "lost").await?;
+                    after_commit(tx, async move { teller.notify_one() });
+                    if end == "the work fails" {
+                        return Err(refused());
+                    }
+                    // The connection is gone, and the work does not say so.
+                    let kill = sqlx::raw_sql("KILL CONNECTION_ID()");
+                    let _ = kill.execute(&mut **tx).await;
+                    Ok(())
+                })
             })
-        })
-        .await;
-    assert_eq!(failed.expect_err("it fails").code, ErrorCode::WrongPin);
-    let told = timeout(Duration::from_millis(200), is_told.notified()).await;
-    assert!(told.is_err(), "after_commit runs without a commit");
+            .await;
+        let code = failed.err().map(|error| error.code);
+        assert!(code.is_some(), "{end}: the caller reads a success");
+        if end == "the work fails" {
+            assert_eq!(code, Some(ErrorCode::WrongPin));
+        }
+        let told = timeout(Duration::from_millis(200), is_told.notified()).await;
+        assert!(told.is_err(), "{end}: after_commit runs without a commit");
+    }
 
     // A deadlock goes on to `retry`, which runs the work again.
     let tries = AtomicU32::new(0);
@@ -231,9 +270,16 @@ async fn end_with(end: &str) -> Result<(), AppError> {
     }
 }
 
-/// Runs a caller that panics or hangs, and drops the one that hangs after a second.
-async fn leave(caller: impl Future<Output = ()> + Send + 'static) {
-    let _ = tokio::spawn(timeout(Duration::from_secs(1), caller)).await;
+/// Runs a caller that may panic. False: its work has not come to its end.
+async fn leave(
+    end: &'static str,
+    has_begun: watch::Sender<bool>,
+    caller: impl Future<Output = ()> + Send + 'static,
+) -> bool {
+    let begins = has_begun.clone();
+    let caller = tokio::spawn(async move { run_caller(end, &begins, caller).await });
+    let _ = caller.await;
+    *has_begun.borrow()
 }
 
 #[tokio::test]
@@ -251,7 +297,9 @@ async fn a_connection_that_comes_back_has_nothing_of_its_last_caller() {
             let id = texts(&pool, ID).await;
             let (locks, call_pool) = ([1, 2].map(|n| format!("{}.{n}", db.name)), pool.clone());
             let names = locks.clone();
-            leave(async move {
+            let has_begun = watch::Sender::new(false);
+            let begins = has_begun.clone();
+            let has_begun = leave(end, has_begun, async move {
                 let work = with_transaction(&call_pool, |tx| {
                     Box::pin(async move {
                         add(tx, "open").await?;
@@ -262,12 +310,16 @@ async fn a_connection_that_comes_back_has_nothing_of_its_last_caller() {
                             let lock = sqlx::query("DO GET_LOCK(?, 0)").bind(name);
                             lock.execute(&mut **tx).await?;
                         }
+                        begins.send_replace(true);
                         end_with(end).await
                     })
                 });
                 let _ = work.await;
             })
             .await;
+            if !has_begun {
+                faults.push(format!("{name}: the work has not asked for its locks"));
+            }
             look_at(
                 (&name, &id),
                 &pool,
@@ -286,17 +338,17 @@ async fn a_connection_that_comes_back_has_nothing_of_its_last_caller() {
             let pool = create(&db.config(1));
             let id = texts(&pool, ID).await;
             let (lock, call_pool) = (format!("{}.job", db.name), pool.clone());
-            let (job, began) = (lock.clone(), Arc::new(AtomicU32::new(0)));
-            let begins = began.clone();
-            leave(async move {
+            let (job, has_begun) = (lock.clone(), watch::Sender::new(false));
+            let begins = has_begun.clone();
+            let has_begun = leave(end, has_begun, async move {
                 let work = async move {
-                    begins.fetch_add(1, Ordering::SeqCst);
+                    begins.send_replace(true);
                     end_with(end).await
                 };
                 let _ = with_lock(&call_pool, &job, work).await;
             })
             .await;
-            if began.load(Ordering::SeqCst) != 1 {
+            if !has_begun {
                 faults.push(format!("{name}: the work has not run"));
             }
             look_at(
@@ -310,9 +362,9 @@ async fn a_connection_that_comes_back_has_nothing_of_its_last_caller() {
             .await;
         }
     }
+    assert!(faults.is_empty(), "{faults:#?}");
     let saved = texts(&others, NOTES).await;
     assert_eq!(saved, ["open", "open"], "the rows of the two successes");
-    assert!(faults.is_empty(), "{faults:#?}");
 }
 
 const ID: &str = "SELECT CAST(CONNECTION_ID() AS CHAR)";
