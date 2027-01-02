@@ -261,7 +261,7 @@ impl Stage {
     async fn anna(&self) -> Identity {
         let claims = staff_with(json!({ "stf": "anna", "sid": "s1" }));
         let identity = self.identity(&claims).await;
-        identity.expect("the identity of T009 is built")
+        identity.expect("the token is good")
     }
 
     /// The proof that Anna has typed her PIN, with these changes.

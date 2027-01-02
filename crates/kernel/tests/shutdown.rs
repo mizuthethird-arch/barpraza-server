@@ -401,9 +401,7 @@ fn half_a_request_does_not_hold_the_stop_of_a_real_server() {
     let notes = Notes::default();
     let lines = run_within(Duration::from_secs(600), "info", async {
         let (address, server) = real_server(Router::new(), RunningRequests::new()).await;
-        let mut stranger = TcpStream::connect(address).await.expect("it listens");
-        let half = b"GET /healthz HTTP/1.1\r\nHost: b";
-        stranger.write_all(half).await.expect("it reads");
+        let stranger = call(address, "GET /healthz HTTP/1.1\r\nHost: b").await;
         // The server takes the connections in their order, so it has the one of the stranger too.
         let whole = b"GET /healthz HTTP/1.1\r\nHost: bar\r\nConnection: close\r\n\r\n";
         let answer = ask(address, whole).await;
@@ -744,31 +742,16 @@ fn work_of_a_caller_that_has_left_is_saved_before_the_pool_closes() {
                 Ok::<_, AppError>(())
             }),
         );
-        let options = ServiceOptions::new(|| async { true }).running_requests(running.clone());
-        let app = create_service(options, routes);
-        let app = app.into_make_service_with_connect_info::<SocketAddr>();
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
-        let address = listener.local_addr().expect("an address");
-        let (stop, stopped) = oneshot::channel::<()>();
-        let server = axum::serve(listener, app).with_graceful_shutdown(async {
-            let _ = stopped.await;
-        });
-        let server = tokio::spawn(server.into_future());
-
-        let mut caller = TcpStream::connect(address).await.expect("it listens");
-        let request = b"POST /orders HTTP/1.1\r\nHost: bar\r\nContent-Length: 0\r\n\r\n";
-        caller.write_all(request).await.expect("it reads");
+        let (address, server) = real_server(routes, running.clone()).await;
+        let request = "POST /orders HTTP/1.1\r\nHost: bar\r\nContent-Length: 0\r\n\r\n";
+        let caller = call(address, request).await;
         started.notified().await;
         drop(caller);
 
         let notes = Notes::default();
         let closing = pool.clone();
         let options = ShutdownOptions {
-            server: Box::pin(async move {
-                let _ = stop.send(());
-                let ended = server.await.expect("the server does not panic");
-                ended.map_err(|error| AppError::internal(error.into()))
-            }),
+            server,
             running_requests: running,
             pools: vec![Box::pin(async move {
                 closing.close().await;
