@@ -22,3 +22,6 @@ pub mod storage;
 pub mod telemetry;
 pub mod time;
 pub mod workers;
+
+pub use clock::Clock;
+pub use error::AppError;
