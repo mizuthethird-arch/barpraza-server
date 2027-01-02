@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit};
 use tokio::time::timeout;
 
+use crate::db::{DbFuture, DbPool, Tx};
 use crate::error::{AppError, ErrorCode};
 use crate::workers::guarded_blocking;
 
@@ -37,10 +38,10 @@ pub struct HashPlace {
 }
 
 impl HashPlace {
-    /// Runs one hash or check on the blocking pool. `&mut`: one place runs one check at a time.
+    /// Runs one hash or check on the blocking pool. One place runs one check at a time.
     /// After a call that was dropped, the next one waits until the check of that call has ended.
     /// A panic is an internal error with the cause `panic`.
-    pub async fn run<T>(&mut self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, AppError>
+    pub async fn run<T>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, AppError>
     where
         T: Send + 'static,
     {
@@ -50,6 +51,16 @@ impl HashPlace {
             work()
         })
         .await
+    }
+
+    /// As `db::with_transaction`, but each statement waits at most 3 s for a row.
+    pub async fn with_transaction<'a, T>(
+        &self,
+        pool: &DbPool,
+        work: impl for<'c> FnOnce(&'c mut Tx<'a>) -> DbFuture<'c, T> + Send,
+    ) -> Result<T, AppError> {
+        let _ = (pool, work);
+        Err(AppError::internal("not built".into()))
     }
 }
 

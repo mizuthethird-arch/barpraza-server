@@ -20,6 +20,7 @@ sha2.workspace = true
 sqlx.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "signal", "sync", "time"] }
+tower.workspace = true # the layer of the rate limits
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

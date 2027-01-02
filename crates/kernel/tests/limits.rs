@@ -52,7 +52,7 @@ fn pin_is_answered_while_sign_ins_wait() {
             .map(|_| {
                 let (gate, refused) = (gate.clone(), refused.clone());
                 tokio::spawn(async move {
-                    let Ok(mut place) = password_place().await else {
+                    let Ok(place) = password_place().await else {
                         refused.add();
                         return false;
                     };
@@ -65,7 +65,7 @@ fn pin_is_answered_while_sign_ins_wait() {
         gate.came.reaches(3).await;
 
         let pin = async {
-            let mut place = pin_place().await.expect("the place for PINs is free");
+            let place = pin_place().await.expect("the place for PINs is free");
             place.run(|| "right").await.expect("the check runs")
         };
         let answer = timeout(Duration::from_secs(1), pin).await;
@@ -110,7 +110,7 @@ fn full_line_answers_busy() {
 fn one_place_runs_several_checks() {
     run(async {
         let mut places = all_password_places().await;
-        let mut place = places.pop().expect("there are 3 places");
+        let place = places.pop().expect("there are 3 places");
         assert_eq!(soon(place.run(|| 1)).await.expect("the first runs"), 1);
         // Between two checks the place stays taken.
         assert_stays_taken(password_place()).await;
@@ -127,7 +127,7 @@ fn one_place_runs_several_checks() {
 fn running_hash_keeps_its_place() {
     run(async {
         let mut places = all_password_places().await;
-        let mut place = places.pop().expect("there are 3 places");
+        let place = places.pop().expect("there are 3 places");
         let (open, gate) = Gate::new();
         let in_hash = gate.clone();
         let caller = tokio::spawn(async move { place.run(move || in_hash.pass()).await });
@@ -168,14 +168,14 @@ fn one_picture_at_a_time() {
 fn place_comes_back_after_a_panic() {
     run(async {
         let mut places = all_password_places().await;
-        let mut place = places.pop().expect("there are 3 places");
+        let place = places.pop().expect("there are 3 places");
         assert_is_panic(soon(place.run(|| panic!("planned"))).await);
         let next = soon(place.run(|| 2)).await;
         assert_eq!(next.expect("the next work runs"), 2);
         drop(place);
         soon(password_place()).await.expect("the place is free");
 
-        let mut pin = soon(pin_place()).await.expect("the place is free");
+        let pin = soon(pin_place()).await.expect("the place is free");
         assert_is_panic(soon(pin.run(|| panic!("planned"))).await);
         drop(pin);
         soon(pin_place()).await.expect("the place is free");
@@ -189,7 +189,7 @@ fn place_comes_back_after_a_panic() {
 #[test]
 fn one_place_never_runs_two_hashes_at_once() {
     run(async {
-        let mut place = soon(password_place()).await.expect("a place is free");
+        let place = soon(password_place()).await.expect("a place is free");
         let (open, gate) = Gate::new();
         let in_first = gate.clone();
         tokio::select! {
@@ -310,8 +310,8 @@ fn panic_in_every_place() {
     let logger = create_logger("trace", stderr);
     tracing::dispatcher::set_global_default(logger).expect("there is no other logger");
     run(async {
-        let mut password = password_place().await.expect("a place is free");
-        let mut pin = pin_place().await.expect("the place is free");
+        let password = password_place().await.expect("a place is free");
+        let pin = pin_place().await.expect("the place is free");
         let results: [Result<(), AppError>; 3] = [
             password.run(|| panic!("password {SECRET}")).await,
             pin.run(|| panic!("pin {SECRET}")).await,
