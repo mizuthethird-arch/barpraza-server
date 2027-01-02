@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::Query;
 use axum::http::{HeaderValue, StatusCode};
 use axum::routing::post as on_post;
@@ -14,7 +15,7 @@ use kernel::http::limits::{
     Hit, LimitKey, LimitStore, MemoryStore, RateLimit, by_address, by_body_field, by_header,
     limit_key,
 };
-use kernel::http::{rate_limit, rate_limit_failures};
+use kernel::http::{JsonBody, rate_limit, rate_limit_failures};
 use kernel::workers::lock;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,6 +36,48 @@ struct Wanted {
 /// Answers with the status of the query `?status=`, without it with 202.
 async fn route(Query(wanted): Query<Wanted>) -> StatusCode {
     StatusCode::from_u16(wanted.status.unwrap_or(202)).expect("the status is valid")
+}
+
+#[derive(Deserialize)]
+struct SignIn {
+    email: String,
+    password: String,
+}
+
+/// Knows nobody: answers 401 with the values that it got.
+async fn sign_in(JsonBody(body): JsonBody<SignIn>) -> (StatusCode, String) {
+    let SignIn { email, password } = body.expect("the body is JSON");
+    (StatusCode::UNAUTHORIZED, format!("{email} {password}"))
+}
+
+/// Two sign-ins for one account and for two accounts. serde reads the struct from a list too, in
+/// the order of its fields.
+const SIGN_INS_AS_LISTS: [[&str; 2]; 2] = [
+    [
+        r#"["ana@example.com","one"]"#,
+        r#"["ana@example.com","two"]"#,
+    ],
+    [
+        r#"["ana@example.com","one"]"#,
+        r#"["luis@example.com","two"]"#,
+    ],
+];
+
+/// Sends each JSON text to `sign_in` behind this limit. Gives the status, and for a 401 also the
+/// values that the route got.
+async fn sign_ins(limit: RateLimit, bodies: &[&'static str]) -> Vec<String> {
+    let app = service(Router::new().route("/x", on_post(sign_in).layer(limit)));
+    let mut answers = Vec::new();
+    for body in bodies {
+        let mut request = request("/x", Some("10.0.0.1"), &json!({}));
+        *request.body_mut() = Body::from(*body);
+        let answer = send(&app, request).await;
+        answers.push(match answer.status {
+            401 => format!("401 {}", answer.text),
+            status => status.to_string(),
+        });
+    }
+    answers
 }
 
 /// A service with this limit on `/x`.
@@ -182,12 +225,12 @@ async fn t037_ratelimit_keys_by_a_body_field_lower_cased_and_trimmed_and_skips_t
     let limit = rate_limit(memory(), by_body_field("email", "email"), 1, MINUTE);
     let app = app_with(limit);
     let rows = [
-        (json!({ "email": "Ana@Bar.es " }), 202),
-        (json!({ "email": "ana@bar.es" }), 429),
-        (json!({ "email": "\t ANA@BAR.ES\n" }), 429),
-        (json!({ "email": "luis@bar.es" }), 202),
-        (json!({ "email": "ÁNGEL@bar.es" }), 202),
-        (json!({ "email": "ángel@bar.es" }), 429),
+        (json!({ "email": "Ana@Example.com " }), 202),
+        (json!({ "email": "ana@example.com" }), 429),
+        (json!({ "email": "\t ANA@EXAMPLE.COM\n" }), 429),
+        (json!({ "email": "luis@example.com" }), 202),
+        (json!({ "email": "ÁNGEL@example.com" }), 202),
+        (json!({ "email": "ángel@example.com" }), 429),
         // An empty text counts like any other.
         (json!({ "email": " " }), 202),
         (json!({ "email": " " }), 429),
@@ -198,8 +241,8 @@ async fn t037_ratelimit_keys_by_a_body_field_lower_cased_and_trimmed_and_skips_t
         (json!({ "email": 42 }), 202),
         (json!({ "email": null }), 202),
         (json!({ "email": null }), 202),
-        (json!({ "email": ["ana@bar.es"] }), 202),
-        (json!({ "data": { "email": "ana@bar.es" } }), 202),
+        (json!({ "email": ["ana@example.com"] }), 202),
+        (json!({ "data": { "email": "ana@example.com" } }), 202),
         (json!(["email"]), 202),
     ];
     let mut faults = Vec::new();
@@ -214,6 +257,35 @@ async fn t037_ratelimit_keys_by_a_body_field_lower_cased_and_trimmed_and_skips_t
         if send(&app, without_body).await.status != 202 {
             faults.push("a request without a body".to_string());
         }
+    }
+
+    // A list counts under one common value, whatever stands in it.
+    let email = || by_body_field("email", "email");
+    for bodies in SIGN_INS_AS_LISTS {
+        let found = sign_ins(rate_limit(memory(), email(), 1, MINUTE), &bodies).await;
+        if found != ["401 ana@example.com one", "429"] {
+            faults.push(format!("lists {bodies:?}: {found:?}"));
+        }
+    }
+
+    // The rule counts the e-mail that the route gets: the last one of a doubled key, and the one
+    // behind a key that is written with an escape.
+    let doubled = [
+        r#"{"email":"a@example.com","email":"ana@example.com","password":"one"}"#,
+        r#"{"email":"ana@example.com","password":"two"}"#,
+        r#"{"email":"a@example.com","password":"three"}"#,
+    ];
+    let found = sign_ins(rate_limit(memory(), email(), 1, MINUTE), &doubled).await;
+    if found != ["401 ana@example.com one", "429", "401 a@example.com three"] {
+        faults.push(format!("a doubled key: {found:?}"));
+    }
+    let escaped = [
+        r#"{"\u0065mail":"ana@example.com","password":"one"}"#,
+        r#"{"email":"ana@example.com","password":"two"}"#,
+    ];
+    let found = sign_ins(rate_limit(memory(), email(), 1, MINUTE), &escaped).await;
+    if found != ["401 ana@example.com one", "429"] {
+        faults.push(format!("a key with an escape: {found:?}"));
     }
 
     // The same for a header and for a value of the caller, which also skip the rule without a value.
@@ -345,7 +417,7 @@ async fn t037_ratelimit_stores_hashes_never_the_raw_ip_or_email() {
     let limit = rate_limit(store.clone(), by_address("ip"), 5, MINUTE)
         .and(by_body_field("email", "email"), 5, MINUTE)
         .and(by_header("device", "X-Forwarded-For"), 5, MINUTE);
-    let body = json!({ "email": "Ana@bar.es" });
+    let body = json!({ "email": "Ana@example.com" });
     post(&app_with(limit), "/x", "10.0.0.9", &body).await;
 
     let keys = store.keys();
@@ -356,7 +428,7 @@ async fn t037_ratelimit_stores_hashes_never_the_raw_ip_or_email() {
     };
     assert!(keys.iter().all(is_hash), "{keys:?}");
     // A module that counts by hand finds the same key.
-    assert!(keys.contains(&limit_key("email", "ana@bar.es")));
+    assert!(keys.contains(&limit_key("email", "ana@example.com")));
     assert!(keys.contains(&limit_key("device", "10.0.0.9")));
 
     // The name ends where it ends, also when it holds a separator.
@@ -405,6 +477,15 @@ async fn t037_ratelimit_with_failuresonly_counts_only_answers_of_400_and_above()
         let expected = [200, 302, 399, failure, 429];
         assert_eq!(statuses(&app, &wanted).await, expected, "{failure}");
     }
+
+    // Failures whose body is a list count under one common value.
+    let mut found = Vec::new();
+    for bodies in SIGN_INS_AS_LISTS {
+        let limit = rate_limit_failures(memory(), by_body_field("email", "email"), 1, MINUTE);
+        found.push(sign_ins(limit, &bodies).await);
+    }
+    let expected = ["401 ana@example.com one", "429"];
+    assert_eq!(found, [expected; 2], "lists for one and for two accounts");
 
     // Beside a rule that counts everything: a good answer takes back only the hit of its own rule.
     let (all, failures) = (by_address("all"), by_address("failures"));

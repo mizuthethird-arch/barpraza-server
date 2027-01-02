@@ -58,13 +58,14 @@ async fn t037_rate_limits_shared_by_two_instances_on_a_real_valkey_rejects_the_1
     let (a, b) = (instance(&db, &clock), instance(&db, &clock));
     for number in 0..10 {
         let app = if number % 2 == 0 { &a } else { &b };
-        let body = json!({ "email": format!("u{number}@bar.es") });
+        let body = json!({ "email": format!("u{number}@example.com") });
         let answer = post(app, "/login", "10.1.1.1", &body).await;
         assert_eq!(answer.status, 401, "attempt {}", number + 1);
     }
 
     clock.advance(Duration::from_millis(20_500));
-    let refused = post(&b, "/login", "10.1.1.1", &json!({ "email": "z@bar.es" })).await;
+    let body = json!({ "email": "z@example.com" });
+    let refused = post(&b, "/login", "10.1.1.1", &body).await;
     assert_eq!(refused.status, 429);
     assert_eq!(refused.headers["retry-after"], "40", "39.5 s are left");
     let other = post(&a, "/login", "10.1.1.2", &json!({})).await;
@@ -80,7 +81,7 @@ async fn t037_rate_limits_shared_by_two_instances_on_a_real_valkey_counts_an_ema
  {
     let (db, clock) = (bus("an_email").await, clock());
     let (a, b) = (instance(&db, &clock), instance(&db, &clock));
-    let body = json!({ "email": "ana@bar.es" });
+    let body = json!({ "email": "ana@example.com" });
     let mut statuses = Vec::new();
     for (app, address) in [
         (&a, "10.2.0.1"),
@@ -183,7 +184,7 @@ async fn t037_rate_limits_shared_by_two_instances_on_a_real_valkey_undoes_a_hit_
 #[tokio::test]
 async fn a_used_up_limit_is_still_refused_by_a_new_store_and_a_new_pool() {
     let (db, clock) = (bus("a_restart").await, clock());
-    let body = json!({ "email": "ana@bar.es" });
+    let body = json!({ "email": "ana@example.com" });
     for expected in [401, 401, 401, 429] {
         // Each try has an instance of its own, which ends with it.
         let app = instance(&db, &clock);
