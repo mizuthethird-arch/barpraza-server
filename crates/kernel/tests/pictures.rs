@@ -154,16 +154,73 @@ fn a_noisy_photo_stays_in_its_memory() {
 // The header says 100 x 100 pixels, and the frame inside has 144 million.
 #[test]
 fn a_webp_with_a_larger_frame_inside_is_refused() {
-    let side = 12_000_u16.to_le_bytes();
-    // A key frame that is shown, with 500,000 bytes for the modes of its blocks. Zeros mean
-    // "as the blocks beside it" everywhere.
-    let start = (500_000_u32 << 5 | 1 << 4).to_le_bytes();
-    let mut frame = [&start[..3], b"\x9d\x01\x2a", &side, &side].concat();
-    frame.resize(4_000_000, 0);
-    let file = webp_file(&[(b"VP8X", &canvas(0)), (b"VP8 ", &frame)]);
+    let file = webp_file(&[(b"VP8X", &canvas(0)), (b"VP8 ", &lossy_frame(12_000))]);
     let (sizes, grown) = memory_of("large_frame", &file, &[100]);
     assert_eq!(sizes, "None");
     assert!(grown < 20_000, "{grown} kB for a picture that is refused");
+}
+
+// The decoder takes the first chunk with pixels. The small one behind it must not stand for it.
+#[test]
+fn a_webp_with_two_chunks_of_pixels_is_refused() {
+    let large = lossy_frame(7_000);
+    let lossy = webp::Encoder::from_rgb(&[90; 100 * 100 * 3], 100, 100).encode(80.0);
+    // Behind the 12 bytes of the file and the 8 of the only chunk.
+    let small = &lossy[20..];
+    let exact = exact_frame(100);
+    let mut faults = Vec::new();
+    for (name, chunks) in [
+        (
+            "large and exact",
+            [(b"VP8 ", &large[..]), (b"VP8L", &exact)],
+        ),
+        ("small and exact", [(b"VP8 ", small), (b"VP8L", &exact)]),
+        ("lossy twice", [(b"VP8 ", small), (b"VP8 ", small)]),
+        ("exact twice", [(b"VP8L", &exact), (b"VP8L", &exact)]),
+    ] {
+        let (sizes, grown) = memory_of("two_chunks", &webp_file(&chunks), &[100]);
+        if sizes != "None" || grown > 20_000 {
+            faults.push(format!("{name}: {sizes} with {grown} kB"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+// The decoder looks for chunks up to 10 bytes behind the end that the header of the file names.
+#[test]
+fn a_webp_with_an_animation_behind_its_end_is_refused() {
+    let photo = webp::Encoder::from_rgb(&[90; 100 * 100 * 3], 100, 100).encode(80.0);
+    let side = (6_000_u32 - 1).to_le_bytes();
+    let canvas = [&[0b10, 0, 0, 0], &side[..3], &side[..3]].concat();
+    let mut file = webp_file(&[
+        (b"VP8X", &canvas),
+        (b"ANIM", &[0; 6]),
+        (b"VP8 ", &photo[20..]),
+    ]);
+    // At 0, 0 with the size of the canvas, for 100 ms.
+    let pixels = webp_file(&[(b"VP8L", &exact_frame(6_000))]);
+    let frame = [&[0; 6], &canvas[4..], &[100, 0, 0, 0], &pixels[12..]].concat();
+    file.extend_from_slice(&webp_file(&[(b"ANMF", &frame)])[12..]);
+
+    let (sizes, grown) = memory_of("behind_the_end", &file, &[100]);
+    assert!(
+        sizes == "None" && grown < 20_000,
+        "{sizes} with {grown} kB for {} bytes",
+        file.len()
+    );
+}
+
+#[tokio::test]
+async fn a_webp_with_bytes_behind_its_end_gives_its_copy() {
+    let lossy = webp::Encoder::from_rgb(&[90; 200 * 100 * 3], 200, 100).encode(80.0);
+    for file in [webp(&four_colours(200, 100), 1), lossy.to_vec()] {
+        let clean = copies_of(&file, &[100]).await;
+        assert_eq!(sizes(&clean), [(100, 50)]);
+        for behind in [1, 5, 5_000] {
+            let more = [file.clone(), vec![90; behind]].concat();
+            assert_eq!(copies_of(&more, &[100]).await, clean, "{behind} bytes");
+        }
+    }
 }
 
 #[tokio::test]
@@ -799,6 +856,28 @@ fn webp_file(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
 
 fn u32_bytes(length: usize) -> [u8; 4] {
     u32::try_from(length).expect("it is small").to_le_bytes()
+}
+
+/// The pixels of a flat lossy picture with this width and height.
+fn lossy_frame(side: u16) -> Vec<u8> {
+    let side = side.to_le_bytes();
+    // A key frame that is shown, with 500,000 bytes for the modes of its blocks. Zeros mean
+    // "as the blocks beside it" everywhere.
+    let start = (500_000_u32 << 5 | 1 << 4).to_le_bytes();
+    let mut frame = [&start[..3], b"\x9d\x01\x2a", &side, &side].concat();
+    frame.resize(4_000_000, 0);
+    frame
+}
+
+/// The pixels of a flat WebP without loss with this width and height.
+fn exact_frame(side: u32) -> Vec<u8> {
+    let pixels = vec![90; usize::try_from(side * side).expect("it fits")];
+    let mut file = Vec::new();
+    let encoder = WebPEncoder::new_lossless(&mut file);
+    let written = encoder.write_image(&pixels, side, side, ExtendedColorType::L8);
+    written.expect("the picture is written");
+    // Behind the 12 bytes of the file and the 8 of its only chunk.
+    file.split_off(20)
 }
 
 /// The header of a WebP file of 100 x 100 pixels. Each side is written less one.
