@@ -231,10 +231,12 @@ async fn pingbroker_is_false_when_the_broker_cannot_be_reached() {
 #[tokio::test]
 async fn one_event_at_a_time_in_the_order_of_seq_also_with_a_large_one() {
     let stage = consumer_stage(file!(), "in_order").await;
-    // Without this MySQL counts the rows again after a while and may sort nothing.
+    // With these keys MySQL sorts only when its statistics say so. Without them it must.
     run(
         &stage.bus,
-        "ALTER TABLE queue_messages STATS_AUTO_RECALC = 0",
+        "ALTER TABLE queue_messages ALTER INDEX uq_queue_messages_seq INVISIBLE,
+             ALTER INDEX idx_queue_messages_state INVISIBLE,
+             ALTER INDEX idx_queue_messages_order INVISIBLE",
     )
     .await;
     add(&stage, &[9, 3, 7]).await;
