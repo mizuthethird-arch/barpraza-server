@@ -120,7 +120,7 @@ impl Stage {
     }
 
     /// The next line of this relay panics in the round that logs it.
-    // Only one of the two programs needs it.
+    // Only one of the programs needs it.
     #[allow(dead_code)]
     pub fn panic_at_the_next_line(&self) {
         panic_at_the_next_line_of(&self.worker());
