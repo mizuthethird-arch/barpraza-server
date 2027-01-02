@@ -8,6 +8,7 @@ mod http_tools;
 #[allow(dead_code)]
 mod jobs_tools;
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -25,6 +26,8 @@ const BUS_MIGRATIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations_bu
 
 /// Runs a test with a paused clock that only `a_look` moves, and gives its log.
 fn run(test: impl Future<Output = ()>) -> Vec<Value> {
+    // Those of an earlier run have lost their runtime.
+    BUSES.with_borrow_mut(Vec::clear);
     run_within(Duration::from_secs(3600), "info", async {
         // A paused clock jumps to the next timer as soon as all tasks wait, also when they wait for
         // MySQL: then every read through a pool ends in a timeout. It does not jump while a
@@ -37,21 +40,39 @@ fn run(test: impl Future<Output = ()>) -> Vec<Value> {
     })
 }
 
-/// Lets the jobs work and MySQL answer for this real time. The paused clock stands still.
-async fn work_for(time: Duration) {
-    let started = Instant::now();
-    while started.elapsed() < time {
-        yield_now().await;
-    }
+thread_local! {
+    /// The buses of the run on this thread.
+    static BUSES: RefCell<Vec<DbPool>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Real time for what a job asks MySQL at its start and after a run.
-const MYSQL: Duration = Duration::from_millis(50);
+/// True while a connection of a bus is in use or is made.
+fn mysql_is_asked() -> bool {
+    BUSES.with_borrow(|buses| {
+        let mut buses = buses.iter();
+        buses.any(|bus| bus.num_idle() < bus.size() as usize)
+    })
+}
+
+/// Lets the jobs work until all of them wait for the paused clock, which stands still meanwhile.
+/// The limits of the jobs and of the pool run on that clock, so it must not move while MySQL is
+/// asked, however long the answer takes.
+async fn jobs_wait() {
+    let started = Instant::now();
+    let mut quiet_turns = 0;
+    // In each turn every task that can go on does so. A job needs a few of them from one question
+    // to the next one.
+    while quiet_turns < 100 {
+        let in_time = started.elapsed() < Duration::from_secs(10);
+        assert!(in_time, "MySQL does not answer");
+        yield_now().await;
+        quiet_turns = if mysql_is_asked() { 0 } else { quiet_turns + 1 };
+    }
+}
 
 /// Moves the paused clock by a little more than a second, so that each job looks at its own clock.
 async fn a_look() {
     advance(Duration::from_millis(1_100)).await;
-    work_for(Duration::from_millis(25)).await;
+    jobs_wait().await;
 }
 
 /// An empty bus.
@@ -60,6 +81,7 @@ async fn bus(name: &str) -> DbPool {
     run_migrations(&pool, Path::new(BUS_MIGRATIONS))
         .await
         .expect("migrations_bus makes the tables of the bus");
+    BUSES.with_borrow_mut(|buses| buses.push(pool.clone()));
     pool
 }
 
@@ -73,19 +95,10 @@ async fn write_last_run(bus: &DbPool, job: &str, time: &str) {
         .expect("the run is written");
 }
 
-/// Waits up to 3 s until the bus has these last runs, such as "first 2026-11-21 04:00:00.000".
-async fn wait_for_last_runs(bus: &DbPool, expected: &[&str]) {
-    let started = Instant::now();
-    loop {
-        let query = "SELECT CONCAT(name, ' ', last_run_at) FROM job_runs ORDER BY name";
-        let found = common::texts(bus, query).await;
-        if found == expected {
-            return;
-        }
-        let in_time = started.elapsed() < Duration::from_secs(3);
-        assert!(in_time, "{found:?} is not {expected:?}");
-        yield_now().await;
-    }
+/// The bus has these last runs, such as "first 2026-11-21 04:00:00.000".
+async fn check_last_runs(bus: &DbPool, expected: &[&str]) {
+    let query = "SELECT CONCAT(name, ' ', last_run_at) FROM job_runs ORDER BY name";
+    assert_eq!(common::texts(bus, query).await, expected);
 }
 
 /// A job that only notes its runs.
@@ -98,21 +111,11 @@ fn job(stage: &Stage, name: &'static str) -> JobRun {
 }
 
 /// Sets the clock to each time, and checks which jobs run there. `seen` is the number of the runs
-/// that were checked before. A run too many shows at the next step without a run.
+/// that were checked before. A run too many shows at the next step.
 async fn check_steps(stage: &Stage, seen: &mut usize, steps: &[(&str, &[&str])]) {
     for (time, expected) in steps {
         stage.clock.set(at(time));
         a_look().await;
-        let started = Instant::now();
-        while stage.runs().len() < *seen + expected.len() {
-            if started.elapsed() > Duration::from_secs(3) {
-                break;
-            }
-            a_look().await;
-        }
-        if !expected.is_empty() {
-            work_for(MYSQL).await;
-        }
         let all = stage.runs();
         let mut new: Vec<_> = all[*seen..].iter().map(|(name, _)| name.as_str()).collect();
         new.sort_unstable();
@@ -138,7 +141,7 @@ async fn check_rows(bus: &DbPool, rows: &[Row]) {
         let stage = Stage::new(row.start);
         first_run_at(5, 0, stage.clock(), bus.clone());
         let _job = job(&stage, row.job);
-        work_for(MYSQL).await;
+        jobs_wait().await;
         check_steps(&stage, &mut 0, row.steps).await;
     }
 }
@@ -180,7 +183,7 @@ fn after_a_run_in_the_last_day_the_jobs_start_one_minute_apart_at_their_time() {
         });
         let _third = job(&stage, "third");
         // The jobs read the bus and look for the first time.
-        work_for(MYSQL).await;
+        jobs_wait().await;
         a_look().await;
         let mut seen = 0;
         off.stop().await;
@@ -203,7 +206,7 @@ fn after_a_run_in_the_last_day_the_jobs_start_one_minute_apart_at_their_time() {
             ],
         )
         .await;
-        wait_for_last_runs(
+        check_last_runs(
             &bus,
             &[
                 // A failed run is not written.
@@ -282,7 +285,7 @@ fn without_a_run_in_the_last_day_the_jobs_start_after_an_hour_too() {
         first_run_at(5, 0, night.clock(), bus.clone());
         jobs.extend([job(&night, "early"), job(&night, "early too")]);
         // The jobs read the bus and look for the first time.
-        work_for(MYSQL).await;
+        jobs_wait().await;
         a_look().await;
 
         check_steps(
@@ -314,7 +317,7 @@ fn without_a_run_in_the_last_day_the_jobs_start_after_an_hour_too() {
             ],
         )
         .await;
-        wait_for_last_runs(
+        check_last_runs(
             &bus,
             &[
                 "early 2026-11-22 04:01:00.000",
@@ -360,7 +363,7 @@ fn without_a_run_in_the_last_day_the_jobs_start_after_an_hour_too() {
             in_long.clock.set(at("2026-11-22T05:00:00Z"));
             async { Ok(Counts::new()) }
         });
-        work_for(MYSQL).await;
+        jobs_wait().await;
         check_steps(
             &stage,
             &mut 0,
@@ -383,7 +386,7 @@ fn without_a_run_in_the_last_day_the_jobs_start_after_an_hour_too() {
         common::run(&bus, "DROP TABLE job_runs").await;
         first_run_at(5, 0, stage.clock(), bus);
         let _job = job(&stage, "no run");
-        work_for(MYSQL).await;
+        jobs_wait().await;
         check_steps(&stage, &mut 0, &[("2026-11-20T21:59:59Z", &[])]).await;
     });
     assert_eq!(warnings(&lines), 1, "one read without a table");
