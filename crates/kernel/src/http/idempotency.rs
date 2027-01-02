@@ -64,7 +64,7 @@ fn fits_its_column(text: &str) -> bool {
 
 /// Runs `work` once for each key and keeps its answer for 24 h. The same call again gets that answer
 /// and runs nothing. A call at the same moment waits for the first one, up to 50 s, and holds a
-/// connection meanwhile. Another call with the same key is 422. `work` that fails leaves no key.
+/// connection meanwhile. Another body with the same key is 422. `work` that fails leaves no key.
 ///
 /// `scope` names the route. Who calls and what the call is about belong to `scope` or to `body`, also
 /// an id that stands in the path only: otherwise another person or another thing gets this answer.
@@ -98,7 +98,7 @@ where
         key,
         request_hash,
     };
-    // `retry` cannot lend `work` to one try after the other. The lock can.
+    // Each try needs `work` as `mut`, and a closure cannot lend that to its future. A lock can.
     let work = Mutex::new(work);
     retry(|| try_once(pool, &call, &work))
         .await
@@ -151,6 +151,7 @@ where
         if let Some(answer) = call.stored_answer(tx).await? {
             return Ok(answer);
         }
+        // On a pool at READ COMMITTED another call can take a key that was deleted just now.
         if !call.insert_key(tx).await? {
             return Err(Busy.into());
         }

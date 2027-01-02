@@ -17,7 +17,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the clean-up of a connection that comes back may take.
 const CLEAN_UP_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Each part of it stays with the connection, and not with the caller who made it.
+/// What it takes away would stay with the connection, for its next caller.
 const CLEAN_UP: &str = "ROLLBACK;
      SET SESSION innodb_lock_wait_timeout = DEFAULT;
      DO RELEASE_ALL_LOCKS()";

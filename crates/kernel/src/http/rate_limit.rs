@@ -163,7 +163,7 @@ where
         let copy = self.route.clone();
         let mut route = mem::replace(&mut self.route, copy);
         let limit = self.limit.clone();
-        // Read here: a request cannot be shared with a future that changes its thread.
+        // Before the future: a reference to a request cannot go to another thread.
         let rules = limit.rules_for(&request);
 
         Box::pin(async move {

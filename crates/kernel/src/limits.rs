@@ -69,7 +69,7 @@ impl HashPlace {
     }
 
     /// As `db::with_transaction`, but a wait for a row is over after 3 s, and the answer is `Busy`.
-    /// Every transaction that runs while a place is held starts here.
+    /// Who holds a place starts each of its transactions here.
     ///
     /// The 3 s count for each statement, and MySQL can take up to 4 s by the clock. Before that the
     /// call waits up to 5 s for a connection. `work` passes on the error of such a wait (1205).

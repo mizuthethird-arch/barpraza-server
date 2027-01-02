@@ -118,7 +118,7 @@ const DELETE_EVERY: u32 = 100;
 pub struct MySqlStore {
     pool: DbPool,
     clock: Clock,
-    /// The hits of this store since its start.
+    /// The hits that this store has counted.
     hits: AtomicU32,
 }
 
@@ -132,7 +132,7 @@ impl MySqlStore {
         }
     }
 
-    /// Stands behind the COMMIT of a hit, so that no other hit waits for it. Up to 1,000 rows keep
+    /// Runs after the COMMIT of a hit, which is saved then and holds no lock. At most 1,000 rows keep
     /// it short.
     async fn delete_old_windows(&self, now: OffsetDateTime) {
         let delete = sqlx::query("DELETE FROM rate_limits WHERE window_ends_at <= ? LIMIT 1000")
