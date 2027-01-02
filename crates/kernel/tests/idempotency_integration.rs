@@ -463,6 +463,19 @@ fn idempotent_runs_the_handler_again_when_the_stored_key_has_expired() {
         )
         .await;
         assert_eq!(send_thing(&app, "k2", &other).await.json()["run"], 2);
+
+        // Two calls that find the same old key: one of them runs, the other gets its answer.
+        common::run(
+            &bar.pool,
+            "UPDATE idempotency_keys SET expires_at = DATE_SUB(NOW(3), INTERVAL 1 SECOND)",
+        )
+        .await;
+        let (a, b) = tokio::join!(
+            send_thing(&app, "k2", &other),
+            send_thing(&app, "k2", &other)
+        );
+        assert_eq!((a.status, b.status), (201, 201));
+        assert_eq!((&a.json()["run"], &b.json()["run"]), (&json!(4), &json!(4)));
     });
 }
 
