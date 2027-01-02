@@ -1,7 +1,7 @@
 //! The sessions that ended in the last hour. Their tokens are still valid, but are refused.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -78,9 +78,9 @@ impl RevokedSessions for SessionDenylist {
 }
 
 /// The list of this server. Give it to `Auth`; the functions below use it too.
-pub fn list() -> &'static SessionDenylist {
-    static LIST: LazyLock<SessionDenylist> = LazyLock::new(SessionDenylist::new);
-    &LIST
+pub fn list() -> Arc<SessionDenylist> {
+    static LIST: LazyLock<Arc<SessionDenylist>> = LazyLock::new(Arc::default);
+    LIST.clone()
 }
 
 pub fn fill(session_ids: &[String]) {
