@@ -132,6 +132,16 @@ fn the_night_with_twenty_three_hours() {
                 ("2026-03-29T05:00:00Z", WAITS),
             ],
         },
+        // Two dates in Madrid, and both moments have the same date in UTC.
+        Row {
+            what: "half past one",
+            time: "01:30",
+            start: "2026-03-28T20:00:00Z",
+            looks: &[
+                ("2026-03-29T00:30:00Z", RUNS),
+                ("2026-03-29T23:30:00Z", RUNS),
+            ],
+        },
     ]);
 }
 
@@ -256,6 +266,16 @@ fn a_late_start_a_sleep_and_a_clock_that_goes_back() {
                 ("2026-11-24T05:00:00Z", RUNS),
             ],
         },
+        // The run of the 21st is made up on the 22nd, which still gets its own.
+        Row {
+            what: "a machine that wakes before the time of the day",
+            time: "06:00",
+            start: "2026-11-20T12:00:00Z",
+            looks: &[
+                ("2026-11-22T02:00:00Z", RUNS),
+                ("2026-11-22T05:00:00Z", RUNS),
+            ],
+        },
         Row {
             what: "back by an hour after the run",
             time: "03:00",
@@ -273,6 +293,17 @@ fn a_late_start_a_sleep_and_a_clock_that_goes_back() {
             time: "03:00",
             start: "2026-11-27T12:00:00Z",
             looks: &[
+                ("2026-11-20T01:00:00Z", WAITS),
+                ("2026-11-20T02:00:00Z", RUNS),
+            ],
+        },
+        // The job has not run on this earlier date.
+        Row {
+            what: "back by a week after the run",
+            time: "03:00",
+            start: "2026-11-27T01:00:00Z",
+            looks: &[
+                ("2026-11-27T02:00:00Z", RUNS),
                 ("2026-11-20T01:00:00Z", WAITS),
                 ("2026-11-20T02:00:00Z", RUNS),
             ],
