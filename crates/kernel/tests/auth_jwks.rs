@@ -13,7 +13,7 @@ use jsonwebtoken::{Algorithm, EncodingKey};
 use kernel::auth::{Audience, PublicKey, TokenVerifier};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
-use tokio::time::{advance, timeout};
+use tokio::time::{Instant, advance, sleep, timeout};
 
 const REFUSED: &str = "session_expired: Session expired";
 
@@ -22,14 +22,7 @@ async fn t015_02_jwks_token_verifier_accepts_a_valid_es256_token_and_returns_its
     let key = TestKey::new("key-1");
     let source = Source::new(&[]);
     // A key that nobody can use does not take the good one away.
-    let broken = [("bad", "!"), ("long", &*"A".repeat(64)), ("none", "")]
-        .map(|(kid, x)| PublicKey {
-            kid: kid.to_string(),
-            x: x.to_string(),
-            y: x.to_string(),
-        })
-        .to_vec();
-    source.set(Mode::Up, [broken, vec![key.public()]].concat());
+    source.set(Mode::Up, [broken_keys(), vec![key.public()]].concat());
     let verifier = verifier(&source);
 
     let token = key.token(&staff_claims());
@@ -267,25 +260,37 @@ async fn t015_02_jwks_token_verifier_answers_session_expired_when_identity_is_do
     let (key, rotated) = (TestKey::new("key-1"), TestKey::new("key-2"));
     let token = key.token(&staff_claims());
     let mut faults = Vec::new();
-    for (name, mode) in [("down", Mode::Down), ("hangs", Mode::Hangs)] {
+    for (name, mode, keys) in [
+        ("down", Mode::Down, Vec::new()),
+        ("hangs", Mode::Hangs, Vec::new()),
+        // Identity answers, but nobody can use what it says: that is a failed read too.
+        ("an empty list", Mode::Up, Vec::new()),
+        ("a list of broken keys", Mode::Up, broken_keys()),
+    ] {
         let source = Source::new(&[]);
-        source.set(mode, Vec::new());
+        source.set(mode, keys.clone());
         let verifier = Arc::new(verifier(&source));
         // All of them together, so that they do not wait one after the other.
         let results = check_50(&verifier, &token).await;
         if results != [REFUSED] {
             faults.push(format!("{name}, no keys yet: {results:?}"));
         }
+        advance(Duration::from_millis(900)).await;
+        check(&verifier, &token, Audience::Staff).await;
+        if source.reads() != 1 {
+            faults.push(format!("{name}: {} reads in 1 s", source.reads()));
+        }
 
+        // The 30 s are for a server with keys. Without any, nobody could sign in meanwhile.
         source.set(Mode::Up, vec![key.public()]);
-        advance(Duration::from_secs(31)).await;
+        advance(Duration::from_millis(200)).await;
         let result = check(&verifier, &token, Audience::Staff).await;
         if result != "ok" {
             faults.push(format!("{name}, then up: {result}"));
         }
 
         // The old keys stay, and the source is not asked for each token.
-        source.set(mode, Vec::new());
+        source.set(mode, keys);
         advance(Duration::from_secs(601)).await;
         let reads = source.reads();
         for _ in 0..3 {
@@ -310,6 +315,57 @@ async fn t015_02_jwks_token_verifier_answers_session_expired_when_identity_is_do
         }
     }
     assert_no_faults(&faults);
+}
+
+// else one caller that hangs up would lock everybody out until the next read is allowed
+#[tokio::test(start_paused = true)]
+async fn read_goes_on_when_the_caller_that_began_it_leaves() {
+    let key = TestKey::new("key-1");
+    let source = Source::new(&[&key]);
+    let verifier = verifier(&source);
+    let token = key.token(&staff_claims());
+
+    let half_a_read = Duration::from_millis(5);
+    let first = timeout(half_a_read, verifier.verify(&token, Audience::Staff)).await;
+    assert!(first.is_err(), "the read takes 10 ms");
+    assert_eq!(check(&verifier, &token, Audience::Staff).await, "ok");
+    assert_eq!(
+        source.reads(),
+        1,
+        "the second caller waits for the same read"
+    );
+}
+
+// a stranger can start a read with any kid, and those who are signed in do not notice
+#[tokio::test(start_paused = true)]
+async fn source_that_hangs_holds_up_only_tokens_with_an_unknown_kid_and_for_5_s() {
+    let key = TestKey::new("key-1");
+    let source = Source::new(&[&key]);
+    let verifier = Arc::new(verifier(&source));
+    let token = key.token(&staff_claims());
+    assert_eq!(check(&verifier, &token, Audience::Staff).await, "ok");
+
+    source.set(Mode::Hangs, Vec::new());
+    advance(Duration::from_secs(31)).await;
+    let started = Instant::now();
+    let (asks, unknown) = (verifier.clone(), TestKey::new("x").token(&staff_claims()));
+    let stranger = tokio::spawn(async move {
+        let result = check(&asks, &unknown, Audience::Staff).await;
+        (result, started.elapsed())
+    });
+    for _ in 0..4 {
+        sleep(Duration::from_secs(1)).await;
+        let asked = Instant::now();
+        assert_eq!(check(&verifier, &token, Audience::Staff).await, "ok");
+        assert_eq!(asked.elapsed(), Duration::ZERO, "a known key waits");
+        assert!(!stranger.is_finished(), "the read ended too early");
+    }
+
+    let (result, waited) = stranger.await.expect("the check does not panic");
+    assert_eq!(result, REFUSED);
+    assert!(waited >= Duration::from_secs(5), "only {waited:?}");
+    assert_eq!(check(&verifier, &token, Audience::Staff).await, "ok");
+    assert_eq!(source.reads(), 2, "one read for the stranger");
 }
 
 #[tokio::test(start_paused = true)]
@@ -356,12 +412,24 @@ fn verifier(source: &Arc<Source>) -> TokenVerifier {
     TokenVerifier::new(ISSUER, source.clone())
 }
 
-/// `ok`, or the code and the message of the error.
+/// Keys that nobody can use.
+fn broken_keys() -> Vec<PublicKey> {
+    [("bad", "!"), ("long", &*"A".repeat(64)), ("none", "")]
+        .map(|(kid, x)| PublicKey {
+            kid: kid.to_string(),
+            x: x.to_string(),
+            y: x.to_string(),
+        })
+        .to_vec()
+}
+
+/// `ok`, or the code and the message of the error. A read of the keys has 5 s, so each answer is
+/// there a little later.
 async fn check(verifier: &TokenVerifier, token: &str, audience: Audience) -> String {
     // On the paused clock: nobody really waits.
-    let result = timeout(Duration::from_secs(30), verifier.verify(token, audience)).await;
-    match result {
-        Err(_) => "no answer after 30 s".to_string(),
+    let limit = Duration::from_millis(5100);
+    match timeout(limit, verifier.verify(token, audience)).await {
+        Err(_) => "no answer after 5 s".to_string(),
         Ok(Ok(_)) => "ok".to_string(),
         Ok(Err(error)) => format!("{}: {}", error.code.as_str(), error.message),
     }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use app::{Ended, Runs, auth, fault, get_with_cookie, request, service};
-use auth_tools::{Source, TestKey, assert_no_faults, from_now, staff_claims, staff_with};
+use auth_tools::{Mode, Source, TestKey, assert_no_faults, from_now, staff_claims, staff_with};
 use axum::Router;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -313,6 +313,112 @@ fn t015_01_requirestaff_returns_401_session_expired_for() {
             assert!(!log.contains(part), "the log shows {part}");
         }
     }
+}
+
+// one line for each refusal; a stranger writes the header of a token, so none of its words get in
+#[test]
+fn reason_of_a_refusal_is_a_word_of_our_own() {
+    const PLANTED: &str = "leak-me";
+    let stage = Stage::new();
+    stage.ended.end("ended");
+    let good = stage.token(json!({}));
+    let unsigned = good.rsplit_once('.').map_or("", |(unsigned, _)| unsigned);
+    let header = |header: Value| stage.key.token_with(&header.to_string(), &staff_claims());
+
+    let mut faults = Vec::new();
+    for (name, token, reason) in [
+        ("garbage", PLANTED.to_string(), "malformed"),
+        ("no kid", header(json!({ "alg": "ES256" })), "malformed"),
+        (
+            "an alg that nobody knows",
+            header(json!({ "alg": PLANTED, "kid": "key-1" })),
+            "malformed",
+        ),
+        (
+            "another alg",
+            header(json!({ "alg": "HS256", "kid": "key-1" })),
+            "algorithm",
+        ),
+        (
+            "an unknown kid",
+            TestKey::new(PLANTED).token(&staff_claims()),
+            "unknown_kid",
+        ),
+        (
+            "another key with the same kid",
+            TestKey::new("key-1").token(&staff_claims()),
+            "signature",
+        ),
+        ("half a signature", format!("{unsigned}.AAAA"), "signature"),
+        (
+            "expired",
+            stage.token(json!({ "exp": from_now(-120) })),
+            "expired",
+        ),
+        (
+            "nbf in the future",
+            stage.token(json!({ "nbf": from_now(120) })),
+            "not_yet_valid",
+        ),
+        (
+            "another issuer",
+            stage.token(json!({ "iss": PLANTED })),
+            "issuer",
+        ),
+        (
+            "another audience",
+            stage.token(json!({ "aud": PLANTED })),
+            "audience",
+        ),
+        ("no exp", stage.token(json!({ "exp": null })), "claims"),
+        (
+            "no session",
+            stage.token(json!({ "sid": null, "name": PLANTED })),
+            "claims",
+        ),
+        (
+            "a role that is a list",
+            stage.token(json!({ "role": [PLANTED] })),
+            "claims",
+        ),
+        (
+            "an ended session",
+            stage.token(json!({ "sid": "ended" })),
+            "session_ended",
+        ),
+    ] {
+        faults.extend(reason_fault(&stage, name, &token, reason, PLANTED));
+    }
+    // A server that has read no key yet.
+    let source = Source::new(&[]);
+    source.set(Mode::Down, Vec::new());
+    let app = service(
+        Some(auth(&source, stage.ended.clone(), "development")),
+        stage.runs.routes(),
+    );
+    let no_keys = Stage { app, ..stage };
+    faults.extend(reason_fault(&no_keys, "no keys", &good, "no_keys", PLANTED));
+    assert_no_faults(&faults);
+}
+
+/// None when the log has one line `token refused` with this reason and nowhere the planted text.
+fn reason_fault(
+    stage: &Stage,
+    name: &str,
+    token: &str,
+    reason: &str,
+    planted: &str,
+) -> Option<String> {
+    let mut status = 0;
+    let lines = run("debug", async {
+        status = stage.get("/orders", token).await.status;
+    });
+    let refusals = lines.iter().filter(|line| line["msg"] == "token refused");
+    let reasons: Vec<&Value> = refusals.map(|line| &line["reason"]).collect();
+    let is_planted = json!(lines).to_string().contains(planted);
+    let is_right = status == 401 && reasons == [reason] && !is_planted;
+    (!is_right)
+        .then(|| format!("{name}: {status} {reasons:?}, not {reason}; has the text: {is_planted}"))
 }
 
 #[test]

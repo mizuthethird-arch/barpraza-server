@@ -56,7 +56,16 @@ impl TokenVerifier {
     }
 
     /// Every failure is 401 `session_expired`. The log line `token refused` has the `reason`, never
-    /// the token.
+    /// the token. The reason is one of these words, and never a text of the library or of the token:
+    /// `malformed`, `algorithm`, `unknown_kid`, `no_keys`, `signature`, `expired`, `not_yet_valid`,
+    /// `issuer`, `audience`, `claims`. `Auth` writes the same line, with `claims` for a claim that an
+    /// identity needs, and with `session_ended`.
+    /// An `alg` that the library does not know is `malformed`, another one that it knows `algorithm`.
+    ///
+    /// The keys are kept for 10 minutes. A read of the keys has 5 s and does not end with its caller. A
+    /// token whose key is known and not older than that never waits for one. Between two reads are
+    /// 30 s, but only 1 s as long as there are no keys. A list without a usable key is a failed read,
+    /// and a failed read leaves the old keys in use.
     pub async fn verify(&self, token: &str, audience: Audience) -> Result<Claims, AppError> {
         let _ = (token, audience);
         Err(AppError::internal(
