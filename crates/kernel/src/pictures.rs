@@ -22,6 +22,8 @@ const MAX_MEMORY: u64 = 190_000_000;
 const MAX_LANCZOS_MEMORY: u64 = 60_000_000;
 /// WebP has no larger width or height.
 const MAX_WEBP_SIDE: u32 = 16_383;
+/// The length in the header of a WebP counts what stands behind these first bytes.
+const BEFORE_WEBP_LENGTH: usize = 8;
 const USUAL_QUALITY: f32 = 80.0;
 
 /// One copy in WebP.
@@ -71,7 +73,11 @@ fn make_copies(file: Vec<u8>, widths: &[u32], quality: f32) -> Option<Vec<Copy>>
 
 /// The picture in the largest width, upright and in sRGB with 8 bits for each colour. All copies
 /// are made from it.
-fn largest_copy(file: Vec<u8>, width: u32) -> Option<DynamicImage> {
+fn largest_copy(mut file: Vec<u8>, width: u32) -> Option<DynamicImage> {
+    if image::guess_format(&file).ok()? == ImageFormat::WebP {
+        // The decoder reads some bytes behind the end, and could find an animation there.
+        file.truncate(webp_end(&file)?);
+    }
     let work = decoder_work(&file)?;
     let mut reader = ImageReader::new(Cursor::new(file))
         .with_guessed_format()
@@ -303,24 +309,34 @@ fn frame_work(frame: &[u8], is_progressive: bool, colours_in_scan: u8) -> Option
 }
 
 /// A lossy WebP is decoded into planes, an exact one into a second picture of 4 bytes for each
-/// pixel. That is counted for a clear one too, which needs less. None for an animation.
+/// pixel. That is counted for a clear one too, which needs less. None for an animation, and for a
+/// file without exactly one chunk of pixels: the decoder could take another one than this.
 fn webp_work(file: &[u8]) -> Option<u64> {
-    let size = *file.get(4..)?.first_chunk()?;
-    let end = usize::try_from(u32::from_le_bytes(size)).ok()? + 8;
-    let chunks = webp_chunks(file.get(12..end)?)?;
+    let chunks = webp_chunks(file.get(12..webp_end(file)?)?)?;
     if chunks.iter().any(|(name, _)| name == b"ANMF") {
         return None;
     }
-    if let Some((_, pixels)) = chunks.iter().find(|(name, _)| name == b"VP8L") {
-        return lossless_size(pixels).map(|size| size * 4);
+    let mut pixels = chunks
+        .iter()
+        .filter(|(name, _)| matches!(name, b"VP8 " | b"VP8L"));
+    let (Some((name, data)), None) = (pixels.next(), pixels.next()) else {
+        return None;
+    };
+    if name == b"VP8L" {
+        return lossless_size(data).map(|size| size * 4);
     }
     let has_alpha = chunks.iter().any(|(name, _)| name == b"ALPH");
-    let lossy = chunks.iter().filter(|(name, _)| name == b"VP8 ");
     // The size in front of the file can be another one than that of the pixels.
-    let sizes: Option<Vec<u64>> = lossy.map(|(_, pixels)| lossy_size(pixels)).collect();
-    let size = sizes?.into_iter().max()?;
+    let size = lossy_size(data)?;
     // One plane for the light and two of a quarter. The alpha comes as an exact picture of its own.
     Some(size * 3 / 2 + if has_alpha { size * 5 } else { 0 })
+}
+
+/// Where a WebP ends by its header. None when the file is shorter.
+fn webp_end(file: &[u8]) -> Option<usize> {
+    let length = u32::from_le_bytes(*file.get(4..)?.first_chunk()?);
+    let end = usize::try_from(length).ok()? + BEFORE_WEBP_LENGTH;
+    (end <= file.len()).then_some(end)
 }
 
 /// The chunks with their names. None when the last one is cut.
