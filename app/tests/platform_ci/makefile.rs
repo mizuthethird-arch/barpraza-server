@@ -21,6 +21,13 @@ echo "${CI_START-none} ${CI_END-none} ${GITHUB_STEP_SUMMARY-none}" >> "$CALLS_FI
 
 const LINT: &str = "cargo clippy --workspace --all-targets --locked -- -D warnings";
 
+/// Takes away the one thread that the image sets. env has three ways to write it.
+const WITH_ALL_THREADS: [&str; 3] = [
+    "env --unset=RUST_TEST_THREADS ",
+    "env --unset RUST_TEST_THREADS ",
+    "env -u RUST_TEST_THREADS ",
+];
+
 /// The words that write a row to the summary from inside the image.
 const WITH_SUMMARY: [&str; 4] = ["ci-unit", "ci-integration", "ci-smoke", "ci-e2e"];
 
@@ -266,7 +273,8 @@ fn missing_program_is_red() -> Checked {
 }
 
 /// The whole call for every crate: another option can leave out files or tests, or hide a red
-/// test. Cargo.lock decides about the packages, not the day of the run.
+/// test. Cargo.lock decides about the packages, not the day of the run. The tests use all
+/// threads here, because ci-tests.sh runs them with one thread too.
 #[test]
 fn coverage_leaves_nothing_out() -> Checked {
     let planted = repository("make-coverage")?;
@@ -279,10 +287,44 @@ fn coverage_leaves_nothing_out() -> Checked {
             format!("in the image: cargo llvm-cov --locked -p {name} --fail-under-lines {limit}");
         let calls = calls_of(&planted, &["coverage", &format!("m={name}")], true)?;
         let call = calls.last().map_or("", String::as_str);
-        if sorted_words(call) != sorted_words(&expected) {
+        let all_threads = WITH_ALL_THREADS
+            .iter()
+            .find(|start| call.starts_with(&format!("in the image: {start}cargo ")));
+        if all_threads.is_none() {
+            problems.push(format!(
+                "make coverage m={name} does not take RUST_TEST_THREADS away: {calls:?}"
+            ));
+        }
+        let call = all_threads.map_or(call.to_string(), |start| call.replacen(start, "", 1));
+        if sorted_words(&call) != sorted_words(&expected) {
             problems.push(format!(
                 "make coverage m={name} calls {calls:?}, not {expected}"
             ));
+        }
+    }
+    assert_no_problems("Makefile", &problems);
+    Ok(())
+}
+
+/// Only the coverage takes RUST_TEST_THREADS away. `each_word_calls_its_tool_or_script` holds
+/// the words of the CI, and this test holds the ones of a developer.
+#[test]
+fn words_of_a_developer_keep_the_threads_of_the_image() -> Checked {
+    let planted = repository("make-threads")?;
+    planted.write("app/tests/unit_sample.rs", "")?;
+    planted.write("app/tests/sample.rs", "")?;
+    let mut problems = Vec::new();
+    for (word, expected) in [
+        ("shell", "bash"),
+        ("fmt", "cargo fmt"),
+        ("unit", "cargo test --locked -p app --test unit_sample"),
+        ("integration", "cargo test --locked -p app --test sample"),
+    ] {
+        let expected = format!("in the image: {expected}");
+        let calls = calls_of(&planted, &[word, "m=app"], true)?;
+        let call = calls.last().map_or("", String::as_str);
+        if sorted_words(call) != sorted_words(&expected) {
+            problems.push(format!("make {word} calls {calls:?}, not {expected}"));
         }
     }
     assert_no_problems("Makefile", &problems);

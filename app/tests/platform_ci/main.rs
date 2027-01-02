@@ -170,7 +170,7 @@ fn unit_yml_uses_bash_on_both_machines_and_has_a_time_limit() -> Checked {
         assert_eq!(shell, Some("bash"), "the shell of step {}", index + 1);
     }
     let limit = at(job, &["timeout-minutes"]).and_then(YamlOwned::as_integer);
-    assert_eq!(limit, Some(20), "timeout-minutes");
+    assert_eq!(limit, Some(30), "timeout-minutes");
     Ok(())
 }
 
