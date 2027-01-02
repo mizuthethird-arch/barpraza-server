@@ -84,8 +84,8 @@ fn auth(parts: &Parts) -> Result<&Auth, AppError> {
         .ok_or_else(|| AppError::internal("a guarded route in a service without auth".into()))
 }
 
-/// The identity that the gateway layer has already checked. One of the other kind does not count:
-/// the guard then looks at its own cookie.
+/// The identity that a gateway layer has put there. One of the other kind does not count: the guard
+/// then looks at its own cookie.
 fn from_gateway(parts: &Parts, kind: IdentityKind) -> Option<Identity> {
     let identity = parts.extensions.get::<Identity>()?;
     (identity.kind() == kind).then(|| identity.clone())

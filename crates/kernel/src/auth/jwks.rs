@@ -62,12 +62,12 @@ pub struct PublicKey {
 pub type KeysFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<PublicKey>, AppError>> + Send + 'a>>;
 
-/// Gives the public keys that are valid now. Identity has one, a test has its own.
+/// Gives the public keys that are valid now. A trait, so that a test can give its own.
 pub trait KeySource: Send + Sync {
     fn public_keys(&self) -> KeysFuture<'_>;
 }
 
-/// Shared by the guards, the gateway and the PIN guard, so that the keys are read once for all.
+/// Share one between all that check tokens, so that the keys are read once for all.
 pub struct TokenVerifier {
     issuer: String,
     clock_skew: u64,
@@ -100,10 +100,10 @@ impl TokenVerifier {
     /// identity needs, and with `session_ended`.
     /// An `alg` that the library does not know is `malformed`, another one that it knows `algorithm`.
     ///
-    /// The keys are kept for 10 minutes. A read of the keys has 5 s and does not end with its caller. A
-    /// token whose key is known and not older than that never waits for one. Between two reads are
-    /// 30 s, but only 1 s as long as there are no keys. A list without a usable key is a failed read,
-    /// and a failed read leaves the old keys in use.
+    /// The keys are kept for 10 minutes: a token whose key is known and not older than that never
+    /// waits for a read. A read has 5 s and does not end with its caller. Between two reads are
+    /// 30 s, but only 1 s as long as there are no keys. A list without a usable key is a failed
+    /// read, and a failed read leaves the old keys in use.
     pub async fn verify(&self, token: &str, audience: Audience) -> Result<Claims, AppError> {
         self.check(token, audience).await.map_err(token_refused)
     }

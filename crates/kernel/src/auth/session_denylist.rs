@@ -18,7 +18,7 @@ pub trait RevokedSessions: Send + Sync {
     fn is_revoked(&self, session_id: &str) -> Result<bool, AppError>;
 }
 
-/// Keeps each id 3600 s in memory, by the clock of tokio.
+/// Refuses each id for 3600 s, by the clock of tokio. The list is in memory only.
 #[derive(Default)]
 pub struct SessionDenylist {
     state: Mutex<DenylistState>,
@@ -41,7 +41,7 @@ impl DenylistState {
 }
 
 impl SessionDenylist {
-    /// It knows nothing before `fill`.
+    /// It gives no answer before `fill`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -77,7 +77,7 @@ impl RevokedSessions for SessionDenylist {
     }
 }
 
-/// The list of this server. The wiring gives it to `Auth`; the modules use the functions below.
+/// The list of this server. Give it to `Auth`; the functions below use it too.
 pub fn list() -> &'static SessionDenylist {
     static LIST: LazyLock<SessionDenylist> = LazyLock::new(SessionDenylist::new);
     &LIST

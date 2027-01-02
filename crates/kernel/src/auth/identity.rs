@@ -18,7 +18,7 @@ pub enum IdentityKind {
 }
 
 /// Who sent this request. Only `Auth` makes one, from a token that it has checked, and nobody can
-/// change it: so the fields are private. The gateway layer puts it into the extensions.
+/// change it: so the fields are private. A layer can put it into the extensions for the guards.
 #[derive(Clone, Debug)]
 pub struct Identity {
     kind: IdentityKind,
