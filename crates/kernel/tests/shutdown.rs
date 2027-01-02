@@ -27,7 +27,7 @@ use kernel::messaging::consumer::{Mode, consume};
 use kernel::shutdown::{Shutdown, ShutdownOptions, Step, listen_for_shutdown};
 use kernel::workers::lock;
 use serde_json::Value;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore, oneshot};
 use tokio::time::{Instant, sleep};
@@ -400,7 +400,7 @@ fn shutdown_ends_after_85_s_when_every_step_hangs() {
 fn half_a_request_does_not_hold_the_stop_of_a_real_server() {
     let notes = Notes::default();
     let lines = run_within(Duration::from_secs(600), "info", async {
-        let (address, server) = real_server(Router::new()).await;
+        let (address, server) = real_server(Router::new(), RunningRequests::new()).await;
         let mut stranger = TcpStream::connect(address).await.expect("it listens");
         let half = b"GET /healthz HTTP/1.1\r\nHost: b";
         stranger.write_all(half).await.expect("it reads");
@@ -430,12 +430,13 @@ fn half_a_request_does_not_hold_the_stop_of_a_real_server() {
     );
 }
 
-/// A server with this router, and the step that stops it.
-async fn real_server(app: Router) -> (SocketAddr, Step) {
+/// A server with this router and this counter, and the step that stops it.
+async fn real_server(app: Router, running: RunningRequests) -> (SocketAddr, Step) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let address = listener.local_addr().expect("an address");
     let (stop, stopped) = oneshot::channel::<()>();
-    let app = create_service(ServiceOptions::new(|| async { true }), app);
+    let options = ServiceOptions::new(|| async { true }).running_requests(running);
+    let app = create_service(options, app);
     let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -450,6 +451,187 @@ async fn real_server(app: Router) -> (SocketAddr, Step) {
         ended.map_err(|error| AppError::internal(error.into()))
     });
     (address, step)
+}
+
+/// Work that waits in the middle until the test lets it go on.
+#[derive(Clone)]
+struct HeldWork {
+    notes: Notes,
+    name: &'static str,
+    began: Arc<Notify>,
+    may_end: Arc<Notify>,
+}
+
+impl HeldWork {
+    fn new(notes: &Notes, name: &'static str) -> Self {
+        Self {
+            notes: notes.clone(),
+            name,
+            began: Arc::default(),
+            may_end: Arc::default(),
+        }
+    }
+
+    async fn run(&self) {
+        self.notes.add(self.name);
+        self.began.notify_one();
+        self.may_end.notified().await;
+        self.notes.add(&format!("{} ended", self.name));
+    }
+}
+
+/// Connects and sends these bytes.
+async fn call(address: SocketAddr, bytes: &str) -> TcpStream {
+    let mut caller = TcpStream::connect(address).await.expect("it listens");
+    let sent = caller.write_all(bytes.as_bytes()).await;
+    sent.expect("the server reads");
+    caller
+}
+
+/// Sends the rest of a request. Gives the status of the answer and its error code.
+async fn finish(mut caller: TcpStream, rest: &str) -> String {
+    let sent = caller.write_all(rest.as_bytes()).await;
+    sent.expect("the server reads");
+    let mut answer = String::new();
+    let read = caller.read_to_string(&mut answer).await;
+    read.expect("the server answers");
+    let (head, body) = answer.split_once("\r\n\r\n").expect("a whole answer");
+    let status = head.split(' ').nth(1).expect("a status");
+    let body: Value = serde_json::from_str(body).unwrap_or_default();
+    let code = body["error"]["code"].as_str().unwrap_or("without an error");
+    format!("{status} {code}")
+}
+
+/// The notes, and between them the steps that the shutdown itself has logged: those over their limit
+/// and those that failed.
+fn notes_and_logged_steps(lines: &[Value]) -> Vec<&str> {
+    let texts = lines
+        .iter()
+        .map(|line| line["note"].as_str().or(line["step"].as_str()));
+    texts.flatten().collect()
+}
+
+// Two callers have sent one half before the signal. The rest comes when the step `server` has given
+// up: from the first one while another request is waited for, from the second one while the workers
+// stop. Nothing waits for a route that begins now, so the exit could cut it
+#[test]
+fn request_that_is_whole_only_after_the_server_has_given_up_does_not_begin() {
+    let json = "POST /late HTTP/1.1\r\nHost: bar\r\nConnection: close\r\n\
+                Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{";
+    let mut faults = Vec::new();
+    for (name, half, rest) in [
+        (
+            "half a header",
+            "POST /late HTTP/1.1\r\nHost: b",
+            "ar\r\nConnection: close\r\n\r\n",
+        ),
+        ("half a JSON body", json, "}"),
+    ] {
+        let lines = run("info", async {
+            let notes = Notes::default();
+            let request = HeldWork::new(&notes, "held request");
+            let worker = HeldWork::new(&notes, "worker");
+            let (held, late) = (request.clone(), notes.clone());
+            let routes = Router::new()
+                .route("/held", post(async move || held.run().await))
+                .route("/late", post(async move || late.add("LATE ROUTE")));
+            let running = RunningRequests::new();
+            let (address, server) = real_server(routes, running.clone()).await;
+            let during_the_wait = call(address, half).await;
+            let during_the_workers = call(address, half).await;
+            // The server takes the connections in their order, so it has the two halves too.
+            let _held = call(address, "POST /held HTTP/1.1\r\nHost: bar\r\n\r\n").await;
+            request.began.notified().await;
+
+            let held = worker.clone();
+            let options = ShutdownOptions {
+                server,
+                running_requests: running,
+                workers: vec![Box::pin(async move {
+                    held.run().await;
+                    Ok(())
+                })],
+                ..notes.options()
+            };
+            let late_callers = async {
+                // The step `server` ends after 5 s, and the next one has 10 s.
+                sleep(Duration::from_secs(6)).await;
+                // On the paused clock a limit could pass while an answer is on its way.
+                tokio::time::resume();
+                notes.add(&finish(during_the_wait, rest).await);
+                request.may_end.notify_one();
+                worker.began.notified().await;
+                notes.add(&finish(during_the_workers, rest).await);
+                worker.may_end.notify_one();
+            };
+            tokio::time::pause();
+            tokio::join!(stop(Shutdown::new(options)), late_callers);
+        });
+        let expected = [
+            "held request",
+            "server", // is over its limit
+            "503 unavailable",
+            "held request ended",
+            "worker",
+            "503 unavailable",
+            "worker ended",
+            "pool",
+            "pool ended",
+            "telemetry",
+            "telemetry ended",
+            "exit 0",
+        ];
+        let happened = notes_and_logged_steps(&lines);
+        if happened != expected {
+            faults.push(format!("{name}: {happened:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "\n{}", faults.join("\n"));
+}
+
+// the other side of the rule: this one began before the signal
+#[test]
+fn request_in_work_is_waited_for_and_gets_its_answer_after_the_server_has_given_up() {
+    let lines = run("info", async {
+        let notes = Notes::default();
+        let (started, work) = (Arc::new(Notify::new()), notes.clone());
+        let begins = started.clone();
+        let route = post(async move || {
+            begins.notify_one();
+            // Longer than the 5 s of the step `server`, shorter than the 10 s that come after them.
+            work.step("request", Duration::from_secs(7)).await
+        });
+        let running = RunningRequests::new();
+        let routes = Router::new().route("/orders", route);
+        let (address, server) = real_server(routes, running.clone()).await;
+        let whole = "POST /orders HTTP/1.1\r\nHost: bar\r\nConnection: close\r\n\r\n";
+        let caller = call(address, whole).await;
+        started.notified().await;
+
+        tokio::time::pause();
+        let options = ShutdownOptions {
+            server,
+            running_requests: running,
+            workers: vec![notes.step("worker", A_MOMENT)],
+            ..notes.options()
+        };
+        stop(Shutdown::new(options)).await;
+        tokio::time::resume();
+        assert_eq!(finish(caller, "").await, "200 without an error");
+    });
+    let expected = [
+        "request",
+        "server", // is over its limit
+        "request ended",
+        "worker",
+        "worker ended",
+        "pool",
+        "pool ended",
+        "telemetry",
+        "telemetry ended",
+        "exit 0",
+    ];
+    assert_eq!(notes_and_logged_steps(&lines), expected);
 }
 
 #[test]
