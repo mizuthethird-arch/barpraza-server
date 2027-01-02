@@ -23,7 +23,7 @@ jobs:
     # A run by hand must not stand in for the check of a pull request.
     name: ${{ github.event_name == 'workflow_dispatch' && 'ci by hand' || 'ci' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash

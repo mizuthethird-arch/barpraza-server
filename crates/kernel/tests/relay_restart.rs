@@ -2,26 +2,20 @@
 //! those of `relay-mysql-restart` and `tracing.integration.test.ts`.
 
 mod common;
+mod proxy;
 mod relay_tools;
 
-use std::io;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use common::{TestDb, run, texts};
+use common::{run, texts};
 use contracts::events::venue::VenueStatus;
-use kernel::config::BaseConfig;
 use kernel::db::{create_bus_pool, create_pool, with_transaction};
 use kernel::messaging::outbox::create_outbox;
 use opentelemetry::Context;
 use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
+use proxy::Proxy;
 use relay_tools::{COPIED, PUBLISHED, Stage, UNPUBLISHED, break_bus, mend_bus, stage, wait_for};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
-use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::Instant;
 
 const ONE_QUEUE: &[(&str, &[&str])] = &[("venue.status", &["ops.events"])];
 const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -249,139 +243,6 @@ async fn the_row_waits_while_only_the_module_is_down() {
 
     assert_eq!(lines.len(), 2, "{lines:#?}");
     assert_eq!(texts(&stage.bus, COPIED).await, ["event"]);
-}
-
-/// Forwards a port to MySQL, so an outage needs no restart of the server.
-struct Proxy {
-    port: u16,
-    is_up: watch::Sender<bool>,
-    cuts: Arc<AtomicBool>,
-    refused: Arc<AtomicUsize>,
-    serves: JoinHandle<()>,
-}
-
-impl Proxy {
-    async fn start(db: &TestDb) -> Self {
-        let config = db.config(1);
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a port is free");
-        let port = listener.local_addr().expect("it has a port").port();
-        let (is_up, changes) = watch::channel(true);
-        let refused = Arc::<AtomicUsize>::default();
-        let cuts = Arc::<AtomicBool>::default();
-        let server = (config.db_host, config.db_port);
-        let serves = tokio::spawn(serve(
-            listener,
-            server,
-            changes,
-            refused.clone(),
-            cuts.clone(),
-        ));
-        Self {
-            port,
-            is_up,
-            cuts,
-            refused,
-            serves,
-        }
-    }
-
-    /// The settings of a database behind this port.
-    fn config(&self, db: &TestDb) -> BaseConfig {
-        BaseConfig {
-            db_host: "127.0.0.1".to_string(),
-            db_port: self.port,
-            ..db.config(4)
-        }
-    }
-
-    /// Ends every connection, and each new one at once. It still listens: nobody else gets the
-    /// port, and the pool does not try for 5 seconds.
-    fn down(&self) {
-        self.refused.store(0, Ordering::SeqCst);
-        self.is_up.send_replace(false);
-    }
-
-    fn up(&self) {
-        self.is_up.send_replace(true);
-    }
-
-    /// Ends the next connection that sends something, and MySQL does not get it.
-    fn cut_at_the_next_statement(&self) {
-        self.cuts.store(true, Ordering::SeqCst);
-    }
-
-    /// Waits until this many connections were refused since `down()`.
-    async fn wait_for_refused(&self, number: usize) {
-        let refused = async {
-            while self.refused.load(Ordering::SeqCst) < number {
-                sleep(Duration::from_millis(10)).await;
-            }
-        };
-        let result = timeout(Duration::from_secs(10), refused).await;
-        result.expect("the relay tries again");
-    }
-}
-
-impl Drop for Proxy {
-    fn drop(&mut self) {
-        self.serves.abort();
-    }
-}
-
-async fn serve(
-    listener: TcpListener,
-    server: (String, u16),
-    mut is_up: watch::Receiver<bool>,
-    refused: Arc<AtomicUsize>,
-    cuts: Arc<AtomicBool>,
-) {
-    let mut connections = JoinSet::new();
-    loop {
-        tokio::select! {
-            _ = is_up.changed() => {
-                if !*is_up.borrow() {
-                    connections.shutdown().await;
-                }
-            }
-            client = listener.accept() => {
-                let (client, _) = client.expect("a client connects");
-                if *is_up.borrow() {
-                    connections.spawn(forward(client, server.clone(), cuts.clone()));
-                } else {
-                    refused.fetch_add(1, Ordering::SeqCst);
-                }
-            }
-        }
-    }
-}
-
-async fn forward(
-    mut client: TcpStream,
-    server: (String, u16),
-    cuts: Arc<AtomicBool>,
-) -> io::Result<()> {
-    let mut server = TcpStream::connect(server).await?;
-    let (mut question, mut answer) = ([0; 4096], [0; 4096]);
-    loop {
-        tokio::select! {
-            read = client.read(&mut question) => {
-                let length = read?;
-                if length == 0 || cuts.swap(false, Ordering::SeqCst) {
-                    return Ok(());
-                }
-                server.write_all(&question[..length]).await?;
-            }
-            read = server.read(&mut answer) => {
-                let length = read?;
-                if length == 0 {
-                    return Ok(());
-                }
-                client.write_all(&answer[..length]).await?;
-            }
-        }
-    }
 }
 
 async fn enqueue(stage: &Stage) {

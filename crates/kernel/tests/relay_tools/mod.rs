@@ -106,10 +106,7 @@ impl Stage {
 
     /// The lines that the relay of this test logged, without those of sqlx.
     pub fn log(&self) -> Vec<String> {
-        let worker = self.worker();
-        let mut lines = lock(&LINES).clone();
-        lines.retain(|line| line.contains(&worker) && line.contains(" kernel::"));
-        lines
+        lines_of(&self.worker())
     }
 
     /// Waits until the relay has logged this many lines, and returns them.
@@ -123,10 +120,10 @@ impl Stage {
     }
 
     /// The next line of this relay panics in the round that logs it.
-    // Only one of the two programs needs it.
+    // Only one of the programs needs it.
     #[allow(dead_code)]
     pub fn panic_at_the_next_line(&self) {
-        lock(&PANICS).push(self.worker());
+        panic_at_the_next_line_of(&self.worker());
     }
 
     fn worker(&self) -> String {
@@ -169,6 +166,19 @@ pub async fn mend_bus(stage: &Stage) {
 
 static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The lines of the kernel with this text, for example the span of a worker.
+pub fn lines_of(worker: &str) -> Vec<String> {
+    let mut lines = lock(&LINES).clone();
+    lines.retain(|line| line.contains(worker) && line.contains(" kernel::"));
+    lines
+}
+
+/// The next line with this text panics where it is logged.
+#[allow(dead_code)]
+pub fn panic_at_the_next_line_of(worker: &str) {
+    lock(&PANICS).push(worker.to_string());
+}
 
 /// One log for the whole program: each line has the name of its worker.
 fn listen_to_the_log() {
