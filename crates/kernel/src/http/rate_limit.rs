@@ -1,117 +1,39 @@
 //! Limits on how often one address, one e-mail or one of anything else may try, in fixed windows.
 
+mod keys;
+mod stores;
+
+use std::mem;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::Request;
-use tower::Layer;
+use axum::response::{IntoResponse, Response};
+use tower::{Layer, Service};
 
-use crate::clock::Clock;
-use crate::db::{DbFuture, DbPool};
-use crate::error::AppError;
+pub use keys::{LimitKey, by_address, by_body_field, by_header, limit_key};
+pub use stores::{Hit, LimitStore, MemoryStore, MySqlStore};
 
-/// A counted try.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Hit {
-    /// The tries in this window, with this one.
-    pub count: u32,
-    /// The time until the window ends.
-    pub resets_in: Duration,
-}
+use crate::error::{AppError, ErrorCode};
 
-/// Counts the tries of each key in a fixed window, which starts with the first try.
-pub trait LimitStore: Send + Sync {
-    fn hit<'a>(&'a self, key: &'a str, window: Duration) -> DbFuture<'a, Hit>;
-    /// Takes one try back.
-    fn undo<'a>(&'a self, key: &'a str) -> DbFuture<'a, ()>;
-}
-
-/// Counts in this process. A restart forgets everything.
-#[derive(Default)]
-pub struct MemoryStore;
-
-impl MemoryStore {
-    pub fn new() -> Self {
-        Self
-    }
-
-    /// The keys that it holds.
-    pub fn keys(&self) -> Vec<String> {
-        Vec::new()
-    }
-}
-
-impl LimitStore for MemoryStore {
-    fn hit<'a>(&'a self, _key: &'a str, _window: Duration) -> DbFuture<'a, Hit> {
-        Box::pin(async { Err(not_built()) })
-    }
-
-    fn undo<'a>(&'a self, _key: &'a str) -> DbFuture<'a, ()> {
-        Box::pin(async { Err(not_built()) })
-    }
-}
-
-/// Counts in `rate_limits` of the schema `bus`. A restart forgets nothing.
-pub struct MySqlStore;
-
-impl MySqlStore {
-    pub fn new(bus_pool: DbPool, clock: Clock) -> Self {
-        let _ = (bus_pool, clock);
-        Self
-    }
-}
-
-impl LimitStore for MySqlStore {
-    fn hit<'a>(&'a self, _key: &'a str, _window: Duration) -> DbFuture<'a, Hit> {
-        Box::pin(async { Err(not_built()) })
-    }
-
-    fn undo<'a>(&'a self, _key: &'a str) -> DbFuture<'a, ()> {
-        Box::pin(async { Err(not_built()) })
-    }
-}
-
-fn not_built() -> AppError {
-    AppError::internal("not built".into())
-}
-
-/// What a rule counts by.
-pub struct LimitKey;
-
-impl LimitKey {
-    /// `value` gives None when the rule does not count this request.
-    pub fn new(
-        name: impl Into<String>,
-        value: impl Fn(&Request) -> Option<String> + Send + Sync + 'static,
-    ) -> Self {
-        let _ = (name.into(), value);
-        Self
-    }
-}
-
-pub fn by_address(name: impl Into<String>) -> LimitKey {
-    LimitKey::new(name, |_| None)
-}
-
-pub fn by_body_field(name: impl Into<String>, field: impl Into<String>) -> LimitKey {
-    let _ = field.into();
-    LimitKey::new(name, |_| None)
-}
-
-pub fn by_header(name: impl Into<String>, header: impl Into<String>) -> LimitKey {
-    let _ = header.into();
-    LimitKey::new(name, |_| None)
-}
-
-/// The key in the store: 64 hex characters.
-pub fn limit_key(name: &str, value: &str) -> String {
-    let _ = (name, value);
-    String::new()
-}
-
-/// The layer of a route with one rule or several.
+/// The layer of a route with one rule or several. It stands inside of `create_service`, which reads
+/// the address and the JSON body before.
 #[derive(Clone)]
-pub struct RateLimit;
+pub struct RateLimit {
+    store: Arc<dyn LimitStore>,
+    rules: Vec<Rule>,
+}
+
+#[derive(Clone)]
+struct Rule {
+    key: LimitKey,
+    limit: u32,
+    window: Duration,
+    /// Takes the try back when the answer is under 400.
+    only_failures: bool,
+}
 
 /// At most `limit` requests in each window.
 pub fn rate_limit(
@@ -120,37 +42,139 @@ pub fn rate_limit(
     limit: u32,
     window: Duration,
 ) -> RateLimit {
-    let _ = store;
-    RateLimit.and(key, limit, window)
+    without_rules(store).and(key, limit, window)
 }
 
 /// At most `limit` requests in each window that are answered with 400 or above.
+///
+/// A try counts before its route runs, so that wrong tries at the same moment cannot pass the
+/// limit. So right ones at the same moment can be refused too.
 pub fn rate_limit_failures(
     store: Arc<dyn LimitStore>,
     key: LimitKey,
     limit: u32,
     window: Duration,
 ) -> RateLimit {
-    let _ = store;
-    RateLimit.and_failures(key, limit, window)
+    without_rules(store).and_failures(key, limit, window)
+}
+
+fn without_rules(store: Arc<dyn LimitStore>) -> RateLimit {
+    let rules = Vec::new();
+    RateLimit { store, rules }
 }
 
 impl RateLimit {
+    /// One more rule, as `rate_limit`, with the same store.
     pub fn and(self, key: LimitKey, limit: u32, window: Duration) -> Self {
-        let _ = (key, limit, window);
+        self.with_rule(key, limit, window, false)
+    }
+
+    /// One more rule, as `rate_limit_failures`, with the same store.
+    pub fn and_failures(self, key: LimitKey, limit: u32, window: Duration) -> Self {
+        self.with_rule(key, limit, window, true)
+    }
+
+    fn with_rule(
+        mut self,
+        key: LimitKey,
+        limit: u32,
+        window: Duration,
+        only_failures: bool,
+    ) -> Self {
+        self.rules.push(Rule {
+            key,
+            limit,
+            window,
+            only_failures,
+        });
         self
     }
 
-    pub fn and_failures(self, key: LimitKey, limit: u32, window: Duration) -> Self {
-        let _ = (key, limit, window);
-        self
+    /// The rules that count this request, each with its key in the store.
+    fn rules_for(&self, request: &Request) -> Vec<(String, Rule)> {
+        self.rules
+            .iter()
+            .filter_map(|rule| Some((rule.key.of(request)?, rule.clone())))
+            .collect()
+    }
+
+    /// Counts the request under all rules, also when the first one refuses it. The error is 429
+    /// with the longest wait.
+    async fn count(&self, rules: &[(String, Rule)]) -> Result<(), AppError> {
+        let mut longest_wait = None;
+        for (key, rule) in rules {
+            let hit = self.store.hit(key, rule.window).await?;
+            if hit.count > rule.limit {
+                longest_wait = longest_wait.max(Some(hit.resets_in));
+            }
+        }
+        longest_wait.map_or(Ok(()), |wait| Err(too_many_requests(wait)))
+    }
+
+    async fn take_back(&self, rules: &[(String, Rule)]) {
+        for (key, rule) in rules {
+            if rule.only_failures {
+                // The route has done its work, so its answer goes out. The try stays counted.
+                let _ = self.store.undo(key).await;
+            }
+        }
     }
 }
 
-impl<S> Layer<S> for RateLimit {
-    type Service = S;
+fn too_many_requests(wait: Duration) -> AppError {
+    // Rounded up: who comes back after that time is let in.
+    let seconds = wait.as_nanos().div_ceil(1_000_000_000);
+    let seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
+    let text = "Too many requests. Try again later.";
+    AppError::new(ErrorCode::RateLimited, text).retry_after(seconds)
+}
 
-    fn layer(&self, route: S) -> S {
-        route
+impl<S> Layer<S> for RateLimit {
+    type Service = LimitedRoute<S>;
+
+    fn layer(&self, route: S) -> LimitedRoute<S> {
+        let limit = self.clone();
+        LimitedRoute { limit, route }
+    }
+}
+
+/// A route behind its limits.
+#[derive(Clone)]
+pub struct LimitedRoute<S> {
+    limit: RateLimit,
+    route: S,
+}
+
+impl<S> Service<Request> for LimitedRoute<S>
+where
+    S: Service<Request, Response = Response> + Clone + Send + 'static,
+    S::Future: Send,
+{
+    type Response = Response;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Response, S::Error>> + Send>>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.route.poll_ready(context)
+    }
+
+    fn call(&mut self, request: Request) -> Self::Future {
+        // `poll_ready` has asked this route and not its copy, so the copy stays here.
+        let copy = self.route.clone();
+        let mut route = mem::replace(&mut self.route, copy);
+        let limit = self.limit.clone();
+        // Read here: a request cannot be shared with a future that changes its thread.
+        let rules = limit.rules_for(&request);
+
+        Box::pin(async move {
+            if let Err(error) = limit.count(&rules).await {
+                return Ok(error.into_response());
+            }
+            let response = route.call(request).await?;
+            if response.status().as_u16() < 400 {
+                limit.take_back(&rules).await;
+            }
+            Ok(response)
+        })
     }
 }
