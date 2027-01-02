@@ -238,12 +238,11 @@ pub async fn add_at_once(stage: &Stage, numbers: impl IntoIterator<Item = usize>
     run(&stage.bus, &statement).await;
 }
 
-/// A worker at rest stays far below this number, and one that does not rest is far above it: 0 to 5
-/// against 800 or more in 2 seconds.
+/// A worker at rest stays below this number, and one that does not rest is far above it: 0 to 20
+/// against 3,000 or more in 2 seconds.
 pub const AT_REST: i64 = 50;
 
-/// How many statements MySQL counts in the schema of the bus in 2 seconds. Prepared ones are not in
-/// this table, but each round has a BEGIN, a COMMIT or the ROLLBACK of the pool, and they are.
+/// How many statements the open connections to the schema of the bus run in 2 seconds.
 pub async fn statements_in_2_seconds(stage: &Stage) -> i64 {
     let before = statements(stage).await;
     assert!(before > 0, "MySQL does not count for this schema");
@@ -251,11 +250,13 @@ pub async fn statements_in_2_seconds(stage: &Stage) -> i64 {
     statements(stage).await - before
 }
 
-/// Asked from the schema of the module, so it does not count itself.
+/// Counted by connection: the table that counts by the text of a statement is full at 10,000 rows, and
+/// dropped schemas keep theirs. Asked from the schema of the module, so it does not count itself.
 async fn statements(stage: &Stage) -> i64 {
     sqlx::query_scalar(
         "SELECT CAST(COALESCE(SUM(count_star), 0) AS SIGNED)
-         FROM performance_schema.events_statements_summary_by_digest WHERE schema_name = ?",
+         FROM performance_schema.events_statements_summary_by_thread_by_event_name
+         JOIN performance_schema.threads USING (thread_id) WHERE processlist_db = ?",
     )
     .bind(&stage.bus_db.name)
     .fetch_one(&stage.pool)

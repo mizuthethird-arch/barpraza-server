@@ -25,11 +25,13 @@ use kernel::workers::Workers;
 use proxy::Proxy;
 use relay_tools::{break_bus, mend_bus, panic_at_the_next_line_of, wait_for};
 use serde_json::json;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{Instant, advance, pause, resume, sleep, timeout};
 
 const WITHOUT_LEASE: &str =
     "SELECT message_id FROM queue_messages WHERE leased_until IS NULL ORDER BY seq";
+const WAITING_LOCKS: &str = "SELECT lock_status FROM performance_schema.data_locks
+     WHERE object_schema = DATABASE() AND lock_status = 'WAITING'";
 
 #[tokio::test]
 async fn reports_a_message_it_cannot_settle_and_subscribes_again_so_the_broker_delivers_it_once_more()
@@ -580,9 +582,7 @@ async fn an_inbox_row_that_somebody_else_holds_for_50_seconds_counts_no_try() {
     };
 
     let consumer = consume(queue, subscriber(&calls, |_, _| Ok(())));
-    let held = "SELECT lock_status FROM performance_schema.data_locks
-                WHERE object_schema = DATABASE() AND lock_status = 'WAITING'";
-    wait_for(&stage.pool, held, &["WAITING"]).await;
+    wait_for(&stage.pool, WAITING_LOCKS, &["WAITING"]).await;
     jump(Duration::from_secs(50)).await;
     calls.wait_for(2).await;
     assert!(
@@ -680,6 +680,92 @@ async fn an_event_that_was_saved_and_not_removed_does_not_run_again() {
     assert!(texts(&stage.bus, TRIES).await.is_empty());
 }
 
+/// Another place has the event now, as after the end of the lease.
+#[tokio::test]
+async fn a_place_leaves_an_event_alone_whose_lease_is_not_its_own_any_more() {
+    let stage = consumer_stage(file!(), "other_lease").await;
+    let proxy = Arc::new(Proxy::start(&stage.db).await);
+    let cases = ["ends well", "fails", "dies", "loses its commit"];
+    for (number, case) in (1..).zip(cases) {
+        let id = id(number);
+        add_row(&stage, case, &id, "venue.status", &envelope(&id)).await;
+        let calls = Calls::default();
+        let (noted, bus, proxy_of_case) = (calls.clone(), stage.bus.clone(), proxy.clone());
+        let subscriber: Subscriber = Arc::new(move |event, _| {
+            let (calls, bus, proxy) = (noted.clone(), bus.clone(), proxy_of_case.clone());
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE queue_messages SET leased_until = NOW(3) + INTERVAL 600 SECOND
+                     WHERE message_id = ?",
+                )
+                .bind(&event.id)
+                .execute(&bus)
+                .await?;
+                calls.add(&event.id);
+                match case {
+                    "ends well" => {}
+                    "loses its commit" => proxy.cut_at_the_next_statement(),
+                    _ => return Err(AppError::internal("no".into())),
+                }
+                Ok(())
+            })
+        });
+        let waits = if case == "dies" { 0 } else { 1 };
+        let queue = Queue {
+            name: case.to_string(),
+            pool: create_pool(&proxy.config(&stage.db)),
+            waits: vec![Duration::from_secs(60); waits],
+            ..queue(&stage, Mode::One)
+        };
+        let consumer = consume(queue, subscriber);
+        calls.wait_for(1).await;
+        consumer.stop().await;
+    }
+
+    let untouched = "SELECT queue FROM queue_messages
+                     WHERE state = 'waiting' AND attempts = 0
+                       AND leased_until > NOW(3) + INTERVAL 500 SECOND ORDER BY seq";
+    assert_eq!(texts(&stage.bus, untouched).await, cases);
+}
+
+/// The last step waits for a row that somebody else has locked.
+#[tokio::test]
+async fn a_step_on_the_bus_ends_after_5_seconds() {
+    let stage = consumer_stage(file!(), "bus_hangs").await;
+    add(&stage, &[1]).await;
+    let calls = Calls::default();
+    let (sender, mut locks) = mpsc::unbounded_channel();
+    let (noted, bus) = (calls.clone(), stage.bus.clone());
+    let locks_its_row: Subscriber = Arc::new(move |event, _| {
+        let (calls, bus, sender) = (noted.clone(), bus.clone(), sender.clone());
+        Box::pin(async move {
+            let mut other = bus.begin().await?;
+            sqlx::query("SELECT seq FROM queue_messages FOR UPDATE")
+                .execute(&mut *other)
+                .await?;
+            sender.send(other).expect("the test keeps the lock");
+            calls.add(&event.id);
+            Ok(())
+        })
+    });
+
+    let consumer = consume(queue(&stage, Mode::One), locks_its_row);
+    wait_for(&stage.bus, WAITING_LOCKS, &["WAITING"]).await;
+    jump(Duration::from_secs(5)).await;
+    let lines = wait_for_lines(&stage, 1).await;
+    assert!(lines[0].contains("ERROR "), "{}", lines[0]);
+    assert!(
+        lines[0].contains("the bus gave no answer for 5s"),
+        "{}",
+        lines[0]
+    );
+    let lock = locks.recv().await.expect("the row is locked");
+    lock.rollback().await.expect("the lock ends");
+    wait_for(&stage.bus, WAITING, &[]).await;
+    consumer.stop().await;
+    assert_eq!(calls.ids(), [id(1)]);
+}
+
 /// The round of the worker dies and cannot give its event back: the lease would go on for 60 seconds.
 #[tokio::test]
 async fn an_event_comes_again_after_its_worker_died() {
@@ -741,6 +827,26 @@ async fn one_signal_wakes_every_free_place_and_without_one_the_worker_looks_ever
     add(&stage, &[6]).await;
     calls.wait_for(6).await;
     consumer.stop().await;
+}
+
+#[tokio::test]
+async fn a_worker_looks_after_5_seconds_also_when_the_next_try_is_far_away() {
+    let stage = consumer_stage(file!(), "far_away").await;
+    add(&stage, &[1]).await;
+    run(
+        &stage.bus,
+        "UPDATE queue_messages SET next_attempt_at = NOW(3) + INTERVAL 5 MINUTE",
+    )
+    .await;
+    let calls = Calls::default();
+    let consumer = consume(queue(&stage, Mode::One), subscriber(&calls, |_, _| Ok(())));
+    // Now it waits.
+    sleep(Duration::from_millis(200)).await;
+
+    add(&stage, &[2]).await;
+    calls.wait_for(1).await;
+    consumer.stop().await;
+    assert_eq!(calls.ids(), [id(2)]);
 }
 
 /// An error that belongs to one event alone. That event is the oldest one, and it must not be the

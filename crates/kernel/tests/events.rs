@@ -250,6 +250,11 @@ async fn after_commit_runs_after_the_commit_and_a_panic_in_it_harms_nobody() {
     calls.wait_for(3).await;
 
     assert_eq!(calls.ids(), ["end".to_string(), id(1), "work".to_string()]);
+    // No other test of this program panics.
+    let panics = || lines_of("guarded work panicked");
+    wait_until("the line of the panic", || !panics().is_empty()).await;
+    assert_eq!(panics().len(), 1, "{:#?}", panics());
+    assert!(panics()[0].contains(file!()), "its place: {}", panics()[0]);
     assert_eq!(lines_of("a name of a guest"), [""; 0]);
 }
 
