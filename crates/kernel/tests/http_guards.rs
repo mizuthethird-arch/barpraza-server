@@ -8,9 +8,7 @@ mod http_tools;
 
 use std::sync::Arc;
 
-use auth_tools::{
-    ISSUER, Mode, Source, TestKey, assert_no_faults, from_now, staff_claims, staff_with, with,
-};
+use auth_tools::{ISSUER, Mode, Source, TestKey, assert_no_faults, from_now, staff_with, with};
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -261,6 +259,7 @@ impl Stage {
             "aud": "pin-confirmation",
             "sub": "user-1",
             "stf": "anna",
+            "sid": "s1",
             "iat": from_now(-10),
             "exp": from_now(120),
         });
@@ -281,18 +280,15 @@ impl Stage {
     }
 }
 
-// a proof names a session only when identity wrote one into it
+// twice: a proof is good for its whole time
 #[test]
-fn pin_guard_lets_the_proof_of_this_staff_member_through() {
+fn pin_guard_lets_the_proof_of_this_staff_member_and_session_through() {
     run("silent", async {
         let stage = Stage::new();
         let anna = stage.anna().await;
+        let proof = stage.proof(json!({}));
         let mut faults = Vec::new();
-        for (name, changes) in [
-            ("without a session", json!({})),
-            ("of this session", json!({ "sid": "s1" })),
-        ] {
-            let proof = stage.proof(changes);
+        for name in ["the first time", "the second time"] {
             faults.extend(stage.fault(name, &anna, &[&proof], true).await);
         }
         assert_no_faults(&faults);
@@ -307,9 +303,10 @@ fn pin_guard_refuses_every_other_request() {
         let good = stage.proof(json!({}));
         let own_session = stage
             .key
-            .token(&with(staff_claims(), &json!({ "stf": "anna" })));
+            .token(&staff_with(json!({ "stf": "anna", "sid": "s1" })));
         let stranger = TestKey::new("key-1").token(&json!({
-            "iss": ISSUER, "aud": "pin-confirmation", "stf": "anna", "exp": from_now(120),
+            "iss": ISSUER, "aud": "pin-confirmation", "stf": "anna", "sid": "s1",
+            "exp": from_now(120),
         }));
         let mut faults = Vec::new();
         for (name, proof) in [
@@ -332,6 +329,8 @@ fn pin_guard_refuses_every_other_request() {
             ("in capitals", stage.proof(json!({ "stf": "ANNA" }))),
             ("of nobody", stage.proof(json!({ "stf": null }))),
             ("of a list", stage.proof(json!({ "stf": ["anna"] }))),
+            // It would be good in every session of Anna.
+            ("without a session", stage.proof(json!({ "sid": null }))),
             ("of another session", stage.proof(json!({ "sid": "s2" }))),
             ("of an empty session", stage.proof(json!({ "sid": "" }))),
             (
