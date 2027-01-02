@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
-
 use serde_json::Value;
 
 use super::jwks::{Audience, Claims, TokenVerifier, session_expired, token_refused};

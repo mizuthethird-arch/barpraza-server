@@ -39,7 +39,8 @@ fn an_identity_in_the_extensions_passes_and_the_same_claims_in_a_header_do_not()
     run("silent", async {
         let key = TestKey::new("key-1");
         let gateway = auth(&Source::new(&[&key]), Arc::<Ended>::default(), "test");
-        // The service itself cannot check a token: who comes in has his identity from the gateway.
+        // The service itself cannot check a token: whoever comes in has the identity from the
+        // gateway.
         let source = Source::new(&[]);
         source.set(Mode::Down, Vec::new());
         let inner = auth(&source, Arc::<Ended>::default(), "test");
