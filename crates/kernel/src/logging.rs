@@ -70,7 +70,7 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// event and of its spans, and `trace_id` and `span_id` while an OpenTelemetry span is active.
 /// A field whose text is a JSON object or list is written as that object or list.
 /// An error is written as `{ message, causes }`. The lines of `EXPORT_CRATES` are left out.
-/// While an export runs, it is given each line too.
+/// While an export runs, it is given each line too, a long one without its fields.
 pub fn create_logger<W>(level: &str, output: W) -> Dispatch
 where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
@@ -312,7 +312,7 @@ where
         let text = format!("{line}\n");
         // A logger has nowhere to report that it cannot write.
         let _ = self.output.make_writer().write_all(text.as_bytes());
-        send_line(&line);
+        send_line(&line, text.trim_end().len());
     }
 }
 

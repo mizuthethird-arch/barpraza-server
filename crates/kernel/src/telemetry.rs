@@ -21,6 +21,7 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{Sampler, SdkTracer, SdkTracerProvider, SpanExporter};
 use reqwest::Url;
 use reqwest::blocking::Client;
+use reqwest::redirect::Policy;
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -32,6 +33,10 @@ const ENDPOINT: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const SCOPE: &str = "kernel";
 const EXPORT_LIMIT: Duration = Duration::from_secs(10);
 const STOP_LIMIT: Duration = Duration::from_secs(5);
+/// The longest line that goes out with its fields.
+const MAX_LINE_BYTES: usize = 8_192;
+/// How much of its message a longer line keeps.
+const LONG_LINE_CHARACTERS: usize = 1_000;
 
 /// The buckets of the semantic conventions, in seconds. Those of the SDK are for milliseconds.
 const DURATION_BUCKETS: [f64; 14] = [
@@ -108,9 +113,13 @@ fn export_to(service_name: &str, endpoint: &str) -> Option<Telemetry> {
 }
 
 /// Built on a plain thread: the blocking client panics inside of a tokio runtime.
+/// It follows no redirect: what is sent belongs to this collector only.
 fn http_client() -> Option<Client> {
-    let build = || Client::builder().no_proxy().timeout(EXPORT_LIMIT).build();
-    let thread = thread::Builder::new().spawn(build).ok()?;
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .timeout(EXPORT_LIMIT);
+    let thread = thread::Builder::new().spawn(|| client.build()).ok()?;
     thread.join().ok()?.ok()
 }
 
@@ -342,8 +351,13 @@ fn has_traceparent_form(text: &str) -> bool {
         })
 }
 
-/// Gives a finished line to the export. The logger calls it with the line after the scrub.
-pub(crate) fn send_line(line: &Value) {
+/// Gives a finished line to the export. The logger calls it with the line after the scrub and its
+/// length in bytes as text.
+///
+/// A line over `MAX_LINE_BYTES` goes out with its level, its time and the start of its message, and
+/// without fields: the queue of the SDK counts lines and not bytes, and a stranger can fill the
+/// fields with the query and the headers of a request.
+pub(crate) fn send_line(line: &Value, length: usize) {
     let (Some(export), Some(line)) = (running(), line.as_object()) else {
         return;
     };
@@ -355,11 +369,17 @@ pub(crate) fn send_line(line: &Value) {
     if let Some(time) = line_time(line) {
         record.set_timestamp(time);
     }
-    record.set_body(attribute(&line["msg"]));
-    let fields = line
-        .iter()
-        .filter(|(name, _)| !["level", "msg", "time"].contains(&name.as_str()));
-    record.add_attributes(fields.map(|(name, value)| (name.clone(), attribute(value))));
+    if length > MAX_LINE_BYTES {
+        let message = line["msg"].as_str().unwrap_or_default();
+        let start: String = message.chars().take(LONG_LINE_CHARACTERS).collect();
+        record.set_body(AnyValue::from(start));
+    } else {
+        record.set_body(attribute(&line["msg"]));
+        let fields = line
+            .iter()
+            .filter(|(name, _)| !["level", "msg", "time"].contains(&name.as_str()));
+        record.add_attributes(fields.map(|(name, value)| (name.clone(), attribute(value))));
+    }
     // It adds the active trace by itself.
     export.logger.emit(record);
 }
