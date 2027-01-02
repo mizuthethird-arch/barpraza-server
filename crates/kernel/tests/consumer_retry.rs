@@ -30,8 +30,13 @@ use tokio::time::{Instant, advance, pause, resume, sleep, timeout};
 
 const WITHOUT_LEASE: &str =
     "SELECT message_id FROM queue_messages WHERE leased_until IS NULL ORDER BY seq";
+const LEASED: &str =
+    "SELECT message_id FROM queue_messages WHERE leased_until IS NOT NULL ORDER BY seq";
 const WAITING_LOCKS: &str = "SELECT lock_status FROM performance_schema.data_locks
      WHERE object_schema = DATABASE() AND lock_status = 'WAITING'";
+/// The statement that waits for the lock of the test.
+const HANGING: &str = "SELECT state FROM performance_schema.processlist
+     WHERE db = DATABASE() AND state = 'User lock'";
 
 #[tokio::test]
 async fn reports_a_message_it_cannot_settle_and_subscribes_again_so_the_broker_delivers_it_once_more()
@@ -531,45 +536,70 @@ async fn a_subscriber_that_hangs_fails_after_50_seconds() {
     assert_eq!(texts(&stage.pool, SAVED).await, [id(1)]);
 }
 
-/// A ROLLBACK would wait until MySQL has ended the statement.
+/// A ROLLBACK would wait until MySQL has ended the statement. Until then the inbox row of event 1 is
+/// locked, and each delivery of it ends before the subscriber. The statement ends when the test gives
+/// its lock back, so it does not outlive the test.
 #[tokio::test]
-async fn a_statement_that_hangs_holds_nobody_up_after_50_seconds() {
+async fn a_statement_that_hangs_holds_nobody_up_and_is_one_try_until_it_ends() {
     let stage = consumer_stage(file!(), "statement_hangs").await;
-    add(&stage, &[1, 2]).await;
+    let mut other = stage.pool.acquire().await.expect("a connection is free");
+    sqlx::query("SELECT GET_LOCK(DATABASE(), 0)")
+        .execute(&mut *other)
+        .await
+        .expect("the test has the lock");
+    add(&stage, &[1]).await;
     let calls = Calls::default();
     let noted = calls.clone();
-    let first_hangs: Subscriber = Arc::new(move |event, tx| {
+    let hangs_once: Subscriber = Arc::new(move |event, tx| {
         let calls = noted.clone();
         Box::pin(async move {
             save(&event.id, tx).await?;
-            calls.add(&event.id);
-            if event.id == id(1) {
-                sqlx::query("SELECT SLEEP(30)").execute(&mut **tx).await?;
+            if calls.add(&event.id) == 1 && event.id == id(1) {
+                sqlx::query("SELECT GET_LOCK(DATABASE(), 60)")
+                    .execute(&mut **tx)
+                    .await?;
             }
             Ok(())
         })
     });
-    let queue = Queue {
-        waits: vec![Duration::from_secs(60)],
-        ..queue(&stage, Mode::One)
-    };
 
-    let consumer = consume(queue, first_hangs);
-    let hanging = "SELECT info FROM performance_schema.processlist
-                   WHERE db = DATABASE() AND info = 'SELECT SLEEP(30)'";
-    wait_for(&stage.pool, hanging, &["SELECT SLEEP(30)"]).await;
+    let consumer = consume(queue(&stage, Mode::One), hangs_once);
+    wait_for(&stage.pool, HANGING, &["User lock"]).await;
     jump(Duration::from_secs(50)).await;
-    calls.wait_for(2).await;
     wait_for(&stage.bus, TRIES, &["1 timeout waiting"]).await;
+    for number in 2..=4 {
+        // Event 1 is in work again. Its lease says so: MySQL keeps the locks of earlier deliveries
+        // waiting too.
+        wait_for(&stage.bus, LEASED, &[&id(1)]).await;
+        add(&stage, &[number]).await;
+        let started = Instant::now();
+        while calls.ids().len() < number {
+            let time = started.elapsed();
+            assert!(
+                time < Duration::from_secs(10),
+                "event {number} waits for {time:?} behind event 1"
+            );
+            jump(Duration::from_secs(1)).await;
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+    assert_eq!(texts(&stage.pool, HANGING).await, ["User lock"]);
+    assert_eq!(texts(&stage.bus, TRIES).await, ["1 timeout waiting"]);
+    sqlx::query("SELECT RELEASE_LOCK(DATABASE())")
+        .execute(&mut *other)
+        .await
+        .expect("the statement can end");
+    wait_for(&stage.bus, WAITING, &[]).await;
     consumer.stop().await;
 
-    assert_eq!(calls.ids(), [1, 2].map(id));
-    assert_eq!(texts(&stage.pool, SAVED).await, [id(2)]);
+    assert_eq!(calls.ids(), [1, 2, 3, 4, 1].map(id));
+    assert_eq!(texts(&stage.pool, SAVED).await, [1, 2, 3, 4].map(id));
+    assert_eq!(texts(&stage.bus, TRIES).await, ["1 timeout waiting"]);
 }
 
 /// The limit ends before the subscriber starts. Without waits a counted try would be the last one.
 #[tokio::test]
-async fn an_inbox_row_that_somebody_else_holds_for_50_seconds_counts_no_try() {
+async fn an_inbox_row_that_somebody_else_holds_for_5_seconds_counts_no_try() {
     let stage = consumer_stage(file!(), "held_inbox_row").await;
     add(&stage, &[1, 2, 3]).await;
     let mut other = stage.pool.begin().await.expect("a transaction starts");
@@ -586,7 +616,10 @@ async fn an_inbox_row_that_somebody_else_holds_for_50_seconds_counts_no_try() {
 
     let consumer = consume(queue, subscriber(&calls, |_, _| Ok(())));
     wait_for(&stage.pool, WAITING_LOCKS, &["WAITING"]).await;
-    jump(Duration::from_secs(50)).await;
+    jump(Duration::from_secs(4)).await;
+    sleep(Duration::from_millis(100)).await;
+    assert!(log(&stage).is_empty(), "it has 5 seconds");
+    jump(Duration::from_secs(1)).await;
     calls.wait_for(2).await;
     assert!(
         texts(&stage.bus, TRIES).await.is_empty(),
