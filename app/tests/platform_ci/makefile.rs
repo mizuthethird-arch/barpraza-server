@@ -21,7 +21,7 @@ echo "${CI_START-none} ${CI_END-none} ${GITHUB_STEP_SUMMARY-none}" >> "$CALLS_FI
 
 const LINT: &str = "cargo clippy --workspace --all-targets --locked -- -D warnings";
 
-/// Takes away the one thread that the image sets. env has three ways to write it.
+/// Takes away the one thread that the image sets. Each of these spellings is accepted.
 const WITH_ALL_THREADS: [&str; 3] = [
     "env --unset=RUST_TEST_THREADS ",
     "env --unset RUST_TEST_THREADS ",
@@ -306,8 +306,9 @@ fn coverage_leaves_nothing_out() -> Checked {
     Ok(())
 }
 
-/// Only the coverage takes RUST_TEST_THREADS away. `each_word_calls_its_tool_or_script` holds
-/// the words of the CI, and this test holds the ones of a developer.
+/// In the Makefile only the coverage takes RUST_TEST_THREADS away.
+/// `each_word_calls_its_tool_or_script` holds the words of the CI, and this test holds shell,
+/// fmt, unit and integration.
 #[test]
 fn words_of_a_developer_keep_the_threads_of_the_image() -> Checked {
     let planted = repository("make-threads")?;
