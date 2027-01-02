@@ -23,7 +23,7 @@ use kernel::error::{AppError, ErrorCode};
 use kernel::messaging::consumer::{Mode, Queue, Subscriber, consume};
 use kernel::workers::Workers;
 use proxy::Proxy;
-use relay_tools::{break_bus, mend_bus, panic_at_the_next_line_of, wait_for};
+use relay_tools::{Stage, break_bus, mend_bus, panic_at_the_next_line_of, wait_for};
 use serde_json::json;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{Instant, advance, pause, resume, sleep, timeout};
@@ -34,6 +34,9 @@ const LEASED: &str =
     "SELECT message_id FROM queue_messages WHERE leased_until IS NOT NULL ORDER BY seq";
 const WAITING_LOCKS: &str = "SELECT lock_status FROM performance_schema.data_locks
      WHERE object_schema = DATABASE() AND lock_status = 'WAITING'";
+/// Each time that an event was given back: its last digit, its tries and its wait in seconds.
+const GIVEN_BACK: &str = "SELECT CONCAT_WS(' ', RIGHT(message_id, 1), attempts, wait_seconds)
+     FROM given_back ORDER BY id";
 /// The statement that waits for the lock of the test.
 const HANGING: &str = "SELECT state FROM performance_schema.processlist
      WHERE db = DATABASE() AND state = 'User lock'";
@@ -568,6 +571,9 @@ async fn a_statement_that_hangs_holds_nobody_up_and_is_one_try_until_it_ends() {
     jump(Duration::from_secs(50)).await;
     wait_for(&stage.bus, TRIES, &["1 timeout waiting"]).await;
     for number in 2..=4 {
+        // The wait of an event that could not start.
+        pass_in_mysql(&stage, 30).await;
+        wake(&stage);
         // Event 1 is in work again. Its lease says so: MySQL keeps the locks of earlier deliveries
         // waiting too.
         wait_for(&stage.bus, LEASED, &[&id(1)]).await;
@@ -589,6 +595,8 @@ async fn a_statement_that_hangs_holds_nobody_up_and_is_one_try_until_it_ends() {
         .execute(&mut *other)
         .await
         .expect("the statement can end");
+    pass_in_mysql(&stage, 30).await;
+    wake(&stage);
     wait_for(&stage.bus, WAITING, &[]).await;
     consumer.stop().await;
 
@@ -598,16 +606,21 @@ async fn a_statement_that_hangs_holds_nobody_up_and_is_one_try_until_it_ends() {
 }
 
 /// The limit ends before the subscriber starts. Without waits a counted try would be the last one.
+///
+/// Each of the two events holds the queue for 6 seconds. They come again after 30, so the good one
+/// behind them has its turn.
 #[tokio::test]
-async fn an_inbox_row_that_somebody_else_holds_for_5_seconds_counts_no_try() {
+async fn an_inbox_row_that_somebody_else_holds_for_5_seconds_counts_no_try_and_starves_nobody() {
     let stage = consumer_stage(file!(), "held_inbox_row").await;
+    note_given_back(&stage).await;
     add(&stage, &[1, 2, 3]).await;
     let mut other = stage.pool.begin().await.expect("a transaction starts");
-    sqlx::query("INSERT INTO inbox (message_id) VALUES (?)")
+    sqlx::query("INSERT INTO inbox (message_id) VALUES (?), (?)")
         .bind(id(1))
+        .bind(id(2))
         .execute(&mut *other)
         .await
-        .expect("the row is free");
+        .expect("the rows are free");
     let calls = Calls::default();
     let queue = Queue {
         waits: Vec::new(),
@@ -615,21 +628,28 @@ async fn an_inbox_row_that_somebody_else_holds_for_5_seconds_counts_no_try() {
     };
 
     let consumer = consume(queue, subscriber(&calls, |_, _| Ok(())));
-    wait_for(&stage.pool, WAITING_LOCKS, &["WAITING"]).await;
-    jump(Duration::from_secs(4)).await;
-    sleep(Duration::from_millis(100)).await;
-    assert!(log(&stage).is_empty(), "it has 5 seconds");
-    jump(Duration::from_secs(1)).await;
-    calls.wait_for(2).await;
-    assert!(
-        texts(&stage.bus, TRIES).await.is_empty(),
-        "the subscriber of event 1 was not called"
-    );
-    other.rollback().await.expect("the row is free again");
+    let (locks, given_back) = (["WAITING"; 2], ["1 0 30.0", "2 0 30.0"]);
+    for number in 1..=2 {
+        // MySQL keeps the lock of the delivery before waiting too.
+        wait_for(&stage.pool, WAITING_LOCKS, &locks[..number]).await;
+        pass_in_mysql(&stage, 5).await;
+        jump(Duration::from_secs(4)).await;
+        sleep(Duration::from_millis(100)).await;
+        let too_early = texts(&stage.bus, GIVEN_BACK).await;
+        assert_eq!(too_early.len(), number - 1, "it has 5 seconds");
+        jump(Duration::from_secs(1)).await;
+        wait_for(&stage.bus, GIVEN_BACK, &given_back[..number]).await;
+    }
+    calls.wait_for(1).await;
+    wait_for(&stage.bus, WAITING, &[&id(1), &id(2)]).await;
+    assert_eq!(calls.ids(), [id(3)], "the other two were not called");
+    other.rollback().await.expect("the rows are free again");
+    pass_in_mysql(&stage, 30).await;
+    wake(&stage);
     wait_for(&stage.bus, WAITING, &[]).await;
     consumer.stop().await;
 
-    assert_eq!(calls.ids(), [2, 3, 1].map(id));
+    assert_eq!(calls.ids(), [3, 1, 2].map(id));
     assert!(texts(&stage.bus, TRIES).await.is_empty());
 }
 
@@ -903,11 +923,14 @@ async fn an_event_whose_own_step_fails_holds_nobody_up_and_counts_no_try() {
             id(1)
         );
         run(pool, &trigger).await;
+        note_given_back(&stage).await;
         add(&stage, &[1, 2, 3]).await;
         let calls = Calls::default();
 
         let consumer = consume(queue(&stage, Mode::One), subscriber(&calls, |_, _| Ok(())));
         wait_for(&stage.bus, WAITING, &[&id(1)]).await;
+        let first = texts(&stage.bus, GIVEN_BACK).await.swap_remove(0);
+        assert_eq!(first, "1 0 2.0", "{name}: only a held queue needs more");
         run(pool, "DROP TRIGGER refuse").await;
         wait_for(&stage.bus, WAITING, &[]).await;
         consumer.stop().await;
@@ -971,6 +994,30 @@ async fn jump(time: Duration) {
     pause();
     advance(time).await;
     resume();
+}
+
+/// The clock of MySQL cannot jump, so the next tries of the queue come nearer.
+async fn pass_in_mysql(stage: &Stage, seconds: u32) {
+    let statement = format!(
+        "UPDATE queue_messages SET next_attempt_at = next_attempt_at - INTERVAL {seconds} SECOND"
+    );
+    run(&stage.bus, &statement).await;
+}
+
+/// Notes the wait of each event that a worker gives back, for `GIVEN_BACK`.
+async fn note_given_back(stage: &Stage) {
+    run(
+        &stage.bus,
+        "CREATE TABLE given_back (
+             id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, message_id CHAR(36) NOT NULL,
+             attempts INT NOT NULL, wait_seconds DECIMAL(10, 1) NOT NULL);
+         CREATE TRIGGER note_given_back AFTER UPDATE ON queue_messages FOR EACH ROW
+             INSERT INTO given_back (message_id, attempts, wait_seconds)
+             SELECT NEW.message_id, NEW.attempts,
+                 TIMESTAMPDIFF(MICROSECOND, NOW(3), NEW.next_attempt_at) / 1000000
+             WHERE OLD.leased_until IS NOT NULL AND NEW.leased_until IS NULL",
+    )
+    .await;
 }
 
 /// One line at the start of an outage and one at its end, however often the worker tried.
