@@ -42,8 +42,9 @@ unit: $(TEST_DB)
 integration: $(TEST_DB)
 	$(NEEDS_CRATE)$(call run_tests,$(INTEGRATION_TESTS))
 
+# The image sets one thread. Here the tests use all, because ci-tests.sh runs them with one too.
 coverage: $(TEST_DB)
-	$(NEEDS_CRATE)$(RUN) cargo llvm-cov --locked -p $(m) --fail-under-lines $(LIMIT)
+	$(NEEDS_CRATE)$(RUN) env --unset=RUST_TEST_THREADS cargo llvm-cov --locked -p $(m) --fail-under-lines $(LIMIT)
 
 fmt:
 	$(RUN) cargo fmt
