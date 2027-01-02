@@ -216,3 +216,48 @@ pub fn wait_for_lines(stage: &Stage, number: usize) -> impl Future<Output = Vec<
         lines_of(&worker)
     }
 }
+
+/// In one statement, so that no place finds the first of them before the others are there.
+pub async fn add_at_once(stage: &Stage, numbers: impl IntoIterator<Item = usize>) {
+    let rows: Vec<String> = numbers
+        .into_iter()
+        .map(|number| {
+            let id = id(number);
+            let payload: Value = envelope(&id);
+            format!(
+                "('{}', '{id}', 'venue.status', '{payload}', NOW(3), 'waiting')",
+                name_of(stage)
+            )
+        })
+        .collect();
+    let statement = format!(
+        "INSERT INTO queue_messages (queue, message_id, type, payload, next_attempt_at, state)
+         VALUES {}",
+        rows.join(", ")
+    );
+    run(&stage.bus, &statement).await;
+}
+
+/// A worker at rest sends fewer statements than this to the bus in 2 seconds. One that does not rest
+/// sends more than a thousand.
+pub const AT_REST: i64 = 50;
+
+/// How many statements MySQL runs in the schema of the bus in 2 seconds.
+pub async fn statements_in_2_seconds(stage: &Stage) -> i64 {
+    let before = statements(stage).await;
+    assert!(before > 0, "MySQL does not count for this schema");
+    sleep(Duration::from_secs(2)).await;
+    statements(stage).await - before
+}
+
+/// Asked from the schema of the module, so it does not count itself.
+async fn statements(stage: &Stage) -> i64 {
+    sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(count_star), 0) AS SIGNED)
+         FROM performance_schema.events_statements_summary_by_digest WHERE schema_name = ?",
+    )
+    .bind(&stage.bus_db.name)
+    .fetch_one(&stage.pool)
+    .await
+    .expect("MySQL counts its statements")
+}

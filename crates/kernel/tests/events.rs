@@ -18,14 +18,15 @@ use consumer_tools::{
 };
 use kernel::db::{DbPool, create_bus_pool, create_pool, with_transaction};
 use kernel::error::AppError;
-use kernel::events::{Subscriptions, after_commit, routes};
-use kernel::messaging::consumer::{Mode, Subscriber, consume};
+use kernel::events::{Listener, Subscriptions, after_commit, routes};
+use kernel::messaging::consumer::{Mode, Queue, Subscriber, consume};
 use kernel::messaging::outbox::create_outbox;
 use kernel::messaging::relay::start_relay;
 use proxy::Proxy;
 use relay_tools::{Stage, lines_of, wait_for};
 use serde_json::{Value, json};
-use tokio::time::sleep;
+use tokio::sync::Semaphore;
+use tokio::time::{sleep, timeout};
 
 #[tokio::test]
 async fn a_module_gets_each_event_in_its_own_function() {
@@ -62,7 +63,7 @@ async fn a_module_gets_each_event_in_its_own_function() {
         queue(&stage, subscriptions.mode),
         subscriptions.subscriber(),
     );
-    let routes = routes(&[vec![subscriptions]]).expect("the subscriptions are good");
+    let routes = routes(&[vec![subscriptions.listener()]]).expect("the subscriptions are good");
     let pool = create_pool(&stage.db.config(4));
     let bus = create_bus_pool(&stage.bus_db.config(4));
     let relay = start_relay(&stage.module, pool, bus, routes);
@@ -90,13 +91,10 @@ async fn write(stage: &Stage, event_type: &'static str, data: Value) -> String {
 fn wrong_subscriptions_are_refused_at_the_start() {
     let longest = "a".repeat(100);
     let too_long = "a".repeat(101);
-    let queue = |name: &str, types: &[&str]| {
-        let calls = Calls::default();
-        types
-            .iter()
-            .fold(Subscriptions::new(name, Mode::One), |queue, event_type| {
-                queue.on(event_type, subscriber(&calls, |_, _| Ok(())))
-            })
+    // As `realtime.events` has it, without an inbox.
+    let queue = |name: &str, types: &[&str]| Listener {
+        queue: name.to_string(),
+        types: types.iter().map(ToString::to_string).collect(),
     };
     let status = ["venue.status"];
     let mut faults = Vec::new();
@@ -128,6 +126,18 @@ fn wrong_subscriptions_are_refused_at_the_start() {
         ("x.events\n", vec![queue("x.events\n", &status)]),
         ("ñ.events", vec![queue("ñ.events", &status)]),
         (&too_long, vec![queue(&too_long, &status)]),
+        // Two workers of one queue would lose events.
+        (
+            "good.events",
+            vec![queue("good.events", &["order.created"])],
+        ),
+        (
+            "x.events",
+            vec![
+                queue("x.events", &status),
+                queue("x.events", &["order.created"]),
+            ],
+        ),
     ];
     for (name, module) in wrong {
         // Behind a good module, so that it is not enough to look at the first one.
@@ -167,6 +177,46 @@ fn wrong_subscriptions_are_refused_at_the_start() {
     assert!(faults.is_empty(), "{faults:#?}");
 }
 
+/// `routes` sees a fault only when the listener keeps it.
+#[test]
+fn a_listener_has_every_type_of_its_subscriptions_as_it_was_given() {
+    let types = ["order.created", "order.*", "order.created"];
+    let calls = Calls::default();
+    let subscriptions = types.iter().fold(
+        Subscriptions::new("X events", Mode::One),
+        |subscriptions, event_type| subscriptions.on(event_type, subscriber(&calls, |_, _| Ok(()))),
+    );
+    let mut listener = subscriptions.listener();
+    listener.types.sort_unstable();
+    let expected = Listener {
+        queue: "X events".to_string(),
+        types: ["order.*", "order.created", "order.created"]
+            .map(String::from)
+            .into(),
+    };
+    assert_eq!(listener, expected);
+}
+
+/// The type is in the contracts, but the module has no function for it any more.
+#[tokio::test]
+async fn an_event_without_a_function_in_its_queue_fails_as_unknown_event() {
+    let stage = consumer_stage(file!(), "no_function").await;
+    add(&stage, &[1]).await;
+    let calls = Calls::default();
+    let subscriptions = Subscriptions::new(&name_of(&stage), Mode::One)
+        .on("order.created", subscriber(&calls, |_, _| Ok(())));
+    let queue = Queue {
+        waits: vec![Duration::from_millis(10)],
+        ..queue(&stage, Mode::One)
+    };
+
+    let consumer = consume(queue, subscriptions.subscriber());
+    let tries = ["1 unknown_event waiting", "2 unknown_event dead"];
+    wait_for(&stage.bus, TRIES, &tries).await;
+    consumer.stop().await;
+    assert_eq!(calls.ids(), [""; 0]);
+}
+
 /// Notes the rows that somebody else can see, then its own name.
 async fn look(pool: DbPool, calls: Calls, name: &'static str) {
     for id in texts(&pool, SAVED).await {
@@ -201,6 +251,33 @@ async fn after_commit_runs_after_the_commit_and_a_panic_in_it_harms_nobody() {
 
     assert_eq!(calls.ids(), ["end".to_string(), id(1), "work".to_string()]);
     assert_eq!(lines_of("a name of a guest"), [""; 0]);
+}
+
+#[tokio::test]
+async fn with_transaction_answers_before_the_work_after_the_commit_ends() {
+    let stage = consumer_stage(file!(), "not_awaited").await;
+    let calls = Calls::default();
+    let permits = Arc::new(Semaphore::new(0));
+    let (noted, held) = (calls.clone(), permits.clone());
+
+    let answer = with_transaction(&stage.pool, |tx| {
+        Box::pin(async move {
+            after_commit(tx, async move {
+                noted.add("starts");
+                held.acquire().await.expect("it stays open").forget();
+                noted.add("ends");
+            });
+            save(&id(1), tx).await
+        })
+    });
+    let answer = timeout(Duration::from_secs(1), answer).await;
+    answer
+        .expect("the caller does not wait for the work")
+        .expect("the transaction is saved");
+    calls.wait_for(1).await;
+    assert_eq!(calls.ids(), ["starts"]);
+    permits.add_permits(1);
+    calls.wait_for(2).await;
 }
 
 /// The guard stands for a lock: it is free when the work is dropped.

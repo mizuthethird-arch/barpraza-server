@@ -19,6 +19,7 @@ pub struct Proxy {
     port: u16,
     is_up: watch::Sender<bool>,
     cuts: Arc<AtomicBool>,
+    mutes: Arc<AtomicBool>,
     refused: Arc<AtomicUsize>,
     serves: JoinHandle<()>,
 }
@@ -33,6 +34,7 @@ impl Proxy {
         let (is_up, changes) = watch::channel(true);
         let refused = Arc::<AtomicUsize>::default();
         let cuts = Arc::<AtomicBool>::default();
+        let mutes = Arc::<AtomicBool>::default();
         let server = (config.db_host, config.db_port);
         let serves = tokio::spawn(serve(
             listener,
@@ -40,11 +42,13 @@ impl Proxy {
             changes,
             refused.clone(),
             cuts.clone(),
+            mutes.clone(),
         ));
         Self {
             port,
             is_up,
             cuts,
+            mutes,
             refused,
             serves,
         }
@@ -75,6 +79,12 @@ impl Proxy {
         self.cuts.store(true, Ordering::SeqCst);
     }
 
+    /// MySQL gets the next statement of a connection, and the client gets no answer any more.
+    #[allow(dead_code)] // Only one of the programs needs it.
+    pub fn mute_from_the_next_statement(&self) {
+        self.mutes.store(true, Ordering::SeqCst);
+    }
+
     /// Waits until this many connections were refused since `down()`.
     pub async fn wait_for_refused(&self, number: usize) {
         let refused = async {
@@ -99,6 +109,7 @@ async fn serve(
     mut is_up: watch::Receiver<bool>,
     refused: Arc<AtomicUsize>,
     cuts: Arc<AtomicBool>,
+    mutes: Arc<AtomicBool>,
 ) {
     let mut connections = JoinSet::new();
     loop {
@@ -111,7 +122,7 @@ async fn serve(
             client = listener.accept() => {
                 let (client, _) = client.expect("a client connects");
                 if *is_up.borrow() {
-                    connections.spawn(forward(client, server.clone(), cuts.clone()));
+                    connections.spawn(forward(client, server.clone(), cuts.clone(), mutes.clone()));
                 } else {
                     refused.fetch_add(1, Ordering::SeqCst);
                 }
@@ -124,9 +135,11 @@ async fn forward(
     mut client: TcpStream,
     server: (String, u16),
     cuts: Arc<AtomicBool>,
+    mutes: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let mut server = TcpStream::connect(server).await?;
     let (mut question, mut answer) = ([0; 4096], [0; 4096]);
+    let mut is_mute = false;
     loop {
         tokio::select! {
             read = client.read(&mut question) => {
@@ -134,6 +147,7 @@ async fn forward(
                 if length == 0 || cuts.swap(false, Ordering::SeqCst) {
                     return Ok(());
                 }
+                is_mute |= mutes.swap(false, Ordering::SeqCst);
                 server.write_all(&question[..length]).await?;
             }
             read = server.read(&mut answer) => {
@@ -141,7 +155,9 @@ async fn forward(
                 if length == 0 {
                     return Ok(());
                 }
-                client.write_all(&answer[..length]).await?;
+                if !is_mute {
+                    client.write_all(&answer[..length]).await?;
+                }
             }
         }
     }

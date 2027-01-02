@@ -14,16 +14,17 @@ use std::time::Duration;
 
 use common::{run, texts};
 use consumer_tools::{
-    Calls, INBOX, SAVED, TRIES, WAITING, add, add_row, consumer_stage, envelope, held_subscriber,
-    id, log, name_of, queue, save, subscriber, wait_for_lines, wake, worker,
+    AT_REST, Calls, INBOX, SAVED, TRIES, WAITING, add, add_at_once, add_row, consumer_stage,
+    envelope, held_subscriber, id, log, name_of, queue, save, statements_in_2_seconds, subscriber,
+    wait_for_lines, wake, worker,
 };
 use kernel::db::{create_bus_pool, create_pool};
 use kernel::error::{AppError, ErrorCode};
 use kernel::messaging::consumer::{Mode, Queue, Subscriber, consume};
 use kernel::workers::Workers;
 use proxy::Proxy;
-use relay_tools::{Stage, break_bus, mend_bus, panic_at_the_next_line_of, wait_for};
-use serde_json::{Value, json};
+use relay_tools::{break_bus, mend_bus, panic_at_the_next_line_of, wait_for};
+use serde_json::json;
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, advance, pause, resume, sleep, timeout};
 
@@ -525,6 +526,106 @@ async fn a_subscriber_that_hangs_fails_after_50_seconds() {
     assert_eq!(texts(&stage.pool, SAVED).await, [id(1)]);
 }
 
+/// A ROLLBACK would wait until MySQL has ended the statement.
+#[tokio::test]
+async fn a_statement_that_hangs_holds_nobody_up_after_50_seconds() {
+    let stage = consumer_stage(file!(), "statement_hangs").await;
+    add(&stage, &[1, 2]).await;
+    let calls = Calls::default();
+    let noted = calls.clone();
+    let first_hangs: Subscriber = Arc::new(move |event, tx| {
+        let calls = noted.clone();
+        Box::pin(async move {
+            save(&event.id, tx).await?;
+            calls.add(&event.id);
+            if event.id == id(1) {
+                sqlx::query("SELECT SLEEP(30)").execute(&mut **tx).await?;
+            }
+            Ok(())
+        })
+    });
+    let queue = Queue {
+        waits: vec![Duration::from_secs(60)],
+        ..queue(&stage, Mode::One)
+    };
+
+    let consumer = consume(queue, first_hangs);
+    let hanging = "SELECT info FROM performance_schema.processlist
+                   WHERE db = DATABASE() AND info = 'SELECT SLEEP(30)'";
+    wait_for(&stage.pool, hanging, &["SELECT SLEEP(30)"]).await;
+    jump(Duration::from_secs(50)).await;
+    calls.wait_for(2).await;
+    wait_for(&stage.bus, TRIES, &["1 timeout waiting"]).await;
+    consumer.stop().await;
+
+    assert_eq!(calls.ids(), [1, 2].map(id));
+    assert_eq!(texts(&stage.pool, SAVED).await, [id(2)]);
+}
+
+/// The limit ends before the subscriber starts. Without waits a counted try would be the last one.
+#[tokio::test]
+async fn an_inbox_row_that_somebody_else_holds_for_50_seconds_counts_no_try() {
+    let stage = consumer_stage(file!(), "held_inbox_row").await;
+    add(&stage, &[1, 2, 3]).await;
+    let mut other = stage.pool.begin().await.expect("a transaction starts");
+    sqlx::query("INSERT INTO inbox (message_id) VALUES (?)")
+        .bind(id(1))
+        .execute(&mut *other)
+        .await
+        .expect("the row is free");
+    let calls = Calls::default();
+    let queue = Queue {
+        waits: Vec::new(),
+        ..queue(&stage, Mode::One)
+    };
+
+    let consumer = consume(queue, subscriber(&calls, |_, _| Ok(())));
+    let held = "SELECT lock_status FROM performance_schema.data_locks
+                WHERE object_schema = DATABASE() AND lock_status = 'WAITING'";
+    wait_for(&stage.pool, held, &["WAITING"]).await;
+    jump(Duration::from_secs(50)).await;
+    calls.wait_for(2).await;
+    assert!(
+        texts(&stage.bus, TRIES).await.is_empty(),
+        "the subscriber of event 1 was not called"
+    );
+    other.rollback().await.expect("the row is free again");
+    wait_for(&stage.bus, WAITING, &[]).await;
+    consumer.stop().await;
+
+    assert_eq!(calls.ids(), [2, 3, 1].map(id));
+    assert!(texts(&stage.bus, TRIES).await.is_empty());
+}
+
+/// The limit ends after the subscriber. MySQL has saved the event, and the worker does not know it.
+#[tokio::test]
+async fn a_commit_without_an_answer_for_50_seconds_counts_no_try_and_is_saved_once() {
+    let stage = consumer_stage(file!(), "mute_commit").await;
+    let proxy = Arc::new(Proxy::start(&stage.db).await);
+    add(&stage, &[1]).await;
+    let calls = Calls::default();
+    let queue = Queue {
+        pool: create_pool(&proxy.config(&stage.db)),
+        waits: Vec::new(),
+        ..queue(&stage, Mode::One)
+    };
+
+    let mute = subscriber(&calls, move |_, _| {
+        proxy.mute_from_the_next_statement();
+        Ok(())
+    });
+    let consumer = consume(queue, mute);
+    wait_for(&stage.pool, SAVED, &[&id(1)]).await;
+    jump(Duration::from_secs(50)).await;
+    let rows = "SELECT CONCAT_WS(' ', message_id, state, last_error) FROM queue_messages";
+    wait_for(&stage.bus, rows, &[]).await;
+    consumer.stop().await;
+
+    assert_eq!(calls.ids(), [id(1)]);
+    assert_eq!(texts(&stage.pool, SAVED).await, [id(1)]);
+    assert!(texts(&stage.bus, TRIES).await.is_empty());
+}
+
 #[tokio::test]
 async fn a_commit_without_an_answer_counts_no_try_and_the_event_comes_again() {
     let stage = consumer_stage(file!(), "lost_commit").await;
@@ -624,7 +725,7 @@ async fn one_signal_wakes_every_free_place_and_without_one_the_worker_looks_ever
     // Now all four places wait.
     sleep(Duration::from_millis(200)).await;
 
-    add_at_once(&stage, &[2, 3, 4, 5]).await;
+    add_at_once(&stage, 2..=5).await;
     let started = Instant::now();
     wake(&stage);
     calls.wait_for(5).await;
@@ -642,25 +743,78 @@ async fn one_signal_wakes_every_free_place_and_without_one_the_worker_looks_ever
     consumer.stop().await;
 }
 
-/// In one statement, so that no place finds the first of them before the others are there.
-async fn add_at_once(stage: &Stage, numbers: &[usize]) {
-    let rows: Vec<String> = numbers
-        .iter()
-        .map(|number| {
-            let id = id(*number);
-            let payload: Value = envelope(&id);
-            format!(
-                "('{}', '{id}', 'venue.status', '{payload}', NOW(3), 'waiting')",
-                name_of(stage)
-            )
-        })
-        .collect();
-    let statement = format!(
-        "INSERT INTO queue_messages (queue, message_id, type, payload, next_attempt_at, state)
-         VALUES {}",
-        rows.join(", ")
+/// An error that belongs to one event alone. That event is the oldest one, and it must not be the
+/// first one for ever.
+#[tokio::test]
+async fn an_event_whose_own_step_fails_holds_nobody_up_and_counts_no_try() {
+    for (name, calls_expected) in [("no_inbox_row", [2, 3, 1]), ("no_last_step", [1, 2, 3])] {
+        let stage = consumer_stage(file!(), name).await;
+        let (pool, place) = if name == "no_inbox_row" {
+            (&stage.pool, "INSERT ON inbox FOR EACH ROW IF NEW")
+        } else {
+            (&stage.bus, "DELETE ON queue_messages FOR EACH ROW IF OLD")
+        };
+        let trigger = format!(
+            "CREATE TRIGGER refuse BEFORE {place}.message_id = '{}' THEN
+                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused'; END IF",
+            id(1)
+        );
+        run(pool, &trigger).await;
+        add(&stage, &[1, 2, 3]).await;
+        let calls = Calls::default();
+
+        let consumer = consume(queue(&stage, Mode::One), subscriber(&calls, |_, _| Ok(())));
+        wait_for(&stage.bus, WAITING, &[&id(1)]).await;
+        run(pool, "DROP TRIGGER refuse").await;
+        wait_for(&stage.bus, WAITING, &[]).await;
+        consumer.stop().await;
+
+        assert_eq!(calls.ids(), calls_expected.map(id), "{name}");
+        assert!(texts(&stage.bus, TRIES).await.is_empty(), "{name}");
+    }
+}
+
+/// Each place meets the outage, and between its tries it finds no event that is due.
+#[tokio::test]
+async fn an_outage_is_two_lines_also_with_four_places() {
+    let stage = consumer_stage(file!(), "four_places_down").await;
+    run(&stage.pool, "RENAME TABLE inbox TO hidden").await;
+    add_at_once(&stage, 1..=4).await;
+    let calls = Calls::default();
+
+    let consumer = consume(
+        queue(&stage, Mode::PerOrder(4)),
+        subscriber(&calls, |_, _| Ok(())),
     );
-    run(&stage.bus, &statement).await;
+    wait_for_lines(&stage, 1).await;
+    sleep(Duration::from_secs(4)).await;
+    run(&stage.pool, "RENAME TABLE hidden TO inbox").await;
+    wait_for(&stage.bus, WAITING, &[]).await;
+    wait_for_lines(&stage, 2).await;
+    consumer.stop().await;
+
+    assert_outage(&log(&stage));
+    let mut ids = calls.ids();
+    ids.sort_unstable();
+    assert_eq!(ids, [1, 2, 3, 4].map(id));
+    assert!(texts(&stage.bus, TRIES).await.is_empty());
+}
+
+/// Many events are due, so only the pause after the error keeps the worker at rest.
+#[tokio::test]
+async fn a_worker_rests_after_an_error_of_its_own_step() {
+    let stage = consumer_stage(file!(), "rests_in_an_outage").await;
+    run(&stage.pool, "RENAME TABLE inbox TO hidden").await;
+    add_at_once(&stage, 1..=200).await;
+    let calls = Calls::default();
+
+    let consumer = consume(queue(&stage, Mode::One), subscriber(&calls, |_, _| Ok(())));
+    wait_for_lines(&stage, 1).await;
+    let statements = statements_in_2_seconds(&stage).await;
+    consumer.stop().await;
+
+    assert!(statements < AT_REST, "{statements} statements in 2 s");
+    assert!(calls.ids().is_empty());
 }
 
 /// Moves the clock of tokio forward while nothing else waits for it.
