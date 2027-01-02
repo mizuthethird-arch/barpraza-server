@@ -5,10 +5,16 @@ members = ["app", "crates/*", "modules/*"]
 [workspace.dependencies]
 axum = "0.8.9" # routes and answers
 base64 = "0.22.1" # writes the keys of the secret generator
+futures-core = "0.3.34" # a request body that never ends in the tests: axum brings it already; MIT or Apache-2.0
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] } # reads photos: only the three formats that the old services accept; MIT or Apache-2.0
 jsonschema = { version = "0.68.0", default-features = false } # checks events; loads nothing over the network
 jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
-opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] } # trace ids of the log lines
+moxcms = "0.8.2" # turns the colours of a photo into sRGB: `image` brings it already; BSD-3-Clause or Apache-2.0
+opentelemetry = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] } # trace ids of the log lines; without `internal-logs`, which writes a line for each failed export
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "logs", "metrics", "reqwest-blocking-client", "trace"] } # sends them to the collector over HTTP; Apache-2.0
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] } # collects spans, metrics and log lines; Apache-2.0
 p256 = { version = "0.14", default-features = false, features = ["arithmetic", "getrandom"] } # makes the signing keys and the random bytes of the secrets; not the rsa crate
+reqwest = { version = "0.13.1", default-features = false, features = ["blocking"] } # the HTTP client of the exporter, on hyper like axum; no TLS; MIT or Apache-2.0
 saphyr = { version = "=0.5.0", default-features = false } # reads YAML; knows anchor names defined twice
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
@@ -22,6 +28,7 @@ tower = "0.5.3" # sends a request to a router in the tests
 tracing = "0.1.45" # log lines
 tracing-subscriber = "0.3.24" # writes the log lines
 uuid = { version = "1.30.1", features = ["v4", "v7"] } # v4 for request ids, v7 for event ids: they sort by time
+webp = { version = "0.3.1", default-features = false } # writes small WebP files: `image` writes only lossless ones; MIT or Apache-2.0, libwebp inside is BSD-3-Clause
 
 kernel = { path = "crates/kernel" }
 contracts = { path = "crates/contracts" }
@@ -71,6 +78,31 @@ debug = false
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# Without optimisation a large photo takes minutes in a test.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.image-webp]
+opt-level = 3
+
+[profile.dev.package.zune-core]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.libwebp-sys]
 opt-level = 3
 
 [profile.release]

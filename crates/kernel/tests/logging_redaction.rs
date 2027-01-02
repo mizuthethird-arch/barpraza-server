@@ -389,8 +389,8 @@ fn any_other_line_keeps_ordinary_fields_as_they_are() {
 }
 
 // lines sent to OpenTelemetry > carry no secret of a request that fails
-// Adapted: it checks that every writer gets the scrubbed line. The case with a real exporter
-// comes with T004.
+// Adapted: it checks that every writer gets the scrubbed line. The case with a real exporter is
+// `a_request_that_fails_sends_no_secret` in tests/telemetry/requests.rs.
 #[test]
 fn every_writer_gets_the_scrubbed_line_of_a_request_that_fails() {
     let (first, second) = (Output::default(), Output::default());

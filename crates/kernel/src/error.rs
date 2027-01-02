@@ -5,10 +5,14 @@ use std::iter;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
+use axum::http::header::RETRY_AFTER;
 use axum::response::{IntoResponse, Response};
 use contracts::ports::PortError;
 use serde_json::json;
 use sqlx::mysql::MySqlDatabaseError;
+
+/// The text of every 500 of an `AppError`. What went wrong stands in the log.
+const INTERNAL_TEXT: &str = "Internal server error";
 
 /// Every error code that the server sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,13 +116,16 @@ impl ErrorCode {
     }
 }
 
-/// An error that becomes an answer. The code picks the status; the client reads the message.
+/// An error that becomes an answer. The code picks the status; the client reads the message, but
+/// for `Internal` a fixed text.
 #[derive(Debug)]
 pub struct AppError {
     pub code: ErrorCode,
     pub message: String,
     /// What went wrong inside the server. Only the log gets it.
     cause: Option<Box<dyn Error + Send + Sync>>,
+    /// Seconds for the header `Retry-After`.
+    retry_after: Option<u32>,
 }
 
 impl AppError {
@@ -128,6 +135,7 @@ impl AppError {
             code,
             message: message.to_string(),
             cause: None,
+            retry_after: None,
         }
     }
 
@@ -135,8 +143,14 @@ impl AppError {
     pub fn internal(cause: Box<dyn Error + Send + Sync>) -> Self {
         Self {
             cause: Some(cause),
-            ..Self::new(ErrorCode::Internal, "Internal server error")
+            ..Self::new(ErrorCode::Internal, INTERNAL_TEXT)
         }
+    }
+
+    /// The client may try again after this number of seconds: the header `Retry-After`.
+    pub fn retry_after(mut self, seconds: u32) -> Self {
+        self.retry_after = Some(seconds);
+        self
     }
 
     /// What went wrong inside the server. For the log and the bus, never for an answer.
@@ -283,8 +297,16 @@ impl IntoResponse for AppError {
         if status.is_server_error() {
             self.log();
         }
-        let body = json!({ "error": { "code": name, "message": self.message } });
-        (status, Json(body)).into_response()
+        let message = match self.code {
+            ErrorCode::Internal => INTERNAL_TEXT,
+            _ => &self.message,
+        };
+        let body = json!({ "error": { "code": name, "message": message } });
+        let mut answer = (status, Json(body)).into_response();
+        if let Some(seconds) = self.retry_after {
+            answer.headers_mut().insert(RETRY_AFTER, seconds.into());
+        }
+        answer
     }
 }
 

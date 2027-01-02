@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
 use opentelemetry::Context as TraceContext;
+use opentelemetry::context::FutureExt;
 use opentelemetry::trace::TraceContextExt;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
@@ -20,13 +21,14 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Dispatch, Event, Instrument, Level, Span, Subscriber};
 use tracing_subscriber::Registry;
-use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use uuid::Uuid;
 
 use crate::scrub::{percent_decoded, read_json, scrub, scrub_query_value, scrub_value};
+use crate::telemetry::{RequestTrace, send_line};
 
 /// The headers that helmet 8.3.0 sets without options.
 const SECURITY_HEADERS: [(&str, &str); 12] = [
@@ -57,6 +59,9 @@ const SECURITY_HEADERS: [(&str, &str); 12] = [
 #[derive(Clone)]
 pub struct RequestId(pub String);
 
+/// The crates that carry the export. Each export would write lines that need an export again.
+const EXPORT_CRATES: [&str; 3] = ["hyper", "opentelemetry", "reqwest"];
+
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
 /// A logger that writes one JSON object per line to `output`, without secrets.
@@ -64,19 +69,27 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// `level` is a value of LOG_LEVEL. A line has `level` (10 to 50), `time`, `msg`, the fields of the
 /// event and of its spans, and `trace_id` and `span_id` while an OpenTelemetry span is active.
 /// A field whose text is a JSON object or list is written as that object or list.
-/// An error is written as `{ message, causes }`.
+/// An error is written as `{ message, causes }`. The lines of `EXPORT_CRATES` are left out.
+/// While an export runs, it is given each line too, a long one without its fields.
 pub fn create_logger<W>(level: &str, output: W) -> Dispatch
 where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
-    let lines = JsonLines { output }.with_filter(level_filter(level));
+    let level = level_filter(level);
+    let filter = filter_fn(move |line| *line.level() <= level && !is_of_the_export(line.target()));
+    let lines = JsonLines { output }.with_filter(filter.with_max_level_hint(level));
     Dispatch::new(Registry::default().with(lines))
+}
+
+fn is_of_the_export(target: &str) -> bool {
+    EXPORT_CRATES.iter().any(|name| target.starts_with(name))
 }
 
 /// The layer around all routes, for `axum::middleware::from_fn`: the request id, the span of the
 /// request, the security headers and the line `request completed` or `request errored` with
 /// `req` { id, method, url, query, headers }, `res` { statusCode, headers } and `responseTime` in ms.
 /// A request without an answer writes `request aborted`, or `request errored` after a panic.
+/// While an export runs, the request has an OpenTelemetry span too and its duration is counted.
 pub async fn request_log(mut request: Request, next: Next) -> Response {
     let started = Instant::now();
     let id = request_id(request.headers());
@@ -86,24 +99,38 @@ pub async fn request_log(mut request: Request, next: Next) -> Response {
     // The level `error` keeps the span, and so `req`, on every line that is written.
     let span = tracing::error_span!("request", req = %request_facts(&id, &request));
 
+    let trace = RequestTrace::start(&request);
+    let context = trace
+        .as_ref()
+        .map_or_else(TraceContext::current, RequestTrace::context);
+
     let mut unanswered = Unanswered {
         span: span.clone(),
+        trace,
+        context: context.clone(),
         started,
         answered: false,
     };
 
-    let mut response = next.run(request).instrument(span.clone()).await;
+    let work = next.run(request).instrument(span.clone());
+    let mut response = work.with_context(context.clone()).await;
 
     unanswered.answered = true;
     set_answer_headers(response.headers_mut(), &id);
+    let _active = context.attach();
     span.in_scope(|| log_answer(&response, milliseconds_since(started)));
+    if let Some(trace) = &unanswered.trace {
+        trace.end(response.status(), started.elapsed());
+    }
     response
 }
 
 /// Writes the line of a request that never got its answer: it is dropped when the caller hangs
-/// up, or when the handler panics.
+/// up, or when the handler panics. Ends its OpenTelemetry span too.
 struct Unanswered {
     span: Span,
+    trace: Option<RequestTrace>,
+    context: TraceContext,
     started: Instant,
     answered: bool,
 }
@@ -114,6 +141,7 @@ impl Drop for Unanswered {
             return;
         }
         let milliseconds = milliseconds_since(self.started);
+        let _active = self.context.clone().attach();
         self.span.in_scope(|| {
             if thread::panicking() {
                 // The text of the panic can hold anything, so the line never has it.
@@ -123,6 +151,9 @@ impl Drop for Unanswered {
                 tracing::info!(responseTime = milliseconds, "request aborted");
             }
         });
+        if let Some(trace) = &self.trace {
+            trace.end_without_answer();
+        }
     }
 }
 
@@ -281,6 +312,7 @@ where
         let text = format!("{line}\n");
         // A logger has nowhere to report that it cannot write.
         let _ = self.output.make_writer().write_all(text.as_bytes());
+        send_line(&line, text.trim_end().len());
     }
 }
 

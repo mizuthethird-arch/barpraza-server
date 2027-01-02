@@ -1,7 +1,8 @@
 //! Workers that survive a panic: the subscribers, the relays and the jobs.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
-use std::panic;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::Duration;
 
@@ -258,12 +259,53 @@ impl<T> Drop for GuardedTask<T> {
 async fn log_panic<T>(work: JoinHandle<T>, state: Arc<GuardedState>) -> Result<T, JoinError> {
     let result = work.await;
     if result.as_ref().is_err_and(JoinError::is_panic) {
-        let place = lock(&state.panic_place).take();
-        let place = place.as_deref().unwrap_or("unknown");
         // Never the `JoinError`: it holds the text of the panic.
-        tracing::error!(place, "guarded work panicked");
+        log_place(lock(&state.panic_place).take());
     }
     result
+}
+
+thread_local! {
+    /// True while `guarded_blocking` runs work on this thread, which does not see `GUARDED`.
+    static IN_BLOCKING_WORK: Cell<bool> = const { Cell::new(false) };
+    /// Where that work panicked. Written by the hook.
+    static BLOCKING_PANIC_PLACE: Cell<Option<String>> = const { Cell::new(None) };
+}
+
+/// Runs `work` on the blocking pool. It goes on when the caller has gone. A panic is treated as in
+/// `guarded`, and its log line is written before the caller gets the error.
+pub(crate) async fn guarded_blocking<T>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, AppError>
+where
+    T: Send + 'static,
+{
+    install_panic_hook();
+    let span = Span::current();
+    let task = tokio::task::spawn_blocking(move || span.in_scope(|| catch_panic(work)));
+    // The outer error: the runtime ended before the work began, or the log writer panicked.
+    task.await
+        .unwrap_or_else(|_| Err(AppError::internal("cancelled".into())))
+}
+
+fn catch_panic<T>(work: impl FnOnce() -> T) -> Result<T, AppError> {
+    IN_BLOCKING_WORK.set(true);
+    // Safe to assert: after a panic nobody sees what the work has left behind.
+    let result = panic::catch_unwind(AssertUnwindSafe(work));
+    // Taken back in every case: the next work on this thread may be a stranger.
+    IN_BLOCKING_WORK.set(false);
+    let place = BLOCKING_PANIC_PLACE.take();
+
+    // The dropped error holds the text of the panic.
+    result.map_err(|_| {
+        log_place(place);
+        AppError::internal("panic".into())
+    })
+}
+
+fn log_place(place: Option<String>) {
+    let place = place.as_deref().unwrap_or("unknown");
+    tracing::error!(place, "guarded work panicked");
 }
 
 /// Keeps the text of a panic in guarded work out of stderr. All others go to the hook before.
@@ -274,6 +316,10 @@ fn install_panic_hook() {
         let print = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
             let place = info.location().map(ToString::to_string);
+            if IN_BLOCKING_WORK.get() {
+                BLOCKING_PANIC_PLACE.set(place);
+                return;
+            }
             let kept = GUARDED.try_with(|state| *lock(&state.panic_place) = place);
             if kept.is_err() {
                 print(info);
