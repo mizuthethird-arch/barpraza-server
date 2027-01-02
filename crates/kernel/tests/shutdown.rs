@@ -192,11 +192,12 @@ fn createshutdown_exits_1_and_logs_when() {
 
             let place = |key: &str, text: &str| lines.iter().position(|line| line[key] == text);
             let failed = lines.iter().filter(|l| l["msg"] == "shutdown failed");
-            let failed: Vec<String> = failed.map(Value::to_string).collect();
+            let failed: Vec<&Value> = failed.collect();
+            let names_its_step = failed.iter().all(|line| line["step"] == bad);
             // The line of a panic stands beside it and says where.
             let errors = lines.iter().filter(|line| line["level"] == 50).count();
             let is_logged = match fault {
-                Fault::Fails => errors == 1 && failed[..].concat().contains(" is broken"),
+                Fault::Fails => errors == 1 && format!("{failed:?}").contains(" is broken"),
                 Fault::Panics => errors == 2 && !format!("{lines:?}").contains(SECRET),
             };
             let next = if bad == "telemetry" {
@@ -205,7 +206,7 @@ fn createshutdown_exits_1_and_logs_when() {
                 "telemetry"
             };
             let is_in_time = place("msg", "shutdown failed") < place("note", next);
-            if failed.len() != 1 || !is_logged || !is_in_time {
+            if failed.len() != 1 || !names_its_step || !is_logged || !is_in_time {
                 faults.push(format!("{name}: the log is {lines:?}"));
             }
         }
@@ -223,6 +224,36 @@ fn telemetry_that_fails_after_another_step_is_not_a_second_failure() {
     };
     let lines = run("info", stop(Shutdown::new(options)));
     assert_eq!(notes.all(), ["server", "telemetry", "exit 1"]);
+    let failed = lines.iter().filter(|line| line["msg"] == "shutdown failed");
+    assert_eq!(failed.count(), 1, "{lines:#?}");
+}
+
+// the slow one may be in the middle of an event, and its good end does not hide the failure
+#[test]
+fn worker_that_fails_does_not_end_the_wait_for_the_others() {
+    let notes = Notes::default();
+    let options = ShutdownOptions {
+        workers: vec![
+            notes.bad_step("bad worker", Fault::Fails),
+            notes.step("slow worker", Duration::from_secs(1)),
+        ],
+        ..notes.options()
+    };
+    let lines = run("info", async {
+        tokio::time::pause();
+        stop(Shutdown::new(options)).await;
+    });
+    let expected = [
+        "server",
+        "server ended",
+        "bad worker",
+        "slow worker",
+        "slow worker ended",
+        "telemetry",
+        "telemetry ended",
+        "exit 1",
+    ];
+    assert_eq!(notes.all(), expected);
     let failed = lines.iter().filter(|line| line["msg"] == "shutdown failed");
     assert_eq!(failed.count(), 1, "{lines:#?}");
 }
@@ -327,7 +358,34 @@ fn step_over_its_limit_is_left_alone_with_one_warning() {
     assert!(faults.is_empty(), "\n{}", faults.join("\n"));
 }
 
-// Docker kills the container after 90 s
+// left alone it would go on beside the later steps
+#[test]
+fn step_over_its_limit_is_ended_where_it_waits() {
+    let notes = Notes::default();
+    let ticking = notes.clone();
+    let worker: Step = Box::pin(async move {
+        for _ in 0..1000 {
+            ticking.add("tick");
+            sleep(Duration::from_secs(1)).await;
+        }
+        Ok(())
+    });
+    let options = ShutdownOptions {
+        workers: vec![worker],
+        ..notes.options()
+    };
+    let ticks = || notes.all().iter().filter(|note| *note == "tick").count();
+    run_within(Duration::from_secs(600), "silent", async {
+        tokio::time::pause();
+        stop(Shutdown::new(options)).await;
+        let at_its_limit = ticks();
+        assert!(at_its_limit >= 60, "it ended too early: {at_its_limit}");
+        sleep(Duration::from_secs(100)).await;
+        assert_eq!(ticks(), at_its_limit, "100 s later");
+    });
+}
+
+// the container must get 90 s to stop, so all limits together stay below that
 #[test]
 fn shutdown_ends_after_85_s_when_every_step_hangs() {
     let notes = Notes::default();

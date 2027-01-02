@@ -108,16 +108,22 @@ fn work_that_changes_something_goes_on_when_the_caller_leaves() {
         let (notes, running) = (Notes::default(), RunningRequests::new());
         let address = serve(service(&running, notes.routes())).await;
         let mut callers = Vec::new();
-        for method in ["POST", "PUT", "PATCH", "DELETE", "GET", "HEAD"] {
+        for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "GET", "HEAD"] {
             let id = format!("X-Request-Id: {REQUEST_ID}\r\n");
             callers.push(call(address, &request(method, "/work", &id)).await);
         }
-        notes.wait_for("began", 6).await;
+        notes.wait_for("began", 7).await;
         drop(callers);
 
         let waiting = timeout(WORK * 10, running.wait_until_idle()).await;
         assert!(waiting.is_ok(), "it waits for nothing");
-        let expected = ["saved DELETE", "saved PATCH", "saved POST", "saved PUT"];
+        let expected = [
+            "saved DELETE",
+            "saved OPTIONS",
+            "saved PATCH",
+            "saved POST",
+            "saved PUT",
+        ];
         assert_eq!(notes.of("saved"), expected);
         // Nobody waits for a GET, and its work was dropped.
         sleep(WORK * 2).await;
@@ -125,8 +131,8 @@ fn work_that_changes_something_goes_on_when_the_caller_leaves() {
     });
 
     let count = |msg: &str| lines.iter().filter(|line| line["msg"] == msg).count();
-    assert_eq!(count("request aborted"), 6, "{lines:#?}");
-    assert_eq!(count("the work is saved"), 4, "{lines:#?}");
+    assert_eq!(count("request aborted"), 7, "{lines:#?}");
+    assert_eq!(count("the work is saved"), 5, "{lines:#?}");
     for line in &lines {
         assert_eq!(line["req"]["id"], REQUEST_ID, "{line}");
     }

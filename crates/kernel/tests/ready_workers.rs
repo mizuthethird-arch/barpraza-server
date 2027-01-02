@@ -1,7 +1,7 @@
 //! `/readyz` and the workers that do not run. The list of the workers belongs to the whole process,
-//! so this program has no other test that starts one. `run` lets only one test run at a time, and
-//! each stops its workers before it checks anything: one that is left behind would be named in the
-//! next test.
+//! so the tests here have a program of their own. `run` lets only one test run at a time, and each
+//! stops its workers before it checks anything: one that is left behind would be named in the next
+//! test.
 
 #[allow(dead_code)] // Each test program uses only a part of these.
 mod http_tools;
@@ -11,7 +11,8 @@ use std::time::Duration;
 use axum::Router;
 use http_tools::{bare, run, send};
 use kernel::http::{ServiceOptions, create_service};
-use kernel::workers::{Worker, supervise};
+use kernel::workers::{Worker, Workers, supervise};
+use serde_json::Value;
 use tokio::time::sleep;
 
 fn service() -> Router {
@@ -71,6 +72,27 @@ fn readyz_is_unavailable_while_a_worker_does_not_run() {
         assert_eq!(after, ok(), "it runs again");
         assert_eq!(stopped, ok(), "they ended because they should");
     });
+}
+
+// the database is asked first, and its failure is answer enough
+#[test]
+fn readyz_with_a_dead_database_does_not_ask_the_workers() {
+    let lines = run("info", async {
+        tokio::time::pause();
+        let app = create_service(ServiceOptions::new(|| async { false }), Router::new());
+        let worker = worker("relay.orders");
+        a_moment().await;
+        worker.abort();
+        a_moment().await;
+        let (stopped, ready) = (Workers::stopped(), get(&app, "/readyz").await);
+        worker.stop().await;
+
+        assert_eq!(stopped, ["relay.orders"]);
+        let unavailable = r#"{"status":"unavailable"}"#.to_string();
+        assert_eq!(ready, (503, unavailable));
+    });
+    let is_asked = |line: &Value| line["msg"] == "workers are stopped";
+    assert!(!lines.iter().any(is_asked), "{lines:#?}");
 }
 
 // Docker asks every few seconds: one line for each change, and not one for each question. When no

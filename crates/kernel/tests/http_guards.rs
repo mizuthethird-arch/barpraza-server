@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use auth_tools::{ISSUER, Mode, Source, TestKey, assert_no_faults, from_now, staff_with, with};
 use axum::body::to_bytes;
+use axum::http::header::COOKIE;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use http_tools::{Answer, error, run};
@@ -210,6 +211,17 @@ fn read_cookie_gives_the_first_value_of_a_name_whole() {
             faults.push(format!("{sent:?}: {found:?}, not {expected:?}"));
         }
     }
+    // Not UTF-8: nobody can read the first value, and the second one of the name does not count. In
+    // another cookie such bytes hide nothing.
+    for (sent, expected) in [(&b"id=\xff; id=2"[..], None), (b"a=\xff; id=1", Some("1"))] {
+        let value = HeaderValue::from_bytes(sent).expect("a valid header");
+        let headers = HeaderMap::from_iter([(COOKIE, value)]);
+        let found = read_cookie(&headers, "id");
+        if found != expected {
+            let sent = sent.escape_ascii();
+            faults.push(format!("{sent}: {found:?}, not {expected:?}"));
+        }
+    }
     assert_no_faults(&faults);
 }
 
@@ -350,16 +362,18 @@ fn pin_guard_refuses_every_other_request() {
         }
 
         // An identity without a staff id: nobody can confirm for it, also not a proof without one.
-        let claims = staff_with(json!({ "stf": null, "sid": "s1" }));
-        let nobody = stage
-            .identity(&claims)
-            .await
-            .expect("any staff may come in");
         let empty = stage.proof(json!({ "stf": "" }));
         let without = stage.proof(json!({ "stf": null }));
-        for proof in [&good, &without, &empty] {
-            let name = "an identity without a staff id";
-            faults.extend(stage.fault(name, &nobody, &[proof], false).await);
+        for staff_id in [Value::Null, json!("")] {
+            let claims = staff_with(json!({ "stf": staff_id, "sid": "s1" }));
+            let nobody = stage
+                .identity(&claims)
+                .await
+                .expect("any staff may come in");
+            for (proof_name, proof) in [("good", &good), ("without", &without), ("empty", &empty)] {
+                let name = format!("an identity with the staff id {staff_id}, proof {proof_name}");
+                faults.extend(stage.fault(&name, &nobody, &[proof], false).await);
+            }
         }
 
         // No key was ever read, so nobody knows if the proof is good.
