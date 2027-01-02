@@ -61,7 +61,7 @@ if [ "$files" -gt 0 ]; then
 fi
 
 log=$(mktemp)
-# For each program its output and its exit code.
+# For each name the output and the exit code of its call of cargo.
 calls=$(mktemp -d)
 trap 'rm -rf "$log" "$calls"' EXIT
 result=ok
@@ -200,7 +200,7 @@ run_programs() {
 
 run_with_one_thread() {
     local start=$SECONDS
-    # Otherwise the programs would wait for the build of each other.
+    # Otherwise the calls of cargo would wait for the build of each other.
     if cargo_test RUST_TEST_THREADS=1 --no-run "${options[@]}"; then
         run_programs
     else
