@@ -2,22 +2,23 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
-use axum::middleware::{from_fn, map_request, map_response};
+use axum::middleware::{from_fn, from_fn_with_state, map_request, map_response};
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Extension, Json, Router};
 use serde_json::{Value, json};
 
 use super::json_body::read_json_body;
-use super::run_to_end::RunningRequests;
+use super::run_to_end::{RunningRequests, run_to_end};
 use crate::auth::Auth;
 use crate::config::TrustProxy;
 use crate::error::not_found_handler;
 use crate::logging::request_log;
+use crate::workers::{Workers, lock};
 
 /// Asks a dependency if it answers. An error is `false`.
 type Ping = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
@@ -28,6 +29,7 @@ pub struct ServiceOptions {
     ping_bus: Option<Ping>,
     trust_proxy: TrustProxy,
     auth: Option<Arc<Auth>>,
+    running_requests: RunningRequests,
 }
 
 impl ServiceOptions {
@@ -41,6 +43,7 @@ impl ServiceOptions {
             ping_bus: None,
             trust_proxy: TrustProxy::Hops(1),
             auth: None,
+            running_requests: RunningRequests::new(),
         }
     }
 
@@ -67,9 +70,8 @@ impl ServiceOptions {
 
     /// Counts the requests of this router that run to their end. Without it the router has a counter
     /// of its own, and nobody waits for them at the shutdown.
-    pub fn running_requests(self, running_requests: RunningRequests) -> Self {
-        // Not built yet.
-        let _ = running_requests;
+    pub fn running_requests(mut self, running_requests: RunningRequests) -> Self {
+        self.running_requests = running_requests;
         self
     }
 }
@@ -81,13 +83,15 @@ where
     Arc::new(move || Box::pin(ping()))
 }
 
-/// Puts the shared layers and the health routes around `routes`.
+/// Puts the shared layers and the health routes around `routes`. `/readyz` asks the database, the bus
+/// and then the workers of this process.
 pub fn create_service(options: ServiceOptions, routes: Router) -> Router {
     let ServiceOptions {
         ping,
         ping_bus,
         trust_proxy,
         auth,
+        running_requests,
     } = options;
     let trust_proxy = Arc::new(trust_proxy);
     let routes = match auth {
@@ -96,15 +100,21 @@ pub fn create_service(options: ServiceOptions, routes: Router) -> Router {
         None => routes,
     };
 
+    let known_stopped = Arc::new(Mutex::new(Vec::new()));
     let service = Router::new()
         .route("/healthz", get(healthz))
         .route("/api/health-check", get(healthz))
-        .route("/readyz", get(move || readyz(ping, ping_bus)))
+        .route(
+            "/readyz",
+            get(move || readyz(ping, ping_bus, known_stopped)),
+        )
         .merge(routes)
         // It reaches only the routes that are there already.
         .method_not_allowed_fallback(not_found_handler)
         .fallback(not_found_handler)
-        // The last layer is the outermost one.
+        // The last layer is the outermost one. The body is read first: a caller that leaves in the
+        // middle of its JSON has asked for nothing yet.
+        .layer(from_fn_with_state(running_requests, run_to_end))
         .layer(from_fn(read_json_body))
         .layer(map_request(move |request| {
             let trust_proxy = trust_proxy.clone();
@@ -131,18 +141,40 @@ async fn healthz() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
-async fn readyz(ping: Ping, ping_bus: Option<Ping>) -> (StatusCode, Json<Value>) {
+async fn readyz(
+    ping: Ping,
+    ping_bus: Option<Ping>,
+    known_stopped: Arc<Mutex<Vec<String>>>,
+) -> (StatusCode, Json<Value>) {
     let is_ready = ping().await
         && match ping_bus {
             Some(ping_bus) => ping_bus().await,
             None => true,
-        };
+        }
+        && all_workers_run(&known_stopped);
     let (status, text) = if is_ready {
         (StatusCode::OK, "ok")
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
     };
     (status, Json(json!({ "status": text })))
+}
+
+/// Logs the names of the stopped workers, but only when they are not those of the last question in
+/// `known`: Docker asks every few seconds.
+fn all_workers_run(known: &Mutex<Vec<String>>) -> bool {
+    // Locked before the list is read, so that two questions at once do not log one change twice.
+    let mut known = lock(known);
+    let stopped = Workers::stopped();
+    if *known != stopped {
+        if stopped.is_empty() {
+            tracing::info!("all workers run again");
+        } else {
+            tracing::warn!(workers = ?stopped, "workers are stopped");
+        }
+        known.clone_from(&stopped);
+    }
+    stopped.is_empty()
 }
 
 #[derive(Clone)]
