@@ -161,8 +161,8 @@ pub fn folder_round_trip(
     round_trip(folder.to_path_buf())
 }
 
-/// The database belongs to the test file and the folder: two test programs can check the same
-/// folder at the same time.
+/// The database belongs to the test file and the folder: two test files can check the same folder
+/// at the same time, also in two programs.
 #[track_caller]
 fn round_trip(folder: PathBuf) -> impl Future<Output = Result<(), String>> + Send + 'static {
     let test = format!("round trip {}", folder.display());
