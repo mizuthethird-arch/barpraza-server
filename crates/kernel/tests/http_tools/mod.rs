@@ -22,6 +22,11 @@ static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 /// Runs a test with a log of its own and gives the lines. `level` is a value of LOG_LEVEL.
 pub fn run(level: &str, test: impl Future<Output = ()>) -> Vec<Value> {
+    run_within(Duration::from_secs(60), level, test)
+}
+
+/// As `run`, with a limit of its own: a test that pauses the clock can pass a minute in no time.
+pub fn run_within(limit: Duration, level: &str, test: impl Future<Output = ()>) -> Vec<Value> {
     let _lock = LOG_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let log = Log::default();
     let writer = log.clone();
@@ -31,7 +36,7 @@ pub fn run(level: &str, test: impl Future<Output = ()>) -> Vec<Value> {
         .build()
         .expect("the runtime starts");
 
-    let limited = async { tokio::time::timeout(Duration::from_secs(60), test).await };
+    let limited = async { tokio::time::timeout(limit, test).await };
     let result = dispatcher::with_default(&logger, || runtime.block_on(limited));
     result.expect("the test ends");
 

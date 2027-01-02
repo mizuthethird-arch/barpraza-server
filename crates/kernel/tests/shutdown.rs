@@ -19,7 +19,7 @@ use axum::Router;
 use axum::routing::post;
 use common::{database, texts};
 use consumer_tools::{Calls, SAVED, add, consumer_stage, held_subscriber, id, queue};
-use http_tools::{bare, run, send};
+use http_tools::{ask, bare, run, run_within, send};
 use kernel::db::create_pool;
 use kernel::error::AppError;
 use kernel::http::{RunningRequests, ServiceOptions, create_service};
@@ -30,19 +30,34 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore, oneshot};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 /// Set in the second process of a test. It says what that one does.
 const ROLE: &str = "SHUTDOWN_TEST_ROLE";
 /// Longer than a child needs, shorter than a person waits.
 const WAIT: Duration = Duration::from_secs(10);
+/// What a step takes.
+const A_MOMENT: Duration = Duration::from_millis(20);
+
+/// The steps in their order. The log must name them with these words.
+const STEPS: [&str; 5] = ["server", "requests", "worker", "pool", "telemetry"];
+const SECRET: &str = "leak-me";
+
+/// How a step ends badly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    Fails,
+    Panics,
+}
 
 /// What happened, in its order.
 #[derive(Clone, Default)]
 struct Notes(Arc<Mutex<Vec<String>>>);
 
 impl Notes {
+    /// The log gets the same note, so that the place of the other lines is seen.
     fn add(&self, text: &str) {
+        tracing::info!(note = text);
         lock(&self.0).push(text.to_string());
     }
 
@@ -50,51 +65,72 @@ impl Notes {
         lock(&self.0).clone()
     }
 
-    /// A step that takes 20 ms, so that one that does not wait for it is seen. The one named `bad`
-    /// fails.
-    fn step(&self, name: &'static str, bad: &str) -> Step {
+    /// A step that takes this long, so that one that does not wait for it is seen.
+    fn step(&self, name: &'static str, takes: Duration) -> Step {
         let notes = self.clone();
-        let is_bad = name == bad;
         Box::pin(async move {
             notes.add(name);
-            sleep(Duration::from_millis(20)).await;
-            if is_bad {
-                return Err(AppError::internal(format!("{name} is broken").into()));
-            }
+            sleep(takes).await;
             notes.add(&format!("{name} ended"));
             Ok(())
         })
     }
 
-    /// A server with two workers and one pool, as in the original. The exit is a note and a line.
-    fn options(&self, bad: &str) -> ShutdownOptions {
+    fn bad_step(&self, name: &'static str, fault: Fault) -> Step {
         let notes = self.clone();
+        Box::pin(async move {
+            notes.add(name);
+            sleep(A_MOMENT).await;
+            match fault {
+                Fault::Fails => Err(AppError::internal(format!("{name} is broken").into())),
+                Fault::Panics => panic!("{SECRET}"),
+            }
+        })
+    }
+
+    /// A server with three workers and one pool. The exit is a note.
+    fn options(&self) -> ShutdownOptions {
+        let notes = self.clone();
+        let step = |name| self.step(name, A_MOMENT);
         ShutdownOptions {
-            server: self.step("server", bad),
+            server: step("server"),
             running_requests: RunningRequests::new(),
-            workers: vec![self.step("worker-1", bad), self.step("worker-2", bad)],
-            pools: vec![self.step("pool", bad)],
-            telemetry: Some(self.step("telemetry", bad)),
-            exit: Some(Box::new(move |code| {
-                tracing::info!("the exit is called");
-                notes.add(&format!("exit {code}"));
-            })),
+            workers: vec![step("worker"), step("worker"), step("worker")],
+            pools: vec![step("pool")],
+            telemetry: Some(step("telemetry")),
+            exit: Some(Box::new(move |code| notes.add(&format!("exit {code}")))),
         }
+    }
+
+    /// As `options`, and one step has this fault.
+    fn options_with(&self, name: &str, fault: Fault) -> ShutdownOptions {
+        let mut options = self.options();
+        match name {
+            "server" => options.server = self.bad_step("server", fault),
+            "worker" => options.workers = vec![self.bad_step("worker", fault)],
+            "pool" => options.pools = vec![self.bad_step("pool", fault)],
+            _ => options.telemetry = Some(self.bad_step("telemetry", fault)),
+        }
+        options
     }
 }
 
+// all workers are asked before the first one has ended: one that waits for its turn would take new
+// events
 #[test]
 fn createshutdown_stops_the_server_then_the_consumers_then_the_pool_and_exits_0() {
     let lines = run("info", async {
         let notes = Notes::default();
-        Shutdown::new(notes.options("")).run("SIGTERM").await;
+        Shutdown::new(notes.options()).run("SIGTERM", 0).await;
         let expected = [
             "server",
             "server ended",
-            "worker-1",
-            "worker-1 ended",
-            "worker-2",
-            "worker-2 ended",
+            "worker",
+            "worker",
+            "worker",
+            "worker ended",
+            "worker ended",
+            "worker ended",
             "pool",
             "pool ended",
             "telemetry",
@@ -114,66 +150,259 @@ fn createshutdown_works_without_consumers() {
         let options = ShutdownOptions {
             workers: Vec::new(),
             telemetry: None,
-            ..notes.options("")
+            ..notes.options()
         };
-        Shutdown::new(options).run("SIGINT").await;
+        Shutdown::new(options).run("SIGINT", 0).await;
         let expected = ["server", "server ended", "pool", "pool ended", "exit 0"];
         assert_eq!(notes.all(), expected);
     });
 }
 
-// one line, before the exit, and no later step
+// The steps between are left out. The telemetry runs after the line, so that the collector gets it.
+// A panic is a failure too, and its text can hold anything
 #[test]
 fn createshutdown_exits_1_and_logs_when() {
     let mut faults = Vec::new();
-    for (bad, steps_before) in [
-        ("server", 0),
-        ("worker-1", 1),
-        ("worker-2", 2),
-        ("pool", 3),
-        ("telemetry", 4),
-    ] {
-        let notes = Notes::default();
-        let options = notes.options(bad);
-        let lines = run("info", stop(Shutdown::new(options)));
+    for fault in [Fault::Fails, Fault::Panics] {
+        for (bad, steps_before) in [
+            ("server", &[][..]),
+            ("worker", &["server"]),
+            ("pool", &["server", "worker", "worker", "worker"]),
+            (
+                "telemetry",
+                &["server", "worker", "worker", "worker", "pool"],
+            ),
+        ] {
+            let name = format!("{bad} {fault:?}");
+            let notes = Notes::default();
+            let options = notes.options_with(bad, fault);
+            let lines = run("info", stop(Shutdown::new(options)));
 
-        let names = ["server", "worker-1", "worker-2", "pool", "telemetry"];
-        let mut expected: Vec<String> = names[..steps_before]
-            .iter()
-            .flat_map(|name| [name.to_string(), format!("{name} ended")])
-            .collect();
-        expected.extend([bad.to_string(), "exit 1".to_string()]);
-        if notes.all() != expected {
-            faults.push(format!("{bad}: {:?}", notes.all()));
-        }
+            let mut expected = Vec::from(steps_before);
+            expected.push(bad);
+            if bad != "telemetry" {
+                expected.push("telemetry");
+            }
+            expected.push("exit 1");
+            let mut begun = notes.all();
+            begun.retain(|note| !note.ends_with(" ended"));
+            if begun != expected {
+                faults.push(format!("{name}: {begun:?}"));
+            }
 
-        let errors: Vec<usize> = (0..lines.len())
-            .filter(|number| lines[*number]["level"] == 50)
-            .collect();
-        let exit = lines.iter().position(|l| l["msg"] == "the exit is called");
-        let is_logged = matches!(errors[..], [line]
-            if Some(line) < exit && lines[line].to_string().contains(&format!("{bad} is broken")));
-        if !is_logged {
-            faults.push(format!("{bad}: the log is {lines:?}"));
+            let place = |key: &str, text: &str| lines.iter().position(|line| line[key] == text);
+            let failed = lines.iter().filter(|l| l["msg"] == "shutdown failed");
+            let failed: Vec<String> = failed.map(Value::to_string).collect();
+            // The line of a panic stands beside it and says where.
+            let errors = lines.iter().filter(|line| line["level"] == 50).count();
+            let is_logged = match fault {
+                Fault::Fails => errors == 1 && failed[..].concat().contains(" is broken"),
+                Fault::Panics => errors == 2 && !format!("{lines:?}").contains(SECRET),
+            };
+            let next = if bad == "telemetry" {
+                "exit 1"
+            } else {
+                "telemetry"
+            };
+            let is_in_time = place("msg", "shutdown failed") < place("note", next);
+            if failed.len() != 1 || !is_logged || !is_in_time {
+                faults.push(format!("{name}: the log is {lines:?}"));
+            }
         }
     }
     assert!(faults.is_empty(), "\n{}", faults.join("\n"));
 }
 
+// what goes wrong afterwards changes nothing any more
+#[test]
+fn telemetry_that_fails_after_another_step_is_not_a_second_failure() {
+    let notes = Notes::default();
+    let options = ShutdownOptions {
+        telemetry: Some(notes.bad_step("telemetry", Fault::Fails)),
+        ..notes.options_with("server", Fault::Fails)
+    };
+    let lines = run("info", stop(Shutdown::new(options)));
+    assert_eq!(notes.all(), ["server", "telemetry", "exit 1"]);
+    let failed = lines.iter().filter(|line| line["msg"] == "shutdown failed");
+    assert_eq!(failed.count(), 1, "{lines:#?}");
+}
+
 /// Takes the shutdown, so that it can run in a task of its own.
 async fn stop(shutdown: Shutdown) {
-    shutdown.run("SIGTERM").await;
+    shutdown.run("SIGTERM", 0).await;
+}
+
+// the server can stop itself, for example when the bus is gone for good
+#[test]
+fn run_exits_with_the_code_of_its_caller() {
+    let lines = run("info", async {
+        let notes = Notes::default();
+        let shutdown = Shutdown::new(notes.options());
+        shutdown.run("the bus is gone", 1).await;
+        // Also after the end: the steps have run, and the first code counts.
+        shutdown.run("SIGTERM", 0).await;
+        assert_eq!(notes.all().len(), 13, "{:?}", notes.all());
+        assert_eq!(notes.all().last().map(String::as_str), Some("exit 1"));
+    });
+    let first = lines.first().map(Value::to_string).unwrap_or_default();
+    assert!(first.contains("the bus is gone"), "the first line: {first}");
+    // All steps did well: this is no failure of the shutdown.
+    assert!(lines.iter().all(|line| line["level"] == 30), "{lines:#?}");
+}
+
+/// Runs the shutdown on the paused clock. The steps in `slow` take this long, the others nothing.
+/// Gives how long it took, and its warn lines.
+fn stop_slowly(notes: &Notes, slow: &[(&str, Duration)]) -> (Duration, Vec<String>) {
+    let takes = |name: &str| {
+        let slow = slow.iter().find(|(step, _)| *step == name);
+        slow.map_or(Duration::ZERO, |(_, takes)| *takes)
+    };
+    let mut took = Duration::ZERO;
+    let limit = Duration::from_secs(600);
+    let lines = run_within(limit, "info", async {
+        tokio::time::pause();
+        let running = RunningRequests::new();
+        let (work, needs) = (notes.clone(), takes("requests"));
+        let route = post(async move || {
+            work.step("requests", needs).await?;
+            Ok::<_, AppError>(())
+        });
+        let options = ServiceOptions::new(|| async { true }).running_requests(running.clone());
+        let app = create_service(options, Router::new().route("/orders", route));
+        tokio::spawn(async move { send(&app, bare("POST", "/orders")).await });
+        sleep(Duration::from_millis(1)).await;
+
+        let step = |name| notes.step(name, takes(name));
+        let options = ShutdownOptions {
+            server: step("server"),
+            running_requests: running,
+            workers: vec![step("worker"), notes.step("worker", Duration::ZERO)],
+            pools: vec![step("pool"), step("pool")],
+            telemetry: Some(step("telemetry")),
+            ..notes.options()
+        };
+        let started = Instant::now();
+        Shutdown::new(options).run("SIGTERM", 0).await;
+        took = started.elapsed();
+    });
+    let warnings = lines.iter().filter(|line| line["level"] == 40);
+    (took, warnings.map(Value::to_string).collect())
+}
+
+// a hanging step costs its limit and not the whole stop: the later ones run, and the code stays
+#[test]
+fn step_over_its_limit_is_left_alone_with_one_warning() {
+    let mut faults = Vec::new();
+    for (name, seconds) in STEPS.into_iter().zip([5, 10, 60, 5, 5]) {
+        let limit = Duration::from_secs(seconds);
+        for (side, takes) in [
+            ("under", limit - Duration::from_millis(100)),
+            ("over", Duration::from_secs(300)),
+        ] {
+            let notes = Notes::default();
+            let (took, warnings) = stop_slowly(&notes, &[(name, takes)]);
+            // The request began 1 ms before, and a few tasks wait for each other.
+            let (expected, few) = (takes.min(limit), Duration::from_millis(50));
+            if took + few < expected || took > expected + few {
+                faults.push(format!("{name} {side}: it took {took:?}"));
+            }
+            // Two pools hang, and each may have its own line.
+            let is_warned = match side {
+                "under" => warnings.is_empty(),
+                _ if name == "pool" => matches!(warnings.len(), 1 | 2),
+                _ => warnings.len() == 1,
+            };
+            if !is_warned || warnings.iter().any(|line| !line.contains(name)) {
+                faults.push(format!("{name} {side}: the warnings are {warnings:?}"));
+            }
+            let all = notes.all();
+            let missing = STEPS
+                .iter()
+                .find(|step| !all.iter().any(|note| note == *step));
+            if missing.is_some() || all.last().is_none_or(|last| last != "exit 0") {
+                faults.push(format!("{name} {side}: no {missing:?} in {all:?}"));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "\n{}", faults.join("\n"));
+}
+
+// Docker kills the container after 90 s
+#[test]
+fn shutdown_ends_after_85_s_when_every_step_hangs() {
+    let notes = Notes::default();
+    let hangs = STEPS.map(|name| (name, Duration::from_secs(300)));
+    let (took, _) = stop_slowly(&notes, &hangs);
+    assert_eq!(took.as_secs(), 85, "{took:?}: {:?}", notes.all());
+    assert_eq!(notes.all().last().map(String::as_str), Some("exit 0"));
+}
+
+// axum waits for the other half without end, so a stranger could hold the stop
+#[test]
+fn half_a_request_does_not_hold_the_stop_of_a_real_server() {
+    let notes = Notes::default();
+    let lines = run_within(Duration::from_secs(600), "info", async {
+        let (address, server) = real_server(Router::new()).await;
+        let mut stranger = TcpStream::connect(address).await.expect("it listens");
+        let half = b"GET /healthz HTTP/1.1\r\nHost: b";
+        stranger.write_all(half).await.expect("it reads");
+        // The server takes the connections in their order, so it has the one of the stranger too.
+        let whole = b"GET /healthz HTTP/1.1\r\nHost: bar\r\nConnection: close\r\n\r\n";
+        let answer = ask(address, whole).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+
+        tokio::time::pause();
+        let started = Instant::now();
+        let options = ShutdownOptions {
+            server,
+            ..notes.options()
+        };
+        Shutdown::new(options).run("SIGTERM", 0).await;
+        let took = started.elapsed();
+        assert!(took.as_secs() == 5, "it took {took:?}: {:?}", notes.all());
+        // Held until here: a stranger that hangs up would end the wait.
+        drop(stranger);
+    });
+    assert_eq!(notes.all().last().map(String::as_str), Some("exit 0"));
+    let warnings = lines.iter().filter(|line| line["level"] == 40);
+    let warnings: Vec<String> = warnings.map(Value::to_string).collect();
+    assert!(
+        matches!(&warnings[..], [line] if line.contains("server")),
+        "{warnings:?}"
+    );
+}
+
+/// A server with this router, and the step that stops it.
+async fn real_server(app: Router) -> (SocketAddr, Step) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let address = listener.local_addr().expect("an address");
+    let (stop, stopped) = oneshot::channel::<()>();
+    let app = create_service(ServiceOptions::new(|| async { true }), app);
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    );
+    let server = server.with_graceful_shutdown(async {
+        let _ = stopped.await;
+    });
+    let server = tokio::spawn(server.into_future());
+    let step = Box::pin(async move {
+        let _ = stop.send(());
+        let ended = server.await.expect("the server does not panic");
+        ended.map_err(|error| AppError::internal(error.into()))
+    });
+    (address, step)
 }
 
 #[test]
 fn createshutdown_ignores_a_second_signal_while_shutting_down() {
     run("silent", async {
         let notes = Notes::default();
-        let shutdown = Shutdown::new(notes.options(""));
-        tokio::join!(shutdown.run("SIGTERM"), shutdown.run("SIGINT"));
+        let shutdown = Shutdown::new(notes.options());
+        tokio::join!(shutdown.run("SIGTERM", 0), shutdown.run("SIGINT", 0));
         // Also after the end: the steps have run.
-        shutdown.run("SIGINT").await;
-        assert_eq!(notes.all().len(), 11, "{:?}", notes.all());
+        shutdown.run("SIGINT", 0).await;
+        assert_eq!(notes.all().len(), 13, "{:?}", notes.all());
     });
 }
 
@@ -193,12 +422,13 @@ fn listenforshutdown_shuts_down_on_sigterm_and_on_sigint() {
         server.signal(second);
         let (code, lines) = server.release();
         assert_eq!(code, Some(0), "{first}, then {second}: {lines:?}");
-        let expected = ["it listens", "server", "pool"];
+        let expected = ["it listens", "server", "pool", "telemetry"];
         assert_eq!(lines, expected, "{first}, then {second}");
     }
 }
 
-// the code of the process is that of the shutdown
+// The code of the process is that of the shutdown. The second process writes its steps to stderr and
+// nothing else gets there, so the text of a panic would be seen
 #[test]
 fn default_exit_calls_process_exit_when_no_exit_function_is_given() {
     if run_as_second_process() {
@@ -206,8 +436,11 @@ fn default_exit_calls_process_exit_when_no_exit_function_is_given() {
     }
     let name = "default_exit_calls_process_exit_when_no_exit_function_is_given";
     for (role, code, steps) in [
-        ("good", 0, &["server", "pool"][..]),
-        ("bad", 1, &["server"][..]),
+        ("good", 0, &["server", "pool", "telemetry"][..]),
+        ("bad", 1, &["server", "telemetry"]),
+        ("panics", 1, &["server", "telemetry"]),
+        // The server listens for signals and stops by itself.
+        ("itself", 1, &["it listens", "server", "pool", "telemetry"]),
     ] {
         let (ended_with, lines) = SecondProcess::start(name, role).release();
         assert_eq!(lines, steps, "{role}");
@@ -239,11 +472,11 @@ fn requests_without_a_caller_end_before_the_workers_stop() {
 
         let options = ShutdownOptions {
             running_requests: running,
-            ..notes.options("")
+            ..notes.options()
         };
-        Shutdown::new(options).run("SIGTERM").await;
+        Shutdown::new(options).run("SIGTERM", 0).await;
         let notes = notes.all();
-        let expected = ["server", "server ended", "the request ended", "worker-1"];
+        let expected = ["server", "server ended", "the request ended", "worker"];
         assert_eq!(notes.get(..4).unwrap_or(&notes), expected);
         assert_eq!(notes.last().map(String::as_str), Some("exit 0"));
     });
@@ -301,9 +534,9 @@ fn work_of_a_caller_that_has_left_is_saved_before_the_pool_closes() {
                 closing.close().await;
                 Ok(())
             })],
-            ..notes.options("")
+            ..notes.options()
         };
-        Shutdown::new(options).run("SIGTERM").await;
+        Shutdown::new(options).run("SIGTERM", 0).await;
         assert!(pool.is_closed(), "the pool is open: {:?}", notes.all());
         assert_eq!(texts(&db.pool(1), SAVED).await, ["order-1"]);
     });
@@ -337,7 +570,7 @@ fn event_in_work_is_finished_before_the_pools_close() {
                     })
                 })
                 .collect(),
-            ..notes.options("")
+            ..notes.options()
         };
         let stopping = tokio::spawn(stop(Shutdown::new(options)));
         sleep(Duration::from_millis(200)).await;
@@ -362,6 +595,7 @@ fn run_as_second_process() -> bool {
     };
     let step = |name: &'static str| -> Step {
         let is_bad = role == "bad" && name == "server";
+        let panics = role == "panics" && name == "server";
         let waits = role == "listen" && name == "server";
         Box::pin(async move {
             eprintln!("{name}");
@@ -369,27 +603,30 @@ fn run_as_second_process() -> bool {
                 let read = || std::io::stdin().read_line(&mut String::new());
                 let _ = tokio::task::spawn_blocking(read).await;
             }
+            assert!(!panics, "{SECRET}");
             match is_bad {
                 true => Err(AppError::internal("it is broken".into())),
                 false => Ok(()),
             }
         })
     };
-    let shutdown = Shutdown::new(ShutdownOptions {
+    let shutdown = Arc::new(Shutdown::new(ShutdownOptions {
         server: step("server"),
         running_requests: RunningRequests::new(),
         workers: Vec::new(),
         pools: vec![step("pool")],
-        telemetry: None,
+        telemetry: Some(step("telemetry")),
         exit: None,
-    });
+    }));
     run("silent", async {
-        if role == "listen" {
-            listen_for_shutdown(shutdown).expect("the system lets it listen");
+        if role == "listen" || role == "itself" {
+            listen_for_shutdown(shutdown.clone()).expect("the system lets it listen");
             eprintln!("it listens");
-            sleep(WAIT).await;
-        } else {
-            shutdown.run("SIGTERM").await;
+        }
+        match &*role {
+            "listen" => sleep(WAIT).await,
+            "itself" => shutdown.run("the bus is gone", 1).await,
+            _ => shutdown.run("SIGTERM", 0).await,
         }
         eprintln!("the process goes on");
     });
